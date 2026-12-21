@@ -55,6 +55,23 @@ public final class GridSearchPlanner {
         }
     }
 
+    /**
+     * Immutable priority-queue entry. Captures f/g/seq at push time; Node.g/seq may later change,
+     * but this entry never does, so PriorityQueue's heap invariant is preserved. A popped entry
+     * is stale iff its captured g/seq no longer matches the node's current values.
+     */
+    private static final class OpenEntry {
+        final Node node;
+        final double f;
+        final double g;
+        final long seq;
+
+        OpenEntry(Node node, double f, double g, long seq) {
+            this.node = node; this.f = f; this.g = g; this.seq = seq;
+        }
+        boolean isStale() { return node.g != g || node.seq != seq; }
+    }
+
     public PathResult plan(SearchContext ctx, Vector3 start, Vector3 goal, PathValidator validator) {
         long t0 = System.nanoTime();
         SearchStatistics stats = ctx.stats();
@@ -134,12 +151,12 @@ public final class GridSearchPlanner {
             return PathResult.failure(PathStatus.NO_PATH, null, stats, revision, List.of("no reachable grid cell near start"));
         }
 
-        PriorityQueue<Node> open = new PriorityQueue<>((a, b) -> {
-            int c = Double.compare(a.g + h(a, goal), b.g + h(b, goal));
+        PriorityQueue<OpenEntry> open = new PriorityQueue<>((a, b) -> {
+            int c = Double.compare(a.f, b.f);
             return c != 0 ? c : Long.compare(a.seq, b.seq);
         });
         long seq = 0;
-        for (Node n : initial) { n.seq = seq++; open.add(n); ctx.tryDiscover(); }
+        for (Node n : initial) { n.seq = seq++; open.add(new OpenEntry(n, n.g + h(n, goal), n.g, n.seq)); ctx.tryDiscover(); }
         Map<Node, Boolean> inOpen = new HashMap<>();
         for (Node n : initial) inOpen.put(n, true);
         int expanded = 0;
@@ -156,11 +173,13 @@ public final class GridSearchPlanner {
             // (the edge is a straight line of Euclidean length). Once the smallest f in OPEN
             // reaches bestGoalCost, no later node can improve the path.
             if (bestGoal != null && !open.isEmpty()) {
-                Node peek = open.peek();
-                double fMin = peek.g + h(peek, goal);
+                OpenEntry peek = open.peek();
+                double fMin = peek.f;
                 if (fMin >= bestGoalCost - 1e-12) break;
             }
-            Node current = open.poll();
+            OpenEntry entry = open.poll();
+            if (entry.isStale()) continue; // stale entry: a newer g/seq exists for this node
+            Node current = entry.node;
             inOpen.remove(current);
             if (current.closed) continue;
             // Lazy Theta*: verify parent -> current before expanding
@@ -263,7 +282,7 @@ public final class GridSearchPlanner {
                     neighbor.parent = parentCandidate;
                     neighbor.closed = false;
                     neighbor.seq = seq++;
-                    open.add(neighbor);
+                    open.add(new OpenEntry(neighbor, gCandidate + h(neighbor, goal), gCandidate, neighbor.seq));
                     inOpen.put(neighbor, true);
                     if (!ctx.observeFrontier(open.size())) { aborted = true; break; }
                 }

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GeoPath3D Debug Event v1",
+  "description": "One JSON Lines object per event. Fields present depend on eventType.",
+  "type": "object",
+  "required": ["schemaVersion", "queryId", "eventType"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "queryId": { "type": "string" },
+    "eventType": {
+      "enum": ["search_started", "node_expanded", "edge_tested", "edge_rejected",
+              "path_repaired", "goal_reached", "search_finished"]
+    },
+    "elapsedNanos": { "type": "integer", "minimum": 0 },
+    "environmentRevision": { "type": "integer", "minimum": 0 },
+    "nodeId": { "type": "string" },
+    "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+    "parentId": { "type": "string" },
+    "cost": { "type": "number", "minimum": 0 },
+    "reason": { "type": "string" }
+  },
+  "additionalProperties": false
+}

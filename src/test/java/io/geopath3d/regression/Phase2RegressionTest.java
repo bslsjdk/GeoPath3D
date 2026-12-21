@@ -18,6 +18,15 @@ class Phase2RegressionTest {
         assertFalse(r.collides(ContactPolicy.ALLOW_TOUCHING), "tangential slide must not collide");
     }
 
+    @Test void sphereBoxFullPenetrationIsDetected() {
+        // P0 regression: sphere passes completely through a wall; endpoint free but mid invalid.
+        AABB wall = AABB.of(2, 0, 0, 3, 1, 1);
+        SweepResult r = ccd.sweepSphereBox(new Vector3(0, 0.5, 0.5), 0.5, new Vector3(4, 0, 0), wall);
+        assertTrue(r.hit(), "full penetration must be hit");
+        assertEquals(0.375, r.tContact(), 1e-9);
+        assertTrue(r.collides(ContactPolicy.ALLOW_TOUCHING), "penetration must collide under ALLOW_TOUCHING");
+    }
+
     @Test void sphereBoxTPenetrationNearContact() {
         // sphere approaches box from x=0 with r=0.5, box starts x=2, motion +x 4 -> contact at t=0.375
         AABB box = AABB.of(2, 0, 0, 3, 1, 1);

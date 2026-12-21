@@ -13,6 +13,7 @@ import io.geopath3d.math.Transform3D;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.movement.MotionPrimitive;
 import io.geopath3d.movement.MovementProfile;
+import io.geopath3d.movement.SupportModel;
 import io.geopath3d.path.Path;
 import io.geopath3d.path.PathSegment;
 
@@ -29,12 +30,14 @@ public final class PathValidator {
     private final CollisionWorld world;
     private final ContinuousCollisionDetector ccd;
     private final ContactPolicy policy;
+    private final SupportModel supportModel;
 
     public PathValidator(CollisionWorld world, ContinuousCollisionDetector ccd, ContactPolicy policy) {
         if (world == null || ccd == null || policy == null) throw new IllegalArgumentException("arguments required");
         this.world = world;
         this.ccd = ccd;
         this.policy = policy;
+        this.supportModel = new SupportModel(world, policy);
     }
 
     public PathValidator(CollisionWorld world) {
@@ -42,10 +45,20 @@ public final class PathValidator {
     }
 
     public ValidationResult validate(Path path) {
+        return validate(path, false);
+    }
+
+    /**
+     * Validates geometry/movement independently of the environment revision.
+     * When ignoreRevision=false, a stale revision is a failure (the default guard).
+     * Local replan uses ignoreRevision=true to distinguish "geometry still safe" from
+     * "revision changed" (phase-2 F12: global revision over-invalidates paths).
+     */
+    public ValidationResult validate(Path path, boolean ignoreRevision) {
         if (path == null) return ValidationResult.fail("path is null", 0);
         List<String> failures = new ArrayList<>();
         EnvironmentSnapshot env = world.snapshot();
-        if (path.environmentRevision() != env.revision()) {
+        if (!ignoreRevision && path.environmentRevision() != env.revision()) {
             failures.add("path environmentRevision " + path.environmentRevision() + " != snapshot " + env.revision());
         }
         MovementProfile profile = path.movementProfile();
@@ -90,8 +103,9 @@ public final class PathValidator {
                 failures.add("segment " + i + " collides (t=" + sweep.tContact() + ", initial=" + sweep.initialOverlap() + ")");
             }
             if (profile.requiresGroundSupport()) {
-                if (!hasGroundSupport(env, profile, from) && !hasGroundSupport(env, profile, to)) {
-                    failures.add("segment " + i + " lacks ground support");
+                double unsupported = supportModel.unsupportedFraction(profile, from, to);
+                if (unsupported > 0) {
+                    failures.add("segment " + i + " lacks ground support on " + (unsupported * 100) + "% of chunks");
                 }
             }
         }
@@ -148,4 +162,5 @@ public final class PathValidator {
 
     public CollisionWorld world() { return world; }
     public ContactPolicy policy() { return policy; }
+    public SupportModel supportModel() { return supportModel; }
 }

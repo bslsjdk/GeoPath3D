@@ -200,57 +200,51 @@ public final class ContinuousCollisionDetector {
             if (r.state() == CollisionState.TOUCHING) return SweepResult.hit(0.0, Double.NaN, r.normal());
             return SweepResult.noHit();
         }
-        double scale = Math.max(radius, box.size().length());
-        double eps = tol.lengthEpsilon(scale);
+        double eps = tol.lengthEpsilon(Math.max(radius, box.size().length()));
+        Vector3 unit = translation.divide(speed);
         double t = 0.0;
-        Vector3 dir = translation.divide(speed); // unit
-        int maxIter = 256;
-        for (int i = 0; i < maxIter; i++) {
+        double tContact = Double.NaN;
+
+        for (int i = 0; i < 256; i++) {
             Vector3 c = center.add(translation.scale(t));
             Vector3 closest = box.closestPoint(c);
             double dist = c.distance(closest);
             double gap = dist - radius;
-            Vector3 n;
-            if (dist > 1e-12) n = closest.subtract(c).divide(dist); // from sphere toward box
-            else {
-                // center inside box: use static result normal
-                n = staticDetector.sphereBox(c, radius, box).normal();
-                if (n == null) n = new Vector3(0, 1, 0);
-            }
+
             if (gap <= 0) {
-                // Determine the true static state at this instant: gap<=0 can arise from
-                // floating-point noise during a tangential slide, which must NOT be a collision.
+                if (Double.isNaN(tContact)) tContact = t;
                 CollisionResult sr = staticDetector.sphereBox(c, radius, box);
                 if (sr.state() == CollisionState.PENETRATING) {
-                    if (t == 0.0) return SweepResult.initialOverlap(sr.normal());
-                    double tPen = Math.min(1.0, t + eps / Math.max(1e-12, speed * Math.max(0, dir.dot(n))));
-                    if (tPen > 1.0) tPen = Double.NaN;
-                    return SweepResult.hit(t, tPen, sr.normal() != null ? sr.normal() : n);
+                    // True penetration: finite tPenetration so ALLOW_TOUCHING counts it as a collision.
+                    return SweepResult.hit(tContact, t, sr.normal() != null ? sr.normal() : closest.subtract(c).normalize(tol));
                 }
-                // TOUCHING or numerically-on-surface: record contact with NaN penetration so
-                // ALLOW_TOUCHING policies do not treat a tangential slide as a collision.
-                return SweepResult.hit(t, Double.NaN, n);
+                // TOUCHING only: decide whether motion goes into the box or merely skims it.
+                Vector3 n = dist > 1e-12 ? closest.subtract(c).divide(dist) : sr.normal();
+                if (n == null) n = closest.subtract(c).normalize(tol);
+                if (n == null || unit.dot(n) <= 1e-12) {
+                    // tangential or moving away: contact never becomes penetration
+                    return SweepResult.noHit();
+                }
+                // moving into the box: a tiny step makes dist < radius -> PENETRATING next iteration
+                t += Math.max(1e-6, eps / speed);
+            } else {
+                // Distance-to-box has Lipschitz constant 1 w.r.t. position, so |d/dt| <= speed.
+                // Advancing gap/speed is conservative: it cannot jump over a penetration interval.
+                t += gap / speed;
             }
-            // n points from the sphere center toward the box, so motion toward the box has dir·n > 0.
-            // For a convex set the distance along a line is convex; if its derivative is non-positive
-            // now, it can never decrease later along this ray, hence no collision.
-            double closing = dir.dot(n);
-            if (closing <= 1e-12) return SweepResult.noHit();
-            double dt = gap / (speed * closing);
-            if (dt < 0) dt = 0;
-            t += dt;
-            if (t > 1.0) return SweepResult.noHit();
-            if (t >= 1.0) {
-                // check final position
-                Vector3 cf = center.add(translation);
-                CollisionResult rf = staticDetector.sphereBox(cf, radius, box);
-                if (rf.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(rf.normal());
-                if (rf.state() == CollisionState.TOUCHING) return SweepResult.hit(1.0, Double.NaN, rf.normal());
-                return SweepResult.noHit();
-            }
+            if (t > 1.0) break;
         }
-        // Should converge for convex sphere/box; if not, fall back to unsupported rather than guess.
-        return SweepResult.unsupported("sphere-box conservative advancement did not converge");
+
+        // final position check (covers the case where contact occurs exactly at t=1)
+        Vector3 cf = center.add(translation);
+        CollisionResult rf = staticDetector.sphereBox(cf, radius, box);
+        if (rf.state() == CollisionState.PENETRATING) {
+            return SweepResult.hit(Double.isNaN(tContact) ? 1.0 : tContact, 1.0, rf.normal());
+        }
+        if (rf.state() == CollisionState.TOUCHING) {
+            return SweepResult.hit(Double.isNaN(tContact) ? 1.0 : tContact, Double.NaN, rf.normal());
+        }
+        return SweepResult.noHit();
     }
 
     // ---- OBB / OBB swept SAT ----

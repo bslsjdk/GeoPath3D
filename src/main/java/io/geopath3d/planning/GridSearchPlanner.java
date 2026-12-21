@@ -285,6 +285,12 @@ public final class GridSearchPlanner {
         // remove duplicates
         List<Vector3> clean = new ArrayList<>();
         for (Vector3 p : pts) if (clean.isEmpty() || !clean.get(clean.size() - 1).equals(p)) clean.add(p);
+        // The virtual start/goal nodes carry the exact user coordinates. Any-angle parent
+        // shortcuts can bypass them, so re-anchor the endpoints explicitly. The connecting
+        // segments were already validated when the virtual links were created (start->cells and
+        // cells->goal), and the final validator below re-checks the whole path.
+        if (clean.isEmpty() || !clean.get(0).equals(start)) clean.add(0, start);
+        if (!clean.get(clean.size() - 1).equals(goal)) clean.add(goal);
         Path raw = Path.of(clean, profile, revision);
         ValidationResult vr = validator.validate(raw);
         if (!vr.valid()) {
@@ -311,7 +317,12 @@ public final class GridSearchPlanner {
 
     private double h(Node n, Vector3 goal) {
         if (algorithm == SearchAlgorithm.DIJKSTRA) return 0.0;
-        return useOctile ? Heuristics.octile(n.pos, goal, grid) : Heuristics.euclidean(n.pos, goal);
+        // Euclidean is both admissible/consistent AND an exact lower bound on the direct
+        // goal-edge cost used by the optimal stopping rule (fMin >= bestGoalCost). Octile is
+        // >= Euclidean and therefore overestimates that edge: phase-3 found 4/120 cases where
+        // A* stopped early and returned a longer path than Dijkstra. Keep useOctile accepted
+        // for API compatibility but do not use it here; see docs/PHASE3-DATASSTRUCTURES.md.
+        return Heuristics.euclidean(n.pos, goal);
     }
 
     private static String keyOf(int[] c) { return c[0] + "," + c[1] + "," + c[2]; }

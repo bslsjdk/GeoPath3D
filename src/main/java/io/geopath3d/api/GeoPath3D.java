@@ -97,7 +97,7 @@ public final class GeoPath3D {
             if (!sv.validate(real).valid()) return new TemporalValidation("INVALID", "static collision on real trajectory");
         }
         // Dynamic validation with spatial+temporal broad phase.
-        TrajectoryValidator tv = new TrajectoryValidator(vp, agentShape, safetyClearance);
+        TrajectoryValidator tv = new TrajectoryValidator(vp, agentShape, safetyClearance, policy);
         var r = tv.validate(traj, env.candidatesOver(swept, t0, t1), t0, t1);
         return new TemporalValidation(r.status(), r.reason());
     }

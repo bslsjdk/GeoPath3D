@@ -106,7 +106,20 @@ public final class TrajectoryGenerator {
             if (st == null) return new GenResult(null, "UNSUPPORTED", "motion state unresolved at t=" + s.t0());
         }
 
-        Trajectory traj = Trajectory.ofSegments(segs, path, false, null);
+        // Persist resolver results for every segment start + final endpoint (phase-12 defect 5).
+        java.util.List<MotionState> states = new java.util.ArrayList<>();
+        for (TrajectorySegment s : segs) {
+            MotionState st = stateResolver.resolve(s.p0(), s.v0(), s.t0());
+            if (st == null) return new GenResult(null, "UNSUPPORTED", "motion state unresolved at t=" + s.t0());
+            states.add(st);
+        }
+        if (!segs.isEmpty()) {
+            TrajectorySegment last = segs.get(segs.size()-1);
+            MotionState st = stateResolver.resolve(last.p1(), last.v1(), last.t1());
+            if (st == null) return new GenResult(null, "UNSUPPORTED", "motion state unresolved at endpoint");
+            states.add(st);
+        }
+        Trajectory traj = Trajectory.ofSegments(segs, path, false, null, states);
         // Independent static validation on the REAL trajectory geometry (not just sourcePath).
         PathValidator validator = new PathValidator(new CollisionWorld(env), new ContinuousCollisionDetector(), policy);
         List<Vector3> realWp = new ArrayList<>();

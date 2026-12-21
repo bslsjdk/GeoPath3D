@@ -44,17 +44,33 @@ public final class Trajectory {
         return new Trajectory(points, segs, last - first, first, source, validated, reason);
     }
 
-    /** Preferred factory: explicit segments; points are the segment endpoints. */
+    /** Preferred factory: explicit segments; points are the segment endpoints (GROUNDED default). */
     public static Trajectory ofSegments(List<TrajectorySegment> segments, Path source, boolean validated, String reason) {
+        return ofSegments(segments, source, validated, reason, null);
+    }
+
+    /**
+     * Factory with explicit per-point motion states. states[i] corresponds to segment i's start
+     * point; the last entry (if present) is the final endpoint. null state -> GROUNDED fallback is
+     * NOT applied silently: callers must supply a state for every point or use the 4-arg factory.
+     */
+    public static Trajectory ofSegments(List<TrajectorySegment> segments, Path source, boolean validated,
+                                        String reason, List<io.geopath3d.motion.MotionState> states) {
         List<TrajectoryPoint> pts = new ArrayList<>();
+        int idx = 0;
         for (TrajectorySegment s : segments) {
             if (!s.supported()) continue;
-            pts.add(new TrajectoryPoint(s.p0(), s.v0(), s.t0(), io.geopath3d.motion.MotionState.GROUNDED,
+            io.geopath3d.motion.MotionState st = states != null && idx < states.size()
+                    ? states.get(idx) : io.geopath3d.motion.MotionState.GROUNDED;
+            pts.add(new TrajectoryPoint(s.p0(), s.v0(), s.t0(), st,
                     s.v0().length() > 1e-9 ? Math.atan2(s.v0().z(), s.v0().x()) : 0));
+            idx++;
         }
         if (!segments.isEmpty()) {
             TrajectorySegment last = segments.get(segments.size() - 1);
-            pts.add(new TrajectoryPoint(last.p1(), last.v1(), last.t1(), io.geopath3d.motion.MotionState.GROUNDED,
+            io.geopath3d.motion.MotionState st = states != null && idx < states.size()
+                    ? states.get(idx) : io.geopath3d.motion.MotionState.GROUNDED;
+            pts.add(new TrajectoryPoint(last.p1(), last.v1(), last.t1(), st,
                     last.v1().length() > 1e-9 ? Math.atan2(last.v1().z(), last.v1().x()) : 0));
         }
         double first = segments.isEmpty() ? 0 : segments.get(0).t0();

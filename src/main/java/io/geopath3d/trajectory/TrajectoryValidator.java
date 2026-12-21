@@ -22,12 +22,19 @@ public final class TrajectoryValidator {
     private final Shape3D agentShape;
     private final double safetyClearance;
     private final DynamicCollisionDetector dynamicCcd;
+    private final ContactPolicy policy;
 
-    public TrajectoryValidator(VelocityProfile vp, Shape3D agentShape, double safetyClearance) {
-        if (vp == null || agentShape == null || !Double.isFinite(safetyClearance) || safetyClearance < 0)
+    public TrajectoryValidator(VelocityProfile vp, Shape3D agentShape, double safetyClearance, ContactPolicy policy) {
+        if (vp == null || agentShape == null || policy == null || !Double.isFinite(safetyClearance) || safetyClearance < 0)
             throw new IllegalArgumentException("arguments required / clearance must be >=0 finite");
         this.vp = vp; this.agentShape = agentShape; this.safetyClearance = safetyClearance;
+        this.policy = policy;
         this.dynamicCcd = new DynamicCollisionDetector();
+    }
+
+    /** Compatibility constructor: ALLOW_TOUCHING default (callers should prefer explicit policy). */
+    public TrajectoryValidator(VelocityProfile vp, Shape3D agentShape, double safetyClearance) {
+        this(vp, agentShape, safetyClearance, ContactPolicy.ALLOW_TOUCHING);
     }
 
     public static final class Validation {
@@ -62,15 +69,30 @@ public final class TrajectoryValidator {
         List<TrajectorySegment> segs = traj.segments();
         if (segs.isEmpty()) return Validation.unsupported("trajectory has no explicit motion segments");
         // invariants: contiguous segments, finite states, speed/accel limits
-        double prevEnd = segs.get(0).t0();
+        // phase-12 defect 3: enforce time/position/velocity continuity between segments.
+        TrajectorySegment prev = null;
         for (TrajectorySegment s : segs) {
             if (!s.supported()) return Validation.unsupported("unsupported segment kind");
-            if (Math.abs(s.t0() - prevEnd) > 1e-9) return Validation.invalid("segment gap/overlap at t=" + s.t0());
+            if (prev != null) {
+                if (Math.abs(s.t0() - prev.t1()) > 1e-9)
+                    return Validation.invalid("segment time gap/overlap at t=" + s.t0());
+                Vector3 dp = s.p0().subtract(prev.p1());
+                double posTol = 1e-6 + 1e-6 * Math.max(1, prev.p1().length());
+                if (dp.length() > posTol)
+                    return Validation.invalid("position discontinuity at t=" + s.t0() + " jump=" + dp.length());
+                Vector3 dv = s.v0().subtract(prev.v1());
+                double velTol = 1e-6 + 1e-6 * Math.max(1, prev.v1().length());
+                if (dv.length() > velTol)
+                    return Validation.invalid("velocity discontinuity at t=" + s.t0() + " jump=" + dv.length());
+            }
+            if (!finite(s.p0()) || !finite(s.v0()) || !finite(s.a()) || !finite(s.p1()) || !finite(s.v1()))
+                return Validation.invalid("non-finite segment state");
             if (s.v0().length() > vp.maxSpeed() + 1e-9 || s.v1().length() > vp.maxSpeed() + 1e-9)
                 return Validation.invalid("speed exceeds vmax in segment");
-            if (s.a().length() > Math.max(vp.maxAccel(), vp.maxDecel()) + 1e-9)
-                return Validation.invalid("acceleration exceeds limits in segment");
-            prevEnd = s.t1();
+            // phase-12 defect 6: classify accel vs decel via g(tau)=v0·a+|a|^2*tau
+            if (!accelWithinLimits(s))
+                return Validation.invalid("acceleration/deceleration exceeds configured limit in segment");
+            prev = s;
         }
         // segment-wise collision over the requested window
         for (TrajectorySegment s : segs) {
@@ -85,13 +107,13 @@ public final class TrajectoryValidator {
                 if (s.kind() == TrajectorySegment.Kind.CONSTANT_ACCELERATION) {
                     int N = subIntervals(s);
                     r = dynamicCcd.sweepAccelerating(effective, Transform3D.translation(pAt), vAt, s.a(),
-                            obs, s0, s1, N, ContactPolicy.TOUCHING_IS_COLLISION);
+                            obs, s0, s1, N, policy);
                 } else {
                     r = dynamicCcd.sweep(effective, Transform3D.translation(pAt), vAt,
-                            obs, s0, s1, ContactPolicy.TOUCHING_IS_COLLISION);
+                            obs, s0, s1, policy);
                 }
                 if (!r.supported()) return Validation.unsupported("dynamic sweep unsupported: " + r.reason());
-                if (r.collides(ContactPolicy.TOUCHING_IS_COLLISION))
+                if (r.collides(policy))
                     return Validation.invalid("dynamic collision at t=" + r.time());
             }
         }
@@ -106,6 +128,26 @@ public final class TrajectoryValidator {
         double hMax = Math.sqrt(8 * 1e-3 / a);
         int n = (int) Math.ceil(s.dt() / hMax);
         return Math.max(1, Math.min(4096, n));
+    }
+
+    /**
+     * g(tau)=v0·a+|a|^2*tau. g>0 speed increasing (use maxAccel), g<0 decreasing (use maxDecel).
+     * Constant accel => g linear => at most one sign change in [0,dt].
+     */
+    private boolean accelWithinLimits(TrajectorySegment s) {
+        Vector3 v0 = s.v0(), a = s.a();
+        double aMag = a.length();
+        if (aMag <= 1e-12) return true;
+        double g0 = v0.dot(a);
+        double g1 = g0 + aMag * aMag * s.dt();
+        double tol = 1e-9;
+        // g>0 => speed increasing (maxAccel); g<0 => speed decreasing (maxDecel).
+        // g0>=0 means the whole segment accelerates (g is non-decreasing), g1<=0 means it
+        // decelerates throughout. Only a genuine sign change needs both limits.
+        if (g0 >= -tol && aMag > vp.maxAccel() + tol) return false;
+        if (g1 <= tol && aMag > vp.maxDecel() + tol) return false;
+        if (g0 < -tol && g1 > tol && aMag > Math.min(vp.maxAccel(), vp.maxDecel()) + tol) return false;
+        return true;
     }
 
     private static boolean finite(Vector3 v) {

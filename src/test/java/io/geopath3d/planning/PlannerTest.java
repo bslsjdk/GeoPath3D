@@ -173,7 +173,7 @@ class PlannerTest {
         for (SearchAlgorithm alg : new SearchAlgorithm[]{SearchAlgorithm.ASTAR, SearchAlgorithm.THETA_STAR, SearchAlgorithm.LAZY_THETA_STAR}) {
             PathResult r = run(env, start, goal, g, alg, SearchBudget.of(20_000_000_000L, 300000, 10_000_000, 300000, 300000), CancellationToken.none());
             assertEquals(PathStatus.SUCCESS, r.status(), alg + " " + r.diagnostics());
-            assertEquals(Path.ValidationStatus.VALID, r.path().validationStatus(), alg);
+            assertTrue(r.path().validationStatus() == Path.ValidationStatus.VALID, alg + " status");
             assertEquals(start, r.path().start());
             assertEquals(goal, r.path().goal());
         }

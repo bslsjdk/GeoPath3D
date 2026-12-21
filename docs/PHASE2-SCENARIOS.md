@@ -19,6 +19,29 @@
 
 所有场景 100/100 返回 SUCCESS 且路径经独立 Validator 验证为 VALID。
 
+## 云端 x86 对照（commit 56ec298，run 50830996837）
+
+相同 8 场景在 GitHub Actions（Xeon 6975P-C，JDK 21.0.13.1，Gradle 9.9.4）实测，
+`reports/benchmark/cloud/phase2-corrected.txt`：
+
+| 场景 | 手机 P95 ms | 云端 P95 ms | 云端 PASS |
+|---|---|---|---|
+| EMPTY | 0.35 | 0.20 | 是 |
+| MULTILAYER | 13.2 | 4.9 | 是 |
+| NARROW | 0.04 | 0.02 | 是 |
+| COMPLEX | 216.7 | 75.0 | 是 |
+| LARGE | 88.3 | 25.6 | 是 |
+| ENDPOINT_BLOCKED | 236.9 | 91.5 | 是 |
+| IRREGULAR | 6.4 | 3.1 | 是 |
+| DYNAMIC | 26.4 | 7.8 | 是 |
+
+**OVERALL PASS=true（云端）**，手机端因 COMPLEX/ENDPOINT_BLOCKED 两场景 P95>200ms 为 false。
+所有场景 100/100 成功且路径 VALID。云端约快 2.4–2.9 倍。
+
+注：云端 environment.txt 记录的 commit 为 dbbab68（第一阶段基准），而实际运行 commit 为
+56ec298（benchmark 步骤的 classpath 来自 checkout 的新 commit）；这是 workflow 中
+environment 信息采集步骤的 head SHA 记录问题，不影响 benchmark 结果本身，已标注待查。
+
 ## 障碍高度分布
 
 任务书要求"覆盖不同高度，避免所有障碍集中同一水平面"。实际：
@@ -54,6 +77,29 @@ ENDPOINT_BLOCKED 仅 4 个障碍却 79420 次碰撞检测——起终点被障�
 
 COMPLEX 标称 120 个随机盒子，实际 117（起终点附近跳过）；LARGE 标称 200，实际 198。
 报告以实际 objects().size() 为准，不用标称数。
+
+### P2: 地面支撑判定过松 [已发现问题]
+
+读 `PathValidator.hasGroundSupport` 调用点：
+
+```java
+if (profile.requiresGroundSupport()) {
+    if (!hasGroundSupport(env, profile, from) && !hasGroundSupport(env, profile, to)) {
+        failures.add("segment " + i + " lacks ground support");
+    }
+}
+```
+
+这是"两端都无支撑才判失败"——只要 segment 任一端有地面支撑就通过，中间 chunk 悬空不检查；
+且判定在 segment 级而非 movement chunk 级。对长 segment，agent 可能在无地面区域"飘过"而仍被判有效。
+这是宽松判定，不是严格的地面行走约束。补充实验（`GroundMode`）：即使启用 requiresGroundSupport，
+地面支撑也不阻止 agent 在墙上方移动，因为该判定不限制高度变化。
+
+### P2: NARROW 场景测的是"直线穿通道"而非"绕障" [已发现问题]
+
+`GroundMode` 实验显示：NARROW 场景通道正对起终点（z=12），agent 直线穿过即可（expanded=0，
+len=18=直线距离，maxZdeviation=0）。它验证了"1.2 宽通道允许通过"，但没触发绕障搜索。
+要测"绕障"需把通道偏离起终点直线，让 DirectPath 失败。
 
 ## 暂定结论
 

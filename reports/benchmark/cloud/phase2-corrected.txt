@@ -1,0 +1,79 @@
+GeoPath3D Phase-2 Corrected Benchmark Report
+============================================
+warmup=20 measured=100 seed=20261221 percentile=nearest-rank
+PASS criterion: successes==measured AND all paths VALID AND P95<200ms
+
+--- EMPTY (open space - DirectPath) ---
+grid nodes=33x21x33 (22869) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=32.0, y=18.0, z=32.0]] resolution=1.0 obstacles=0
+successes=100/100 validated=100/100
+time ms: avg=0.144 p50=0.123 p95=0.197 max=1.749
+expanded: avg=0.0 min=0 max=0
+collisions: avg=23.0 min=23 max=23
+peak OPEN: avg=0.0 min=0 max=0
+PASS=true
+
+--- MULTILAYER (multi-layer obstacles - true 3D detour) ---
+grid nodes=35x21x35 (25725) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=34.0, y=18.0, z=34.0]] resolution=1.0 obstacles=20
+successes=100/100 validated=100/100
+time ms: avg=2.919 p50=2.518 p95=4.879 max=7.923
+expanded: avg=84.0 min=84 max=84
+collisions: avg=1868.0 min=1868 max=1868
+peak OPEN: avg=414.0 min=414 max=414
+PASS=true
+
+--- NARROW (narrow passage) ---
+grid nodes=61x46x61 (171166) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=24.0, y=16.0, z=24.0]] resolution=0.4 obstacles=3
+successes=100/100 validated=100/100
+time ms: avg=0.013 p50=0.012 p95=0.020 max=0.034
+expanded: avg=0.0 min=0 max=0
+collisions: avg=11.0 min=11 max=11
+peak OPEN: avg=0.0 min=0 max=0
+PASS=true
+
+--- COMPLEX (complex obstacle combination) ---
+grid nodes=65x37x65 (156325) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=32.0, y=16.0, z=32.0]] resolution=0.5 obstacles=117
+successes=100/100 validated=100/100
+time ms: avg=70.046 p50=69.424 p95=74.994 max=84.587
+expanded: avg=970.0 min=970 max=970
+collisions: avg=20737.0 min=20737 max=20737
+peak OPEN: avg=3038.0 min=3038 max=3038
+PASS=true
+
+--- LARGE (large-scale search growth) ---
+grid nodes=65x23x65 (97175) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=64.0, y=20.0, z=64.0]] resolution=1.0 obstacles=198
+successes=100/100 validated=100/100
+time ms: avg=23.474 p50=23.143 p95=25.613 max=31.430
+expanded: avg=367.0 min=367 max=367
+collisions: avg=9821.0 min=9821 max=9821
+peak OPEN: avg=1821.0 min=1821 max=1821
+PASS=true
+
+--- ENDPOINT_BLOCKED (obstacles near start and goal) ---
+grid nodes=65x37x65 (156325) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=32.0, y=16.0, z=32.0]] resolution=0.5 obstacles=4
+successes=100/100 validated=100/100
+time ms: avg=84.273 p50=82.876 p95=91.499 max=96.056
+expanded: avg=3276.0 min=3276 max=3276
+collisions: avg=79420.0 min=79420 max=79420
+peak OPEN: avg=6484.0 min=6484 max=6484
+PASS=true
+
+--- IRREGULAR (irregular shape combination) ---
+grid nodes=69x41x69 (195201) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=34.0, y=18.0, z=34.0]] resolution=0.5 obstacles=38
+successes=100/100 validated=100/100
+time ms: avg=2.476 p50=2.411 p95=3.139 max=3.541
+expanded: avg=62.0 min=62 max=62
+collisions: avg=1632.0 min=1632 max=1632
+peak OPEN: avg=417.0 min=417 max=417
+PASS=true
+
+--- DYNAMIC (dynamic obstacle change) ---
+grid nodes=49x37x49 (88837) bounds=AABB[Vector3[x=0.0, y=-2.0, z=0.0] -> Vector3[x=24.0, y=16.0, z=24.0]] resolution=0.5 obstacles=3
+successes=100/100 validated=100/100
+time ms: avg=7.192 p50=7.077 p95=7.836 max=8.451
+expanded: avg=483.0 min=483 max=483
+collisions: avg=8944.0 min=8944 max=8944
+peak OPEN: avg=784.0 min=784 max=784
+PASS=true
+
+heap used after GC: 2 MiB (configured -Xmx limit: 1024 MiB, NOT measured peak)
+OVERALL PASS=true

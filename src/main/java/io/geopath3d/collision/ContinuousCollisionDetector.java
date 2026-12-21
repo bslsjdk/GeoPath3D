@@ -218,19 +218,18 @@ public final class ContinuousCollisionDetector {
                 if (n == null) n = new Vector3(0, 1, 0);
             }
             if (gap <= 0) {
-                // if center strictly inside box at t=0 -> initial overlap
-                if (t == 0.0) {
-                    CollisionResult r0 = staticDetector.sphereBox(center, radius, box);
-                    if (r0.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(r0.normal());
-                }
-                double tContact = t;
-                double tPen = t;
-                if (gap > -eps) {
-                    // at contact threshold; advance to penetration by eps
-                    tPen = Math.min(1.0, t + eps / Math.max(1e-12, speed * Math.max(0, dir.dot(n) * -1)));
+                // Determine the true static state at this instant: gap<=0 can arise from
+                // floating-point noise during a tangential slide, which must NOT be a collision.
+                CollisionResult sr = staticDetector.sphereBox(c, radius, box);
+                if (sr.state() == CollisionState.PENETRATING) {
+                    if (t == 0.0) return SweepResult.initialOverlap(sr.normal());
+                    double tPen = Math.min(1.0, t + eps / Math.max(1e-12, speed * Math.max(0, dir.dot(n))));
                     if (tPen > 1.0) tPen = Double.NaN;
+                    return SweepResult.hit(t, tPen, sr.normal() != null ? sr.normal() : n);
                 }
-                return SweepResult.hit(tContact, tPen, n);
+                // TOUCHING or numerically-on-surface: record contact with NaN penetration so
+                // ALLOW_TOUCHING policies do not treat a tangential slide as a collision.
+                return SweepResult.hit(t, Double.NaN, n);
             }
             // n points from the sphere center toward the box, so motion toward the box has dir·n > 0.
             // For a convex set the distance along a line is convex; if its derivative is non-positive

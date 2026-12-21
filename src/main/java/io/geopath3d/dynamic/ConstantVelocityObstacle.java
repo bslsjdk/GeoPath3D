@@ -54,4 +54,19 @@ public final class ConstantVelocityObstacle implements DynamicObstacle {
     }
 
     public Vector3 velocity() { return velocity; }
+
+    @Override public MotionSegment motionOver(double t0, double t1) {
+        if (t0 < validFrom || t1 > validTo || t0 > t1) return MotionSegment.unknown();
+        // errorRate > 0 means the true position may deviate from the constant-velocity model;
+        // that is UNCERTAINTY, not a different motion model - the nominal motion is still linear.
+        MotionSegment seg = MotionSegment.constantVelocity(transformAt(t0), velocity, t0, t1);
+        return seg.consistentWithTransform(this::transformAt) ? seg : MotionSegment.unknown();
+    }
+
+    @Override public double maxErrorOver(double t0, double t1) {
+        if (t0 < validFrom || t1 > validTo || t0 > t1) return Double.NaN;
+        // errorRate >= 0 => error(t) = errorRate*(t-validFrom) is monotone non-decreasing,
+        // so the sup over [t0,t1] is attained at t1.
+        return errorRate * (t1 - validFrom);
+    }
 }

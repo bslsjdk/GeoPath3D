@@ -18,4 +18,16 @@ public interface DynamicObstacle {
     double validTo();
     /** Conservative positional error bound at time t (>=0); NaN means unknown/unreliable. */
     double errorAt(double time);
+
+    /**
+     * Motion capability over [t0,t1]. Returning null or UNKNOWN means the detector MUST report
+     * UNSUPPORTED; it must never fall back to "static" (that would silently misclassify motion).
+     */
+    default MotionSegment motionOver(double t0, double t1) { return MotionSegment.unknown(); }
+
+    /** Conservative max error over [t0,t1]; NaN or Infinity means unknown (not zero). */
+    default double maxErrorOver(double t0, double t1) {
+        double e = errorAt(t1);
+        return Double.isFinite(e) ? e : Double.NaN;
+    }
 }

@@ -108,7 +108,7 @@ class PlannerTest {
         EnvironmentSnapshot env = env(objs, 1);
         // fine grid finds passage
         PathResult fine = run(env, new Vector3(1.5, 0, 0.5), new Vector3(6.5, 0, 0.5), GridSpec.uniform(new Vector3(0, 0, 0), 0.2, AABB.of(-8, 0, -8, 16, 8, 16)),
-                SearchAlgorithm.ASTAR, SearchBudget.of(5_000_000_000L, 200000, 5_000_000, 200000, 200000), CancellationToken.none());
+                SearchAlgorithm.ASTAR, SearchBudget.of(20_000_000_000L, 2_000_000, 50_000_000, 2_000_000, 2_000_000), CancellationToken.none());
         assertEquals(PathStatus.SUCCESS, fine.status(), fine.diagnostics().toString());
         // coarse grid (1.0) has no node inside the 0.8 gap at z=1.4 -> may fail; record outcome but must not claim success with invalid path
         PathResult coarse = run(env, new Vector3(1.5, 0, 0.5), new Vector3(6.5, 0, 0.5), grid(1.0), SearchAlgorithm.ASTAR, SearchBudget.unlimited(), CancellationToken.none());
@@ -126,7 +126,7 @@ class PlannerTest {
         CollisionWorld world = new CollisionWorld(env);
         ProfileMotionChecker checker = new ProfileMotionChecker(world, big, ContactPolicy.ALLOW_TOUCHING);
         GridSpec g = GridSpec.uniform(new Vector3(0, 0, 0), 0.2, AABB.of(-8, 0, -8, 16, 8, 16));
-        SearchContext sc = new SearchContext(SearchBudget.of(5_000_000_000L, 200000, 5_000_000, 200000, 200000), CancellationToken.none(), big, env, new GridNeighborGenerator(g), checker);
+        SearchContext sc = new SearchContext(SearchBudget.of(20_000_000_000L, 2_000_000, 50_000_000, 2_000_000, 2_000_000), CancellationToken.none(), big, env, new GridNeighborGenerator(g), checker);
         PathResult r = new GridSearchPlanner(SearchAlgorithm.ASTAR, g, false).plan(sc, new Vector3(1.5, 0, 0.5), new Vector3(6.5, 0, 0.5), new PathValidator(world));
         assertEquals(PathStatus.NO_PATH, r.status());
     }

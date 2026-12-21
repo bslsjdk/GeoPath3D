@@ -77,7 +77,7 @@ public final class PathValidator {
             Vector3 from = seg.start();
             Vector3 to = seg.end();
             Vector3 delta = to.subtract(from);
-            if (!profile.allowsTranslation(delta)) {
+            if (!segmentAllowed(profile, delta)) {
                 failures.add("segment " + i + " violates movement constraints: " + delta);
             }
             if (!checkFree(env, profile, to, failures, "segment " + i + " end")) {
@@ -97,6 +97,20 @@ public final class PathValidator {
         }
         if (failures.isEmpty()) return ValidationResult.ok(checked);
         return ValidationResult.fail(failures, checked);
+    }
+
+    /** A segment may span several primitive steps; validate each chunk, not only the whole delta. */
+    private static boolean segmentAllowed(MovementProfile profile, Vector3 delta) {
+        double horizontal = Math.hypot(delta.x(), delta.z());
+        int n = 1;
+        if (horizontal > profile.maxHorizontalStep()) {
+            n = Math.max(n, (int) Math.ceil(horizontal / profile.maxHorizontalStep()));
+        }
+        double maxV = delta.y() >= 0 ? profile.maxUpStep() : profile.maxDownStep();
+        if (maxV > 0 && Math.abs(delta.y()) > maxV) {
+            n = Math.max(n, (int) Math.ceil(Math.abs(delta.y()) / maxV));
+        }
+        return profile.allowsTranslation(delta.scale(1.0 / n));
     }
 
     private boolean checkFree(EnvironmentSnapshot env, MovementProfile profile, Vector3 pos, List<String> failures, String label) {

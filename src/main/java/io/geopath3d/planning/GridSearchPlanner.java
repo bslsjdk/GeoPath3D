@@ -61,6 +61,12 @@ public final class GridSearchPlanner {
         EnvironmentSnapshot env = ctx.snapshot();
         MovementProfile profile = ctx.profile();
         long revision = env.revision();
+        // cancellation / budget takes precedence over start/goal classification
+        if (ctx.checkStop()) {
+            ctx.finish();
+            return PathResult.failure(ctx.cancelled() ? PathStatus.CANCELLED : PathStatus.BUDGET_EXCEEDED,
+                    null, stats, revision, List.of(ctx.cancelled() ? "cancelled" : "budget exceeded: " + ctx.budgetReason()));
+        }
         // start / goal validity
         MoveCheck startCheck = ctx.checkMove(start, start);
         if (!startCheck.allowed()) {
@@ -146,6 +152,14 @@ public final class GridSearchPlanner {
         while (!open.isEmpty()) {
             if (!ctx.observeFrontier(open.size())) { aborted = true; break; }
             if (ctx.checkStop()) { aborted = true; break; }
+            // Optimal stopping: h is a lower bound on the remaining direct goal edge cost
+            // (the edge is a straight line of Euclidean length). Once the smallest f in OPEN
+            // reaches bestGoalCost, no later node can improve the path.
+            if (bestGoal != null && !open.isEmpty()) {
+                Node peek = open.peek();
+                double fMin = peek.g + h(peek, goal);
+                if (fMin >= bestGoalCost - 1e-12) break;
+            }
             Node current = open.poll();
             inOpen.remove(current);
             if (current.closed) continue;
@@ -188,14 +202,10 @@ public final class GridSearchPlanner {
                         bestGoalCost = total;
                         bestGoal = current;
                     }
-                    if (!anyAngle && algorithm != SearchAlgorithm.LAZY_THETA_STAR) {
-                        // A* with consistent heuristic: first goal reached is optimal; can stop
-                        // Dijkstra likewise. For any-angle we keep searching until queue bound.
-                        if (useH || algorithm == SearchAlgorithm.DIJKSTRA) {
-                            goalClosed = true;
-                            break;
-                        }
-                    }
+                    // Do NOT stop on first goal connection: the direct goal-edge cost varies,
+                    // so the first connection is not necessarily optimal. The loop below stops
+                    // once no remaining node can beat bestGoalCost.
+                    goalClosed = true;
                 }
             }
 

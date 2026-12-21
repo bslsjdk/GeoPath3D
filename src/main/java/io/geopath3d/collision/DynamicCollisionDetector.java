@@ -78,9 +78,16 @@ public final class DynamicCollisionDetector {
         if (obstacle.shape() instanceof BoxShape) {
             AABB base = obstacle.shape().worldBounds(seg.start());
             AABB inflated = inflate(base, err);
-            // Sweep agent against the inflated static box via relative motion.
             SweepResult r = sweepAgainstInflatedAabb(agent, agentStart, translation, inflated, policy);
             return fromStatic(r, t0, dt, policy);
+        }
+        // (6) Box agent vs Sphere obstacle: reuse static sphere-box sweep with relative motion,
+        // inflating the sphere radius by prediction error. Conservative and exact for translation.
+        if (agent instanceof BoxShape && obstacle.shape() instanceof Sphere sb) {
+            AABB agentBox = agent.worldBounds(agentStart);
+            SweepResult r = ccd.sweepSphereBox(sb.center(seg.start()), sb.radius() + err,
+                    translation.negate(), agentBox);
+            return flipDynamic(fromStatic(r, t0, dt, policy));
         }
         // Unsupported geometry: explicit, never a silent "safe".
         return DynamicSweepResult.unsupported("dynamic CCD unsupported for "
@@ -153,6 +160,16 @@ public final class DynamicCollisionDetector {
         double exit = Math.min(T, tau2);
         if (exit - enter > 1e-9) return DynamicSweepResult.penetrating(t0 + enter);
         return DynamicSweepResult.touching(t0 + Math.max(0.0, Math.min(T, tau1)));
+    }
+
+    /** Flip a Box-vs-Sphere dynamic result obtained by role swap back to agent-centric semantics. */
+    private DynamicSweepResult flipDynamic(DynamicSweepResult r) {
+        if (!r.supported() || r.kind() == DynamicSweepResult.ContactKind.NO_CONTACT) return r;
+        return switch (r.kind()) {
+            case PENETRATING -> DynamicSweepResult.penetrating(r.time());
+            case TOUCHING -> DynamicSweepResult.touching(r.time());
+            default -> r;
+        };
     }
 
     private static AABB inflate(AABB b, double e) {

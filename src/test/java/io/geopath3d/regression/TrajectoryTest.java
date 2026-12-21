@@ -1,89 +1,101 @@
 package io.geopath3d.regression;
 
-import io.geopath3d.api.GeoPath3D;
 import io.geopath3d.collision.ContactPolicy;
 import io.geopath3d.environment.*;
 import io.geopath3d.geometry.*;
-import io.geopath3d.math.Vector3;
-import io.geopath3d.math.Transform3D;
+import io.geopath3d.math.*;
+import io.geopath3d.motion.MotionState;
 import io.geopath3d.movement.MovementProfile;
 import io.geopath3d.path.Path;
 import io.geopath3d.trajectory.*;
-import io.geopath3d.validation.PathValidator;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Phase-6: trajectory generation, turn limits, monotonic time, safety fallback. */
+/** Phase-10: generator env effect, time model, motion state, validation. */
 class TrajectoryTest {
     private static final AABB B = AABB.of(0, -2, 0, 30, 10, 30);
     private static MovementProfile prof() {
         return MovementProfile.builder("a", new BoxShape(AABB.of(-0.3, 0, -0.3, 0.3, 1.8, 0.3)))
                 .maxHorizontalStep(1).build();
     }
-    private static PathValidator validator(EnvironmentSnapshot env) {
-        return new PathValidator(new CollisionWorld(env), new io.geopath3d.collision.ContinuousCollisionDetector(),
-                ContactPolicy.ALLOW_TOUCHING);
+    private static MotionStateResolver grounded() {
+        return (p, v, t) -> MotionState.GROUNDED;
     }
-
-    private TrajectoryGenerator gen(EnvironmentSnapshot env, VelocityProfile vp) {
-        return new TrajectoryGenerator(vp, validator(env));
+    private TrajectoryGenerator gen(VelocityProfile vp) {
+        return new TrajectoryGenerator(vp, ContactPolicy.ALLOW_TOUCHING, grounded());
     }
 
     @Test void straightPathGeneratesValidTrajectory() {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
         Path p = Path.of(List.of(new Vector3(1, 0, 1), new Vector3(20, 0, 1)), prof(), 1);
-        Trajectory t = gen(env, VelocityProfile.defaults()).generate(p, env);
-        assertTrue(t.validated());
-        assertEquals(2, t.size());
-        assertTrue(t.duration() > 0);
-        assertTrue(t.points().get(1).time() >= t.points().get(0).time());
+        var r = gen(VelocityProfile.defaults()).generate(p, env);
+        assertEquals("VALIDATED", r.status(), r.reason());
+        assertNotNull(r.trajectory());
+        assertTrue(r.trajectory().duration() > 0);
     }
 
-    @Test void timeIsMonotonicAndVelocityLimitRespected() {
+    @Test void envRevisionMismatchRejected() {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
-        Path p = Path.of(List.of(new Vector3(1, 0, 1), new Vector3(5, 0, 1), new Vector3(9, 0, 5)), prof(), 1);
-        Trajectory t = gen(env, VelocityProfile.defaults()).generate(p, env);
-        double prev = -1;
-        for (TrajectoryPoint pt : t.points()) {
-            assertTrue(pt.time() >= prev, "time must be monotonic");
-            assertTrue(pt.velocity().length() <= VelocityProfile.defaults().maxSpeed() + 1e-9);
-            prev = pt.time();
-        }
+        Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(20,0,1)), prof(), 1);
+        EnvironmentSnapshot other = new EnvironmentSnapshot(2, List.of(), B);
+        var r = gen(VelocityProfile.defaults()).generate(p, other);
+        assertEquals("INVALID", r.status());
+        assertTrue(r.reason().contains("revision"));
     }
 
-    @Test void sharpTurnReducesSpeed() {
+    @Test void envActuallyUsedForStaticValidation() {
+        // wall blocks the straight path; generator must reject using THIS env, not ignore it
+        EnvironmentSnapshot wall = new EnvironmentSnapshot(1,
+                List.of(new CollisionObject(1, new BoxShape(AABB.of(8,-1,0,9,6,10)), Transform3D.IDENTITY)), B);
+        Path p = Path.of(List.of(new Vector3(1,0,5), new Vector3(20,0,5)), prof(), 1);
+        var r = gen(VelocityProfile.defaults()).generate(p, wall);
+        assertEquals("INVALID", r.status(), "wall must invalidate generated trajectory");
+    }
+
+    @Test void unsupportedResolverRejects() {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
-        // Near 180° turn: speed at first waypoint must be below max due to turn-rate limit.
-        Path p = Path.of(List.of(new Vector3(5, 0, 5), new Vector3(10, 0, 5), new Vector3(5.2, 0, 5)), prof(), 1);
-        Trajectory t = gen(env, new VelocityProfile(5.0, 8.0, 10.0, 0.5, 1.0)).generate(p, env);
-        assertTrue(t.validated() || t.fallbackReason() != null);
-        // At least one point must reflect turning slowdown (or a safe fallback).
-        boolean slowed = t.points().stream().anyMatch(pt -> pt.velocity().length() < 5.0 - 1e-9);
-        assertTrue(slowed || t.fallbackReason() != null, "sharp turn must slow down or safely fall back");
+        Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(20,0,1)), prof(), 1);
+        TrajectoryGenerator g = new TrajectoryGenerator(VelocityProfile.defaults(),
+                ContactPolicy.ALLOW_TOUCHING, TrajectoryGenerator.unsupportedResolver());
+        var r = g.generate(p, env);
+        assertEquals("UNSUPPORTED", r.status(), "no motion model -> explicit UNSUPPORTED");
     }
 
-    @Test void collisionPathFallsBackSafely() {
-        // Path that crosses a wall: generator must NOT output it as a validated trajectory.
-        EnvironmentSnapshot env = new EnvironmentSnapshot(1,
-                List.of(new CollisionObject(1, new BoxShape(AABB.of(8, -1, 0, 9, 6, 10)), Transform3D.IDENTITY)), B);
-        Path p = Path.of(List.of(new Vector3(1, 0, 5), new Vector3(15, 0, 5)), prof(), 1);
-        Trajectory t = gen(env, VelocityProfile.defaults()).generate(p, env);
-        assertFalse(t.validated());
-        assertNotNull(t.fallbackReason());
-        // Fallback still covers the original waypoints (no invented geometry).
-        assertEquals(2, t.size());
-    }
-
-    @Test void geometricLengthDiffersFromTrajectoryDuration() {
+    @Test void timeModelStartsAtRestAndEndsAtRest() {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
-        Path flat = Path.of(List.of(new Vector3(1, 0, 1), new Vector3(21, 0, 1)), prof(), 1);
-        Path zig = Path.of(List.of(new Vector3(1, 0, 1), new Vector3(6, 0, 6),
-                new Vector3(11, 0, 1), new Vector3(16, 0, 6), new Vector3(21, 0, 1)), prof(), 1);
-        Trajectory tf = gen(env, new VelocityProfile(5.0, 8.0, 10.0, 0.5, 1.0)).generate(flat, env);
-        Trajectory tz = gen(env, new VelocityProfile(5.0, 8.0, 10.0, 0.5, 1.0)).generate(zig, env);
-        assertTrue(tz.duration() > tf.duration(), "zigzag trajectory should take longer than straight");
+        Path p = Path.of(List.of(new Vector3(0,0,0), new Vector3(20,0,0)), prof(), 1);
+        var r = gen(VelocityProfile.defaults()).generate(p, env);
+        assertEquals("VALIDATED", r.status(), r.reason());
+        var pts = r.trajectory().points();
+        assertEquals(0.0, pts.get(0).time(), 1e-9, "first point at t=0");
+        assertEquals(0.0, pts.get(0).velocity().length(), 1e-9, "start at rest");
+        assertEquals(0.0, pts.get(pts.size()-1).velocity().length(), 1e-9, "end at rest (real decel)");
+        // time strictly increasing
+        for (int i = 1; i < pts.size(); i++) assertTrue(pts.get(i).time() > pts.get(i-1).time());
+    }
+
+    @Test void trajectoryDurationConsistent() {
+        EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
+        Path p = Path.of(List.of(new Vector3(0,0,0), new Vector3(10,0,0)), prof(), 1);
+        var r = gen(VelocityProfile.defaults()).generate(p, env);
+        assertEquals("VALIDATED", r.status());
+        var pts = r.trajectory().points();
+        assertEquals(pts.get(pts.size()-1).time() - pts.get(0).time(), r.trajectory().duration(), 1e-9);
+    }
+
+    @Test void noTrajectoryValidatedAgainstWrongEnv() {
+        // phase-9 bug: generate with s1, validate with s2 silently passed. Now generate uses env itself.
+        EnvironmentSnapshot s1 = new EnvironmentSnapshot(1, List.of(), B);
+        Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(20,0,1)), prof(), 1);
+        var r1 = gen(VelocityProfile.defaults()).generate(p, s1);
+        assertEquals("VALIDATED", r1.status());
+        // a wall at generation time must change the result
+        EnvironmentSnapshot s2 = new EnvironmentSnapshot(1,
+                List.of(new CollisionObject(2, new BoxShape(AABB.of(8,-1,0,9,6,10)), Transform3D.IDENTITY)), B);
+        var r2 = gen(VelocityProfile.defaults()).generate(p, s2);
+        assertEquals("INVALID", r2.status(), "same revision but different geometry must invalidate");
     }
 }

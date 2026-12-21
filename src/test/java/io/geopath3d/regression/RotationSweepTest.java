@@ -24,15 +24,16 @@ class RotationSweepTest {
         assertThrows(IllegalStateException.class, () -> r.collides(ContactPolicy.ALLOW_TOUCHING));
     }
 
-    @Test void rotatedObbSweepStillSupported() {
-        // OBB/OBB fixed-orientation branch supports rotation in the transform.
+    @Test void rotatedObbSweepIsAlsoRejected() {
+        // Phase-5: rotating OBB was proven to return "safe" on penetrating cases because
+        // sweepObbObb keeps the start orientation axes (no slerp). Must be rejected too.
         OBB a = new OBB(Vector3.ZERO, new Vector3(0.5, 0.5, 0.5), Quaternion.IDENTITY);
         OBB b = new OBB(new Vector3(4, 0, 0), new Vector3(0.5, 0.5, 0.5), Quaternion.IDENTITY);
         Quaternion q45 = Quaternion.fromAxisAngle(Vector3.UNIT_Y, Math.PI / 4);
         SweepResult r = ccd.sweep(a, Transform3D.rotation(q45), new Vector3(10, 0, 0), b, Transform3D.IDENTITY,
                 ContactPolicy.ALLOW_TOUCHING);
-        // may hit or not, but must be a supported result
-        assertTrue(r.supported(), "OBB/OBB fixed-orientation sweep stays supported");
+        assertFalse(r.supported(), "rotating OBB must be explicitly unsupported (no true rotating sweep)");
+        assertNotNull(r.reason());
     }
 
     @Test void translationOnlySweepUnchanged() {

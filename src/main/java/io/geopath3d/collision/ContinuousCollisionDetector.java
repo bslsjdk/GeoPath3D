@@ -45,12 +45,13 @@ public final class ContinuousCollisionDetector {
         // of pretending they are safe. OBB/OBB has a real swept-SAT branch and is allowed.
         if (!start.rotation().approxEquals(Quaternion.IDENTITY, tol)
                 || !obstacleTransform.rotation().approxEquals(Quaternion.IDENTITY, tol)) {
-            boolean supportedRotation = moving instanceof OBB && obstacle instanceof OBB;
-            if (!supportedRotation) {
-                return SweepResult.unsupported("rotated sweep not supported for "
-                        + moving.getClass().getSimpleName() + " vs " + obstacle.getClass().getSimpleName()
-                        + " (only translation or OBB/OBB fixed-orientation sweep is supported)");
-            }
+            // Phase-5: even OBB/OBB is NOT a true rotating sweep - sweepObbObb uses the start
+            // orientation axes throughout (no slerp). A rotating OBB request was proven to return
+            // "safe" on genuinely penetrating cases (phase-5 S7). Reject ALL non-identity rotation
+            // until a real rotating sweep exists; never return unverified rotation as safe.
+            return SweepResult.unsupported("rotated sweep not supported for "
+                    + moving.getClass().getSimpleName() + " vs " + obstacle.getClass().getSimpleName()
+                    + " (translation-only sweep; rotating OBB is not a true rotating sweep)");
         }
         if (moving instanceof CompoundShape cm) return sweepCompound(cm, start, translation, obstacle, obstacleTransform, policy);
         if (obstacle instanceof CompoundShape co) {

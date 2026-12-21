@@ -13,7 +13,7 @@
 | 3. 运动状态有数据流和转换规则 | ✅ 已实现+已验证 | MotionStateMachine + MotionBody，6测试含大/小/不规则dt、跳跃弧、穿薄台 |
 | 4. 大/不规则时间步有针对性验证 | ✅ 已验证 | bigStep/irregularTimeSteps/帧率变化/快速下落穿薄面，全绿 |
 | 5. 几何路径≠运动轨迹 | ✅ 已验证 | PHASE5-TRAJECTORY：几何无时间概念，构造长度短但耗时长的反例 |
-| 6. 旋转碰撞不支持不静默放行 | ✅ 已实现(第四阶段)+研究 | PHASE5-ROTATION-CCD：显式拒绝覆盖检查；采样 vs 漏检分析 |
+| 6. 旋转碰撞不支持不静默放行 | ✅ 已实现+修复漏网 | PHASE5-ROTATION-CCD：发现OBB/OBB白名单漏网(旋转OBB当固定姿态→未验证判安全)，已收紧为所有非IDENTITY旋转拒绝；采样 vs 漏检分析 |
 | 7. Minecraft适配不污染核心 | ✅ 已验证 | PHASE5-MINECRAFT：adapter只依赖公开类型+BoxProvider；core无MC规则 |
 | 8. 代码/报告/测试/README一致 | ✅ | 90/90测试；各文档如实标注实现/暂缓；README更新 |
 
@@ -63,10 +63,11 @@
 
 ### 2.5 旋转CCD [已验证能力边界]
 
-`docs/PHASE5-ROTATION-CCD.md`：第四阶段已实现显式拒绝（非OBB/OBB旋转返回unsupported）。
-比较保守包围体/自适应分段/Conservative Advancement/连续旋转SAT；采样间隔Δθ、角速度ω、
-尺寸r_max、最小厚度t_min与漏检关系；保守近似误报范围与适用条件。
-连续旋转CCD暂缓（理论最优但代价高），能力边界明确，不返回未验证安全通过。
+`docs/PHASE5-ROTATION-CCD.md`：第四阶段已实现显式拒绝，本阶段发现**漏网**——OBB/OBB白名单
+把旋转请求当固定姿态扫掠（无slerp），细杆反例真值PENETRATING却返回安全通过（5例）。
+**已修**：收紧为所有非IDENTITY旋转一律unsupported，OBB/OBB带旋转回归测试覆盖。
+比较保守包围体(误报20×)/自适应分段(漏检率10°→49%、≤1°→0%)/Conservative Advancement(43迭代零漏检)/连续旋转SAT(暂缓)。
+采样上界Δθ<2·asin(t_min/(2·r_max))验证保守成立。连续旋转CCD暂缓，能力边界明确，不返回未验证安全通过。
 
 ### 2.6 Minecraft适配 [已验证不污染]
 
@@ -95,6 +96,7 @@ PlanarSupportSurface 承载斜面支撑语义。adapter 只依赖公开类型+Bo
 | P5-7 | 连续旋转CCD | 暂缓（能力边界明确） |
 | P5-8 | 时间感知A* | 暂缓（两层方案已论证） |
 | P5-9 | 逐场景P50/P95/内存全量 | 未验证（本阶段聚焦正确性） |
+| P5-10 | 旋转OBB白名单漏网(未验证判安全) | 已修复（所有旋转拒绝+回归） |
 
 ## 5. 未验证 / 暂缓
 

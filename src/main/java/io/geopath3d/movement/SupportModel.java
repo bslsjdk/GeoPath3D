@@ -1,79 +1,109 @@
 package io.geopath3d.movement;
 
 import io.geopath3d.collision.ContactPolicy;
-import io.geopath3d.collision.CollisionResult;
-import io.geopath3d.collision.CollisionState;
 import io.geopath3d.environment.CollisionObject;
 import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.environment.EnvironmentSnapshot;
 import io.geopath3d.geometry.AABB;
-import io.geopath3d.geometry.Shape3D;
+import io.geopath3d.math.NumericTolerance;
 import io.geopath3d.math.Transform3D;
 import io.geopath3d.math.Vector3;
+import io.geopath3d.support.BoxTopSurface;
+import io.geopath3d.support.Contact;
+import io.geopath3d.support.SupportSurface;
+import io.geopath3d.support.SurfaceProvider;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
- * Geometric ground-support model with explicit definitions.
+ * Geometric ground-support model. Depends only on {@link SupportSurface} abstraction, never on a
+ * concrete Shape type. Supports horizontal box tops (default) and injected surfaces (slopes,
+ * polygons, compound terrain) via a SurfaceProvider.
  *
- * Definitions:
- *  - Footprint: the horizontal projection of the agent collision shape at a reference position.
- *  - Contact height: the lowest y of the agent collision shape at that position.
- *  - Support probe: a thin AABB directly below the footprint, extending down by probeDepth.
- *  - Supported: at least one environment object intersects the probe AND its top face is at or
- *    below the contact height (within tolerance). Suspended objects above the feet do NOT count.
- *
- * The probe width follows the agent's actual horizontal extents (no hardcoded 0.3), so changing
- * the agent size changes the passable region consistently.
- *
- * This model does NOT implement gravity/jumping; it answers "is this reference position supported".
- * Temporal support continuity along a segment is checked by {@link #supportAlong}.
+ * Three concepts are kept separate:
+ *  - geometric contact: surface touches the footprint within the probe band;
+ *  - effective support: contact area >= threshold AND surface normal is upward enough
+ *    (within maxSlope from vertical);
+ *  - dynamic stability: handled by the motion-state model, not here.
  */
 public final class SupportModel {
     private final CollisionWorld world;
-    private final ContactPolicy policy;
+    private final NumericTolerance tol;
+    private final SurfaceProvider surfaces;
+    private final double minContactArea;
 
     public SupportModel(CollisionWorld world) {
-        this(world, world.defaultPolicy());
+        this(world, world.defaultPolicy(), defaultSurfaceProvider(), 1e-9);
     }
 
     public SupportModel(CollisionWorld world, ContactPolicy policy) {
-        if (world == null || policy == null) throw new IllegalArgumentException("arguments required");
-        this.world = world; this.policy = policy;
+        this(world, policy, defaultSurfaceProvider(), 1e-9);
     }
 
-    /** Horizontal extents (min/max dx,dz) of the collision shape in the agent local frame. */
-    private static AABB footprintLocal(Shape3D shape) {
+    public SupportModel(CollisionWorld world, ContactPolicy policy, SurfaceProvider surfaces, double minContactArea) {
+        if (world == null || policy == null || surfaces == null) throw new IllegalArgumentException("arguments required");
+        if (minContactArea < 0) throw new IllegalArgumentException("minContactArea must be >= 0");
+        this.world = world;
+        this.tol = NumericTolerance.DEFAULT;
+        this.surfaces = surfaces;
+        this.minContactArea = minContactArea;
+    }
+
+    /** Default provider: every environment object's world AABB contributes a horizontal top face. */
+    private static SurfaceProvider defaultSurfaceProvider() {
+        return snapshot -> {
+            List<SupportSurface> out = new ArrayList<>();
+            for (CollisionObject o : snapshot.objects()) {
+                AABB b = o.worldBounds();
+                if (b.sizeX() > 0 && b.sizeZ() > 0) out.add(new BoxTopSurface(b));
+            }
+            return out;
+        };
+    }
+
+    /** Footprint horizontal extents of the collision shape in the agent local frame. */
+    private static AABB footprintLocal(io.geopath3d.geometry.Shape3D shape) {
         return shape.worldBounds(Transform3D.IDENTITY);
     }
 
-    /** A reference position is supported if some object's top face lies within probeDepth below the feet. */
+    /** Effective support: contact with enough area and an upward-compatible normal. */
     public boolean isSupported(MovementProfile profile, Vector3 position) {
-        if (!profile.requiresGroundSupport()) return true; // unconstrained movement needs no support
+        if (!profile.requiresGroundSupport()) return true;
         AABB local = footprintLocal(profile.collisionShape());
         double footY = position.y() + local.minY();
         double probe = profile.groundSupportProbe();
+        double minX = position.x() + local.minX(), maxX = position.x() + local.maxX();
+        double minZ = position.z() + local.minZ(), maxZ = position.z() + local.maxZ();
+        double maxSlopeCos = Math.cos(profile.maxSlopeRadians());
 
-        // probe spans the FULL footprint, from just below the feet downward by probe.
-        AABB probeBox = new AABB(
-                new Vector3(position.x() + local.minX(), footY - probe, position.z() + local.minZ()),
-                new Vector3(position.x() + local.maxX(), footY - 1e-9, position.z() + local.maxZ()));
-
-        for (CollisionObject o : world.queryAabb(probeBox)) {
-            AABB ob = o.worldBounds();
-            // The object's top face must be at or below the feet (within tolerance); objects
-            // whose bottom is above the feet are overhead, not support.
-            if (ob.maxY() <= footY + 1e-9 && ob.maxY() >= footY - probe - 1e-9) {
-                return true;
-            }
+        for (SupportSurface s : surfaces.surfaces(world.snapshot())) {
+            if (!s.bounds().intersects(AABB.of(minX, footY - probe, minZ, maxX, footY, maxZ))) continue;
+            Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
+            if (!c.touching()) continue;
+            if (c.contactArea() < minContactArea) continue;
+            if (c.surfaceNormal() != null && c.surfaceNormal().y() < maxSlopeCos - tol.angularTolerance()) continue;
+            return true;
         }
         return false;
     }
 
-    /** Checks support at every movement chunk along a segment. Returns the fraction of unsupported chunks,
-     *  or -1 if the profile has no support requirement. */
+    /** Geometric contact only (no area/normal filtering). */
+    public boolean hasContact(MovementProfile profile, Vector3 position) {
+        if (!profile.requiresGroundSupport()) return false;
+        AABB local = footprintLocal(profile.collisionShape());
+        double footY = position.y() + local.minY();
+        double probe = profile.groundSupportProbe();
+        double minX = position.x() + local.minX(), maxX = position.x() + local.maxX();
+        double minZ = position.z() + local.minZ(), maxZ = position.z() + local.maxZ();
+        for (SupportSurface s : surfaces.surfaces(world.snapshot())) {
+            Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
+            if (c.touching()) return true;
+        }
+        return false;
+    }
+
+    /** Fraction of movement chunks without effective support; -1 if profile needs no support. */
     public double unsupportedFraction(MovementProfile profile, Vector3 from, Vector3 to) {
         if (!profile.requiresGroundSupport()) return -1;
         Vector3 delta = to.subtract(from);
@@ -90,9 +120,11 @@ public final class SupportModel {
         return unsupported / (double) n;
     }
 
-    /** True if the whole segment is continuously supported (every chunk). */
     public boolean supportAlong(MovementProfile profile, Vector3 from, Vector3 to) {
         double f = unsupportedFraction(profile, from, to);
         return f < 0 || f == 0;
     }
+
+    public CollisionWorld world() { return world; }
+    public SurfaceProvider surfaceProvider() { return surfaces; }
 }

@@ -1,0 +1,37 @@
+name: benchmark-phase2
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bootstrap]
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Run phase-2 benchmark
+        run: ./gradlew benchmarkPhase2 --no-daemon
+      - name: Collect environment
+        run: |
+          {
+            echo "GeoPath3D Phase-2 benchmark environment"
+            echo "runner: ${{ runner.os }} $(uname -m), $(nproc) cores"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+            echo "JDK: $(java -version 2>&1 | head -1)"
+            echo "Gradle: $(./gradlew --version | grep '^Gradle ')"
+            echo "date: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "commit: ${{ github.sha }}"
+          } > reports/benchmark/cloud/environment.txt
+          cat reports/benchmark/cloud/environment.txt
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: geopath3d-benchmark-phase2
+          path: reports/benchmark/

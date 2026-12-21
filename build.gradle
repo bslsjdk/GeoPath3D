@@ -35,6 +35,15 @@ tasks.withType(JavaCompile).configureEach {
     options.compilerArgs += ['-Xlint:all']
 }
 
+tasks.register('benchmarkPhase2', JavaExec) {
+    group = 'verification'
+    description = 'Run corrected phase-2 3D benchmark (8 scenarios).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Phase2Benchmark'
+    args = ['reports/benchmark/cloud']
+    jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
+}
+
 tasks.register('benchmark', JavaExec) {
     group = 'verification'
     description = 'Run A* benchmark (64x64x64, 100 AABB).'

@@ -8,6 +8,7 @@ import io.geopath3d.geometry.Shape3D;
 import io.geopath3d.geometry.Sphere;
 import io.geopath3d.math.NumericTolerance;
 import io.geopath3d.math.Transform3D;
+import io.geopath3d.math.Quaternion;
 import io.geopath3d.math.Vector3;
 
 import java.util.ArrayList;
@@ -37,6 +38,19 @@ public final class ContinuousCollisionDetector {
         }
         if (!Double.isFinite(translation.x()) || !Double.isFinite(translation.y()) || !Double.isFinite(translation.z())) {
             throw new IllegalArgumentException("translation must be finite");
+        }
+        // Phase-4: rotation-aware CCD. The fixed-orientation sweep below handles translation only.
+        // AABB-based branches (BoxShape/Sphere) would silently treat a rotated transform as its
+        // enclosing AABB, which can hide a missed contact. Reject such cases explicitly instead
+        // of pretending they are safe. OBB/OBB has a real swept-SAT branch and is allowed.
+        if (!start.rotation().approxEquals(Quaternion.IDENTITY, tol)
+                || !obstacleTransform.rotation().approxEquals(Quaternion.IDENTITY, tol)) {
+            boolean supportedRotation = moving instanceof OBB && obstacle instanceof OBB;
+            if (!supportedRotation) {
+                return SweepResult.unsupported("rotated sweep not supported for "
+                        + moving.getClass().getSimpleName() + " vs " + obstacle.getClass().getSimpleName()
+                        + " (only translation or OBB/OBB fixed-orientation sweep is supported)");
+            }
         }
         if (moving instanceof CompoundShape cm) return sweepCompound(cm, start, translation, obstacle, obstacleTransform, policy);
         if (obstacle instanceof CompoundShape co) {

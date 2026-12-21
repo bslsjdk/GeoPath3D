@@ -152,12 +152,14 @@ public final class PathValidator {
         return SweepResult.noHit();
     }
 
+    /**
+     * Single-point support query. Delegates to SupportModel so the probe width follows the
+     * agent's real footprint (no hardcoded +-0.3) and the check uses this validator's world
+     * snapshot. The env argument is kept for API compatibility but is advisory: callers that
+     * need a different snapshot should construct a validator over that snapshot.
+     */
     public boolean hasGroundSupport(EnvironmentSnapshot env, MovementProfile profile, Vector3 pos) {
-        double probe = profile.groundSupportProbe();
-        AABB supportBox = new AABB(
-                new Vector3(pos.x() - 0.3, pos.y() - probe, pos.z() - 0.3),
-                new Vector3(pos.x() + 0.3, pos.y() - 1e-9, pos.z() + 0.3));
-        return !world.queryAabb(supportBox).isEmpty();
+        return supportModel.isSupported(profile, pos);
     }
 
     public CollisionWorld world() { return world; }

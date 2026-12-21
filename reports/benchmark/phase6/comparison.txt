@@ -1,0 +1,6 @@
+1_open_straight        geo=SUCCESS len=17.00 exp=0 geoMs=0 | time=OK len=17.00 exp=1 timeMs=1
+2_multi_obstacle       geo=SUCCESS len=25.11 exp=50 geoMs=10 | time=OK len=25.11 exp=92 timeMs=9
+3_sharp_turns          geo=SUCCESS len=22.63 exp=0 geoMs=0 | time=OK len=22.63 exp=1 timeMs=0
+4_narrow               geo=SUCCESS len=17.00 exp=0 geoMs=0 | time=OK len=17.00 exp=1 timeMs=0
+5_blocked              geo=NO_PATH len=- exp=210 geoMs=11 | time=FAIL len=- exp=1512 timeMs=49 (generated path failed validation)
+9_same_pos_diff_heading geo=SUCCESS len=19.80 exp=0 geoMs=0 | time=OK len=19.80 exp=1 timeMs=0

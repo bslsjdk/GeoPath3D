@@ -1,0 +1,315 @@
+package io.geopath3d.planning;
+
+import io.geopath3d.collision.ContactPolicy;
+import io.geopath3d.environment.CollisionWorld;
+import io.geopath3d.environment.EnvironmentSnapshot;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.movement.MotionPrimitive;
+import io.geopath3d.movement.MovementProfile;
+import io.geopath3d.path.Path;
+import io.geopath3d.path.PathSegment;
+import io.geopath3d.validation.MotionChecker;
+import io.geopath3d.validation.MoveCheck;
+import io.geopath3d.validation.PathValidator;
+import io.geopath3d.validation.ProfileMotionChecker;
+import io.geopath3d.validation.ValidationResult;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+
+/**
+ * Grid-based planner supporting Dijkstra, A*, Theta* and Lazy Theta*. The search runs on a
+ * 26-neighbor reference-point grid, but every edge (and every any-angle shortcut) is validated
+ * by sweeping the real agent shape with continuous collision detection. Start and goal are
+ * virtual nodes connected to nearby grid cells whose connecting segments are validated.
+ */
+public final class GridSearchPlanner {
+    private final SearchAlgorithm algorithm;
+    private final GridSpec grid;
+    private final boolean useOctile;
+
+    public GridSearchPlanner(SearchAlgorithm algorithm, GridSpec grid, boolean useOctile) {
+        if (algorithm == null || grid == null) throw new IllegalArgumentException("algorithm and grid required");
+        this.algorithm = algorithm;
+        this.grid = grid;
+        this.useOctile = useOctile;
+    }
+
+    private static final class Node {
+        final Vector3 pos;
+        final int[] cell; // null for virtual nodes
+        double g = Double.POSITIVE_INFINITY;
+        Node parent;
+        boolean closed;
+        boolean virtual;
+        long seq;
+
+        Node(Vector3 pos, int[] cell) { this.pos = pos; this.cell = cell; }
+
+        String key() {
+            return cell == null ? "V" + pos.x() + "," + pos.y() + "," + pos.z() : cell[0] + "," + cell[1] + "," + cell[2];
+        }
+    }
+
+    public PathResult plan(SearchContext ctx, Vector3 start, Vector3 goal, PathValidator validator) {
+        long t0 = System.nanoTime();
+        SearchStatistics stats = ctx.stats();
+        EnvironmentSnapshot env = ctx.snapshot();
+        MovementProfile profile = ctx.profile();
+        long revision = env.revision();
+        // start / goal validity
+        MoveCheck startCheck = ctx.checkMove(start, start);
+        if (!startCheck.allowed()) {
+            ctx.finish();
+            return PathResult.failure(PathStatus.START_BLOCKED, null, stats, revision, List.of(startCheck.reason()));
+        }
+        MoveCheck goalCheck = ctx.checkMove(goal, goal);
+        if (!goalCheck.allowed()) {
+            ctx.finish();
+            return PathResult.failure(PathStatus.GOAL_BLOCKED, null, stats, revision, List.of(goalCheck.reason()));
+        }
+        if (start.distanceSquared(goal) == 0.0) {
+            Path p = Path.of(List.of(start), profile, revision);
+            ValidationResult vr = validator.validate(p);
+            ctx.finish();
+            if (!vr.valid()) return PathResult.failure(PathStatus.NO_PATH, p, stats, revision, vr.failures());
+            return PathResult.success(p.withValidation(vr), stats, revision, List.of("zero-length path"));
+        }
+        // Direct path first (only when algorithm is AUTO; explicit algorithms still try direct as fast path? spec: DirectPath优先)
+        MoveCheck direct = ctx.checkMove(start, goal);
+        if (direct.allowed()) {
+            Path p = Path.of(List.of(start, goal), profile, revision);
+            ValidationResult vr = validator.validate(p);
+            if (vr.valid()) {
+                ctx.finish();
+                return PathResult.success(p.withValidation(vr), stats, revision, List.of("direct path"));
+            }
+        }
+        if (algorithm == SearchAlgorithm.DIRECT) {
+            ctx.finish();
+            return PathResult.failure(PathStatus.NO_PATH, null, stats, revision, List.of("direct path not feasible"));
+        }
+
+        boolean anyAngle = algorithm == SearchAlgorithm.THETA_STAR || algorithm == SearchAlgorithm.LAZY_THETA_STAR;
+        boolean lazy = algorithm == SearchAlgorithm.LAZY_THETA_STAR;
+        boolean useH = algorithm != SearchAlgorithm.DIJKSTRA;
+
+        Map<String, Node> nodes = new HashMap<>();
+        Node startNode = new Node(start, null);
+        startNode.virtual = true;
+        startNode.g = 0.0;
+        nodes.put(startNode.key(), startNode);
+        Node goalNode = new Node(goal, null);
+        goalNode.virtual = true;
+        nodes.put(goalNode.key(), goalNode);
+
+        // virtual start -> nearby grid cells (validated)
+        List<Node> initial = new ArrayList<>();
+        GridNeighborGenerator gen = new GridNeighborGenerator(grid);
+        for (Vector3 gp : gen.nearbyGridPoints(start, 1)) {
+            if (ctx.checkStop()) return abort(ctx, stats, revision, t0, null);
+            MoveCheck mc = ctx.checkMove(start, gp);
+            if (!mc.allowed()) continue;
+            int[] cell = grid.toCell(gp);
+            Node n = nodes.computeIfAbsent(keyOf(cell), k -> new Node(gp, cell));
+            if (mc.cost() < n.g) {
+                n.g = mc.cost();
+                n.parent = startNode;
+                initial.add(n);
+            }
+        }
+        // virtual goal connections are evaluated when a node is expanded (on-the-fly)
+        if (initial.isEmpty()) {
+            ctx.finish();
+            return PathResult.failure(PathStatus.NO_PATH, null, stats, revision, List.of("no reachable grid cell near start"));
+        }
+
+        PriorityQueue<Node> open = new PriorityQueue<>((a, b) -> {
+            int c = Double.compare(a.g + h(a, goal), b.g + h(b, goal));
+            return c != 0 ? c : Long.compare(a.seq, b.seq);
+        });
+        long seq = 0;
+        for (Node n : initial) { n.seq = seq++; open.add(n); ctx.tryDiscover(); }
+        Map<Node, Boolean> inOpen = new HashMap<>();
+        for (Node n : initial) inOpen.put(n, true);
+        int expanded = 0;
+        Node bestGoal = null;
+        double bestGoalCost = Double.POSITIVE_INFINITY;
+        boolean goalClosed = false;
+        boolean aborted = false;
+        String abortReason = null;
+
+        while (!open.isEmpty()) {
+            if (!ctx.observeFrontier(open.size())) { aborted = true; break; }
+            if (ctx.checkStop()) { aborted = true; break; }
+            Node current = open.poll();
+            inOpen.remove(current);
+            if (current.closed) continue;
+            // Lazy Theta*: verify parent -> current before expanding
+            if (anyAngle && lazy && current.parent != null && current.parent != startNode) {
+                stats.incLosChecks();
+                MoveCheck lc = ctx.checkMove(current.parent.pos, current.pos);
+                if (!lc.allowed()) {
+                    // find best visible closed neighbor
+                    Node bestParent = null;
+                    double bestCost = Double.POSITIVE_INFINITY;
+                    for (Node cand : closedNeighbors(nodes, current, grid)) {
+                        stats.incLosChecks();
+                        MoveCheck vc = ctx.checkMove(cand.pos, current.pos);
+                        if (vc.allowed() && cand.g + vc.cost() < bestCost) {
+                            bestCost = cand.g + vc.cost();
+                            bestParent = cand;
+                        }
+                    }
+                    if (bestParent == null) {
+                        // invariant broken: no valid fallback parent; drop node
+                        continue;
+                    }
+                    current.parent = bestParent;
+                    current.g = bestCost;
+                }
+            }
+            if (!ctx.tryExpand()) { aborted = true; break; }
+            current.closed = true;
+            expanded++;
+            stats.incExpanded();
+
+            // goal connection test
+            if (!current.virtual) {
+                stats.incLosChecks();
+                MoveCheck toGoal = ctx.checkMove(current.pos, goal);
+                if (toGoal.allowed()) {
+                    double total = current.g + toGoal.cost();
+                    if (total < bestGoalCost) {
+                        bestGoalCost = total;
+                        bestGoal = current;
+                    }
+                    if (!anyAngle && algorithm != SearchAlgorithm.LAZY_THETA_STAR) {
+                        // A* with consistent heuristic: first goal reached is optimal; can stop
+                        // Dijkstra likewise. For any-angle we keep searching until queue bound.
+                        if (useH || algorithm == SearchAlgorithm.DIJKSTRA) {
+                            goalClosed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (current == goalNode) break;
+
+            // expand grid neighbors
+            int[] cell = current.cell;
+            if (cell == null) continue;
+            List<Node> neighbors = new ArrayList<>();
+            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                int nx = cell[0] + dx, ny = cell[1] + dy, nz = cell[2] + dz;
+                if (!grid.inBounds(nx, ny, nz)) continue;
+                int[] nc = {nx, ny, nz};
+                Vector3 nw = grid.toWorld(nx, ny, nz);
+                Node n = nodes.computeIfAbsent(keyOf(nc), k -> new Node(nw, nc));
+                neighbors.add(n);
+            }
+            for (Node neighbor : neighbors) {
+                if (neighbor.closed) continue;
+                if (ctx.checkStop()) { aborted = true; break; }
+                stats.incGeneratedEdges();
+                // edge validity: base grid edge must be legal (fallback for any-angle)
+                MoveCheck edge = ctx.checkMove(current.pos, neighbor.pos);
+                if (!edge.allowed()) continue;
+                double gCandidate;
+                Node parentCandidate = current;
+                if (anyAngle && current.parent != null && current.parent != startNode) {
+                    if (!lazy) {
+                        stats.incLosChecks();
+                        MoveCheck shortcut = ctx.checkMove(current.parent.pos, neighbor.pos);
+                        if (shortcut.allowed() && current.parent.g + shortcut.cost() < current.g + edge.cost()) {
+                            gCandidate = current.parent.g + shortcut.cost();
+                            parentCandidate = current.parent;
+                        } else {
+                            gCandidate = current.g + edge.cost();
+                        }
+                    } else {
+                        // lazy: tentatively set parent to current.parent without LOS; fallback edge ensures base graph connectivity
+                        gCandidate = current.parent.g + current.parent.pos.distance(neighbor.pos);
+                        parentCandidate = current.parent;
+                        if (gCandidate >= current.g + edge.cost()) {
+                            gCandidate = current.g + edge.cost();
+                            parentCandidate = current;
+                        }
+                    }
+                } else {
+                    gCandidate = current.g + edge.cost();
+                }
+                if (gCandidate < neighbor.g) {
+                    if (!inOpen.containsKey(neighbor) && neighbor.g == Double.POSITIVE_INFINITY) {
+                        if (!ctx.tryDiscover()) { aborted = true; break; }
+                    }
+                    neighbor.g = gCandidate;
+                    neighbor.parent = parentCandidate;
+                    neighbor.closed = false;
+                    neighbor.seq = seq++;
+                    open.add(neighbor);
+                    inOpen.put(neighbor, true);
+                    if (!ctx.observeFrontier(open.size())) { aborted = true; break; }
+                }
+            }
+            if (aborted) break;
+        }
+        if (aborted) return abort(ctx, stats, revision, t0, bestGoal);
+        if (bestGoal == null) {
+            ctx.finish();
+            return PathResult.failure(PathStatus.NO_PATH, null, stats, revision,
+                    List.of("no path within search bounds (expanded=" + expanded + ")"));
+        }
+        // reconstruct
+        List<Vector3> pts = new ArrayList<>();
+        pts.add(goal);
+        Node c = bestGoal;
+        while (c != null) { pts.add(c.pos); c = c.parent; }
+        Collections.reverse(pts);
+        // remove duplicates
+        List<Vector3> clean = new ArrayList<>();
+        for (Vector3 p : pts) if (clean.isEmpty() || !clean.get(clean.size() - 1).equals(p)) clean.add(p);
+        Path raw = Path.of(clean, profile, revision);
+        ValidationResult vr = validator.validate(raw);
+        if (!vr.valid()) {
+            ctx.finish();
+            return PathResult.failure(PathStatus.INTERNAL_ERROR, raw, stats, revision,
+                    List.of("planned path failed validation: " + vr.failures()));
+        }
+        Path valid = raw.withValidation(vr);
+        ctx.finish();
+        return PathResult.success(valid, stats, revision, List.of("algorithm=" + algorithm + " expanded=" + expanded));
+    }
+
+    private static List<Node> closedNeighbors(Map<String, Node> nodes, Node current, GridSpec grid) {
+        List<Node> out = new ArrayList<>();
+        if (current.cell == null) return out;
+        int[] cell = current.cell;
+        for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+            if (dx == 0 && dy == 0 && dz == 0) continue;
+            Node n = nodes.get((cell[0] + dx) + "," + (cell[1] + dy) + "," + (cell[2] + dz));
+            if (n != null && n.closed) out.add(n);
+        }
+        return out;
+    }
+
+    private double h(Node n, Vector3 goal) {
+        if (algorithm == SearchAlgorithm.DIJKSTRA) return 0.0;
+        return useOctile ? Heuristics.octile(n.pos, goal, grid) : Heuristics.euclidean(n.pos, goal);
+    }
+
+    private static String keyOf(int[] c) { return c[0] + "," + c[1] + "," + c[2]; }
+
+    private PathResult abort(SearchContext ctx, SearchStatistics stats, long revision, long t0, Node bestGoal) {
+        ctx.finish();
+        PathStatus status = ctx.cancelled() ? PathStatus.CANCELLED : PathStatus.BUDGET_EXCEEDED;
+        return PathResult.failure(status, null, stats, revision,
+                List.of(ctx.cancelled() ? "cancelled" : "budget exceeded: " + ctx.budgetReason()));
+    }
+}

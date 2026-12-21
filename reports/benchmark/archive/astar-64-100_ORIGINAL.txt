@@ -1,0 +1,11 @@
+GeoPath3D Benchmark Report
+=========================
+scenario: 64x64x64 grid, 100 AABB obstacles, A*
+warmup: 20, measured: 100, seed: 20261221
+successes: 100/100
+time ms: avg=14.276 p50=13.515 p95=19.154 max=21.595
+expanded nodes (last): 334
+collision checks (last): 9251
+peak OPEN (last): 2110
+heap used MiB: 43 (max 1024)
+target P95 < 200 ms: PASS

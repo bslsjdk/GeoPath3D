@@ -1,0 +1,10 @@
+GeoPath3D cloud benchmark environment
+======================================
+runner: Linux
+arch:   x86_64
+CPU:    Intel(R) Xeon(R) 6975P-C
+cores:  4
+JDK:    openjdk version "21.0.13.1" 2026-11-17 LTS
+Gradle: Gradle 9.9.4
+date:   2026-12-21T14:40:00Z
+commit: dbbab6879538c1a5a48f2023ce125d75ab5e7488

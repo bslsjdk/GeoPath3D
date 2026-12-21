@@ -85,6 +85,21 @@ class DynamicCcdTest {
         assertFalse(clear.hit());
     }
 
+    @Test void tangencyIsContactNotCollisionUnderAllowTouching() {
+        // Phase-9 finding: sweepSphereSphere gave a finite tPenetration for exact tangency,
+        // making ALLOW_TOUCHING wrongly report collision. Tangency must be tPen=NaN.
+        ContinuousCollisionDetector ccd = new ContinuousCollisionDetector();
+        // two spheres r=1, centers 2 apart, moving so they just touch at t=0.5
+        Vector3 ca = new Vector3(0, 0, 0), cb = new Vector3(4, 0, 0);
+        // agent moves +X by 2 over the sweep -> at t=0.5 centers are 2 apart = R => tangency
+        var r = ccd.sweepSphereSphere(ca, 1.0, new Vector3(2, 0, 0), cb, 1.0, ContactPolicy.ALLOW_TOUCHING);
+        assertTrue(r.supported());
+        assertTrue(r.hit(), "must report contact");
+        assertTrue(Double.isNaN(r.tPenetration()), "tangency must have NaN penetration time");
+        assertFalse(r.collides(ContactPolicy.ALLOW_TOUCHING), "ALLOW_TOUCHING must accept tangency");
+        assertTrue(r.collides(ContactPolicy.TOUCHING_IS_COLLISION), "strict policy must reject tangency");
+    }
+
     @Test void rotationIsExplicitlyRejected() {
         var obs = sphereObs(7, new Vector3(5, 0, 0), 1.0, Vector3.ZERO);
         Quaternion q = Quaternion.fromAxisAngle(Vector3.UNIT_Y, Math.PI / 4);

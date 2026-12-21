@@ -199,10 +199,17 @@ public final class ContinuousCollisionDetector {
         Vector3 p = ca.add(translation.scale(tContact));
         Vector3 n = p.subtract(cb);
         n = n.length() > 0 ? n.normalize(tol) : new Vector3(0, 1, 0);
-        // penetration time: gap = R - distance; need distance < R - eps
+        // Tangency (disc ~ 0) means the spheres just touch, never penetrate: tPenetration must
+        // stay NaN so ALLOW_TOUCHING treats it as a legal contact (phase-9 finding). Only genuine
+        // crossing (disc > 0 and the quadratic has a second root inside the interval) penetrates.
         double speed = translation.length();
-        double tPen = tContact + eps / speed;
-        if (tPen > 1.0) tPen = Double.NaN;
+        double tPen;
+        if (sq <= 1e-12) {
+            tPen = Double.NaN;                 // exact/near tangency: contact only
+        } else {
+            tPen = tContact + eps / speed;     // genuine crossing -> penetration after eps gap
+            if (tPen > 1.0) tPen = Double.NaN;
+        }
         return SweepResult.hit(tContact, tPen, n);
     }
 

@@ -52,14 +52,14 @@ public final class ViewFrustum {
         return new ViewFrustum(leftPlane, rightPlane, topPlane, bottomPlane, nearPlane, farPlane, eye);
     }
 
-    /** Builds a plane through p0,p1,p2 with the given outward reference, then flips to inward. */
+    /** Builds a plane through p0,p1,p2 and forces its normal to point toward the frustum interior. */
     private static Plane3D planeThrough(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 forward, Vector3 inwardHint) {
         Vector3 n = p1.subtract(p0).cross(p2.subtract(p0));
         if (n.lengthSquared() == 0) n = inwardHint;
         n = n.normalize(io.geopath3d.math.NumericTolerance.DEFAULT);
-        // ensure normal points toward the frustum interior
-        Vector3 inside = p0.add(forward.scale(1e-3)).add(inwardHint.scale(1e-3));
-        if (n.dot(inside.subtract(p0)) < 0) n = n.negate();
+        // A point one unit forward from the eye is unambiguously inside the frustum.
+        Vector3 inside = p0.add(forward);
+        if (n.dot(inside.subtract(p0)) <= 0) n = n.negate();
         return Plane3D.fromPointNormal(p0, n);
     }
 

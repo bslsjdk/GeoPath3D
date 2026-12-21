@@ -65,6 +65,25 @@ class OpenTerminationTest {
         assertTrue(r.time() >= lb - 1e-9, "terminated time must respect lower bound");
     }
 
+    @Test void goalSegmentIncludesTurnPenalty() {
+        // Phase-7 audit bug: final heading->goal turn was omitted from bestGoalTime,
+        // making J* inconsistent with the edge cost. With a non-zero turn weight on a
+        // path that must turn at the end, reported time must exceed dist/vmax lower bound
+        // by at least the turn penalty.
+        EnvironmentSnapshot e = new EnvironmentSnapshot(1, List.of(
+                new CollisionObject(1, new BoxShape(AABB.of(6, 0, 1, 7, 4, 16)), Transform3D.IDENTITY)), B);
+        Vector3 s = new Vector3(1,0,8), g2 = new Vector3(18,0,8);
+        TimeAwarePlanner tp = new TimeAwarePlanner(GridSpec.uniform(Vector3.ZERO, 1.0, B),
+                VelocityProfile.defaults(), 2.0, 20000);
+        var r = tp.plan(prof(), e, s, g2);
+        assertTrue(r.success(), r.reason());
+        assertTrue(r.time() >= s.distance(g2) / VelocityProfile.defaults().maxSpeed() - 1e-9);
+        // With turnWeight=2 and an L-shaped detour, time must be strictly above the pure
+        // geometric lower bound (extra distance + turn penalties).
+        assertTrue(r.time() > s.distance(g2) / VelocityProfile.defaults().maxSpeed() + 0.1,
+                "turn penalty must be reflected in returned time");
+    }
+
     @Test void geometricAstarStillOptimalAfterPhase7() {
         // Regression: geometric A* still matches Dijkstra on a fixed scene.
         EnvironmentSnapshot e = new EnvironmentSnapshot(1, List.of(

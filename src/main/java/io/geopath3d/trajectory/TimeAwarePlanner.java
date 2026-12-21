@@ -99,7 +99,14 @@ public final class TimeAwarePlanner {
             io.geopath3d.validation.MoveCheck mc = checker.check(cur, goal);
             if (mc.allowed()) {
                 double dt = cur.distance(goal) / vp.maxSpeed();
-                if (st.g + dt < bestGoalTime) { bestGoalTime = st.g + dt; bestGoal = e.key; }
+                // Bug fix (phase-7): the final goal segment also has a turn from the current
+                // heading to the goal direction. Omitting it made bestGoalTime inconsistent with
+                // the edge cost formula and under-reported J* (phase-7 audit found ~0.56s gap).
+                double goalHeading = Math.atan2(goal.z() - cur.z(), goal.x() - cur.x());
+                double dThetaGoal = Math.abs(normalizeAngle(goalHeading - curH));
+                double turnGoal = turnWeight * dThetaGoal / vp.maxTurnRate();
+                double total = st.g + dt + turnGoal;
+                if (total < bestGoalTime) { bestGoalTime = total; bestGoal = e.key; }
             }
             // expand 8 horizontal neighbours at the same cell height
             for (int dir = 0; dir < HEADINGS; dir++) {

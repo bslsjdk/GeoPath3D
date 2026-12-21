@@ -162,6 +162,82 @@ public final class DynamicCollisionDetector {
         return DynamicSweepResult.touching(t0 + Math.max(0.0, Math.min(T, tau1)));
     }
 
+    /**
+     * PHASE-11: conservative CCD for a CONSTANT_ACCELERATION agent vs a constant-velocity obstacle.
+     *
+     * The interval [t0,t1] is split into N sub-intervals. On each sub-interval the true quadratic
+     * trajectory deviates from the chord (endpoint line) by at most
+     *     delta_max = |a_rel| * h^2 / 8,  h = sub-interval duration.
+     * We inflate the narrow-phase collision geometry by delta_max, so the constant-velocity sweep
+     * of the chord is conservative: it cannot miss a contact of the true accelerated motion.
+     * Prediction error (from the obstacle) is added separately on top.
+     */
+    public DynamicSweepResult sweepAccelerating(Shape3D agent, Transform3D agentStart, Vector3 agentVelocity,
+                                                 Vector3 agentAccel, DynamicObstacle obstacle,
+                                                 double t0, double t1, int subIntervals, ContactPolicy policy) {
+        if (agent == null || agentStart == null || agentVelocity == null || agentAccel == null
+                || obstacle == null || policy == null) throw new IllegalArgumentException("arguments required");
+        if (!(t1 > t0) || !isFinite(agentVelocity) || !isFinite(agentAccel)) {
+            throw new IllegalArgumentException("invalid time/velocity/acceleration");
+        }
+        if (subIntervals < 1) throw new IllegalArgumentException("subIntervals must be >= 1");
+        if (t0 < obstacle.validFrom() || t1 > obstacle.validTo())
+            return DynamicSweepResult.unsupported("time range outside prediction window");
+        MotionSegment seg = obstacle.motionOver(t0, t1);
+        if (seg == null || !seg.supported() || !seg.isConstantVelocity())
+            return DynamicSweepResult.unsupported("obstacle motion not constant-velocity");
+        double err = obstacle.maxErrorOver(t0, t1);
+        if (!Double.isFinite(err) || err < 0)
+            return DynamicSweepResult.unsupported("prediction error unknown");
+        if (!agentStart.rotation().approxEquals(Quaternion.IDENTITY, tol)
+                || !seg.start().rotation().approxEquals(Quaternion.IDENTITY, tol))
+            return DynamicSweepResult.unsupported("rotating bodies not supported");
+        Vector3 aRel = agentAccel;                 // obstacle has zero acceleration
+        double h = (t1 - t0) / subIntervals;
+        double delta = aRel.length() * h * h / 8.0; // motion-approximation error bound
+        double totalInflation = err + delta;        // prediction error + approximation error
+
+        Vector3 p = agentStart.translation();
+        Vector3 v = agentVelocity;
+        for (int k = 0; k < subIntervals; k++) {
+            double s0 = t0 + k * h, s1 = s0 + h;
+            // chord endpoint velocity: average velocity over the sub-interval (exact for quadratic)
+            Vector3 vChord = v.add(aRel.scale(h / 2.0));
+            // conservative obstacle wrapper that adds delta inflation to its error bound
+            DynamicObstacle inflated = inflatingWrapper(obstacle, totalInflation - err);
+            DynamicSweepResult r = sweep(agent, Transform3D.translation(p), vChord, inflated, s0, s1, policy);
+            if (!r.supported()) return r;
+            if (r.collides(policy)) return r;
+            // advance exact quadratic state to sub-interval end
+            p = p.add(v.scale(h)).add(aRel.scale(0.5 * h * h));
+            v = v.add(aRel.scale(h));
+        }
+        return DynamicSweepResult.noHit();
+    }
+
+    /** Wrap an obstacle adding extra error inflation (delta) on top of its own prediction error. */
+    private DynamicObstacle inflatingWrapper(DynamicObstacle base, double extra) {
+        return new DynamicObstacle() {
+            public long id() { return base.id(); }
+            public Shape3D shape() { return base.shape(); }
+            public Transform3D transformAt(double t) { return base.transformAt(t); }
+            public io.geopath3d.geometry.AABB boundsOver(double a, double b) {
+                io.geopath3d.geometry.AABB q = base.boundsOver(a, b);
+                return new io.geopath3d.geometry.AABB(
+                        new Vector3(q.minX()-extra, q.minY()-extra, q.minZ()-extra),
+                        new Vector3(q.maxX()+extra, q.maxY()+extra, q.maxZ()+extra));
+            }
+            public double validFrom() { return base.validFrom(); }
+            public double validTo() { return base.validTo(); }
+            public double errorAt(double t) { return base.errorAt(t); }
+            public MotionSegment motionOver(double a, double b) { return base.motionOver(a, b); }
+            public double maxErrorOver(double a, double b) {
+                double e = base.maxErrorOver(a, b);
+                return Double.isFinite(e) ? e + extra : Double.NaN;
+            }
+        };
+    }
+
     /** Flip a Box-vs-Sphere dynamic result obtained by role swap back to agent-centric semantics. */
     private DynamicSweepResult flipDynamic(DynamicSweepResult r) {
         if (!r.supported() || r.kind() == DynamicSweepResult.ContactKind.NO_CONTACT) return r;

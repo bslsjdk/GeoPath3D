@@ -41,7 +41,7 @@ public final class TemporalEnvironmentSnapshot {
     public double validFrom() { return validFrom; }
     public double validTo() { return validTo; }
 
-    /** Broad phase: candidate dynamic obstacles whose time-window bounds intersect the query. */
+    /** Temporal-only broad phase (kept for compatibility). */
     public List<DynamicObstacle> candidatesOver(double t0, double t1) {
         if (t0 < validFrom || t1 > validTo) throw new IllegalArgumentException("query outside snapshot window");
         java.util.List<DynamicObstacle> out = new java.util.ArrayList<>();
@@ -49,5 +49,33 @@ public final class TemporalEnvironmentSnapshot {
             if (d.validFrom() <= t1 && d.validTo() >= t0) out.add(d);
         }
         return out;
+    }
+
+    /**
+     * Spatial+temporal broad phase (PHASE-11): keeps an obstacle if its conservative bounds over
+     * the window may intersect the agent's swept bounds. If boundsOver is unreliable/throws, the
+     * obstacle is KEPT (never excluded) - broad phase may false-positive but must not miss.
+     */
+    public List<DynamicObstacle> candidatesOver(io.geopath3d.geometry.AABB sweptBounds, double t0, double t1) {
+        java.util.List<DynamicObstacle> out = new java.util.ArrayList<>();
+        for (DynamicObstacle d : candidatesOver(t0, t1)) {
+            try {
+                io.geopath3d.geometry.AABB b = d.boundsOver(t0, t1);
+                if (b == null || !finite(b)) { out.add(d); continue; }
+                if (b.maxX() < sweptBounds.minX() || b.minX() > sweptBounds.maxX()
+                        || b.maxY() < sweptBounds.minY() || b.minY() > sweptBounds.maxY()
+                        || b.maxZ() < sweptBounds.minZ() || b.minZ() > sweptBounds.maxZ()) {
+                    continue; // conservatively excluded
+                }
+                out.add(d);
+            } catch (RuntimeException ex) {
+                out.add(d); // unreliable bounds -> keep
+            }
+        }
+        return out;
+    }
+    private static boolean finite(io.geopath3d.geometry.AABB b) {
+        return Double.isFinite(b.minX()) && Double.isFinite(b.minY()) && Double.isFinite(b.minZ())
+                && Double.isFinite(b.maxX()) && Double.isFinite(b.maxY()) && Double.isFinite(b.maxZ());
     }
 }

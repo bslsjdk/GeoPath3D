@@ -34,8 +34,8 @@ class TemporalIntegrationTest {
         TemporalEnvironmentSnapshot env = new TemporalEnvironmentSnapshot(stat, List.of(obs), 1, 0, 20);
         Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(20,0,1)), prof(), 1);
         var gen = api.generateTemporal(p, env, VelocityProfile.defaults(), grounded);
-        assertEquals("VALIDATED", gen.status(), gen.reason());
-        var vr = api.validateTemporal(gen.trajectory(), env, new BoxShape(AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)), 0, 0, gen.trajectory().duration());
+        assertEquals("GENERATED", gen.status(), gen.reason());
+        var vr = api.validateTemporal(gen.trajectory(), env, new BoxShape(AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)), 0, VelocityProfile.defaults(), 0, gen.trajectory().duration());
         assertEquals("VALIDATED", vr.status(), vr.reason());
     }
 
@@ -48,8 +48,8 @@ class TemporalIntegrationTest {
         TemporalEnvironmentSnapshot env = new TemporalEnvironmentSnapshot(stat, List.of(obs), 1, 0, 20);
         Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(20,0,1)), prof(), 1);
         var gen = api.generateTemporal(p, env, VelocityProfile.defaults(), grounded);
-        assertEquals("VALIDATED", gen.status(), gen.reason());
-        var vr = api.validateTemporal(gen.trajectory(), env, new BoxShape(AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)), 0, 0, gen.trajectory().duration());
+        assertEquals("GENERATED", gen.status(), gen.reason());
+        var vr = api.validateTemporal(gen.trajectory(), env, new BoxShape(AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)), 0, VelocityProfile.defaults(), 0, gen.trajectory().duration());
         assertEquals("INVALID", vr.status(), "crossing obstacle must be caught by official API");
         assertTrue(vr.reason().contains("dynamic"), vr.reason());
     }
@@ -60,8 +60,8 @@ class TemporalIntegrationTest {
         TemporalEnvironmentSnapshot env = new TemporalEnvironmentSnapshot(stat, List.of(), 1, 0, 5);
         Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(5,0,1)), prof(), 1);
         var gen = api.generateTemporal(p, env, VelocityProfile.defaults(), grounded);
-        assertEquals("VALIDATED", gen.status());
-        var vr = api.validateTemporal(gen.trajectory(), env, new BoxShape(AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)), 0, 0, 10);
+        assertEquals("GENERATED", gen.status());
+        var vr = api.validateTemporal(gen.trajectory(), env, new BoxShape(AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)), 0, VelocityProfile.defaults(), 0, 10);
         assertEquals("UNSUPPORTED", vr.status(), "query beyond prediction window must be UNSUPPORTED");
     }
 

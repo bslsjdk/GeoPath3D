@@ -32,7 +32,7 @@ class TrajectoryTest {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
         Path p = Path.of(List.of(new Vector3(1, 0, 1), new Vector3(20, 0, 1)), prof(), 1);
         var r = gen(VelocityProfile.defaults()).generate(p, env);
-        assertEquals("VALIDATED", r.status(), r.reason());
+        assertEquals("GENERATED", r.status(), r.reason());
         assertNotNull(r.trajectory());
         assertTrue(r.trajectory().duration() > 0);
     }
@@ -68,7 +68,7 @@ class TrajectoryTest {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
         Path p = Path.of(List.of(new Vector3(0,0,0), new Vector3(20,0,0)), prof(), 1);
         var r = gen(VelocityProfile.defaults()).generate(p, env);
-        assertEquals("VALIDATED", r.status(), r.reason());
+        assertEquals("GENERATED", r.status(), r.reason());
         var pts = r.trajectory().points();
         assertEquals(0.0, pts.get(0).time(), 1e-9, "first point at t=0");
         assertEquals(0.0, pts.get(0).velocity().length(), 1e-9, "start at rest");
@@ -81,7 +81,7 @@ class TrajectoryTest {
         EnvironmentSnapshot env = new EnvironmentSnapshot(1, List.of(), B);
         Path p = Path.of(List.of(new Vector3(0,0,0), new Vector3(10,0,0)), prof(), 1);
         var r = gen(VelocityProfile.defaults()).generate(p, env);
-        assertEquals("VALIDATED", r.status());
+        assertEquals("GENERATED", r.status());
         var pts = r.trajectory().points();
         assertEquals(pts.get(pts.size()-1).time() - pts.get(0).time(), r.trajectory().duration(), 1e-9);
     }
@@ -91,7 +91,7 @@ class TrajectoryTest {
         EnvironmentSnapshot s1 = new EnvironmentSnapshot(1, List.of(), B);
         Path p = Path.of(List.of(new Vector3(1,0,1), new Vector3(20,0,1)), prof(), 1);
         var r1 = gen(VelocityProfile.defaults()).generate(p, s1);
-        assertEquals("VALIDATED", r1.status());
+        assertEquals("GENERATED", r1.status());
         // a wall at generation time must change the result
         EnvironmentSnapshot s2 = new EnvironmentSnapshot(1,
                 List.of(new CollisionObject(2, new BoxShape(AABB.of(8,-1,0,9,6,10)), Transform3D.IDENTITY)), B);

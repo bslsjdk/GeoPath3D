@@ -126,15 +126,12 @@ public final class GridSearchPlanner {
         startNode.virtual = true;
         startNode.g = 0.0;
         nodes.put(startNode.key(), startNode);
-        Node goalNode = new Node(goal, null);
-        goalNode.virtual = true;
-        nodes.put(goalNode.key(), goalNode);
 
         // virtual start -> nearby grid cells (validated)
         List<Node> initial = new ArrayList<>();
         GridNeighborGenerator gen = new GridNeighborGenerator(grid);
         for (Vector3 gp : gen.nearbyGridPoints(start, 1)) {
-            if (ctx.checkStop()) return abort(ctx, stats, revision, t0, null);
+            if (ctx.checkStop()) return abort(ctx, stats, revision, t0, null, start, goal, profile, validator);
             MoveCheck mc = ctx.checkMove(start, gp);
             if (!mc.allowed()) continue;
             int[] cell = grid.toCell(gp);
@@ -228,7 +225,6 @@ public final class GridSearchPlanner {
                 }
             }
 
-            if (current == goalNode) break;
 
             // expand grid neighbors
             int[] cell = current.cell;
@@ -289,37 +285,20 @@ public final class GridSearchPlanner {
             }
             if (aborted) break;
         }
-        if (aborted) return abort(ctx, stats, revision, t0, bestGoal);
+        if (aborted) return abort(ctx, stats, revision, t0, bestGoal, start, goal, profile, validator);
         if (bestGoal == null) {
             ctx.finish();
             return PathResult.failure(PathStatus.NO_PATH, null, stats, revision,
                     List.of("no path within search bounds (expanded=" + expanded + ")"));
         }
-        // reconstruct
-        List<Vector3> pts = new ArrayList<>();
-        pts.add(goal);
-        Node c = bestGoal;
-        while (c != null) { pts.add(c.pos); c = c.parent; }
-        Collections.reverse(pts);
-        // remove duplicates
-        List<Vector3> clean = new ArrayList<>();
-        for (Vector3 p : pts) if (clean.isEmpty() || !clean.get(clean.size() - 1).equals(p)) clean.add(p);
-        // The virtual start/goal nodes carry the exact user coordinates. Any-angle parent
-        // shortcuts can bypass them, so re-anchor the endpoints explicitly. The connecting
-        // segments were already validated when the virtual links were created (start->cells and
-        // cells->goal), and the final validator below re-checks the whole path.
-        if (clean.isEmpty() || !clean.get(0).equals(start)) clean.add(0, start);
-        if (!clean.get(clean.size() - 1).equals(goal)) clean.add(goal);
-        Path raw = Path.of(clean, profile, revision);
-        ValidationResult vr = validator.validate(raw);
-        if (!vr.valid()) {
-            ctx.finish();
-            return PathResult.failure(PathStatus.INTERNAL_ERROR, raw, stats, revision,
-                    List.of("planned path failed validation: " + vr.failures()));
-        }
-        Path valid = raw.withValidation(vr);
+        // reconstruct via the shared helper (same validation path as abort's PARTIAL)
+        PathResult done = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, true);
         ctx.finish();
-        return PathResult.success(valid, stats, revision, List.of("algorithm=" + algorithm + " expanded=" + expanded));
+        if (done == null) {
+            return PathResult.failure(PathStatus.INTERNAL_ERROR, null, stats, revision,
+                    List.of("planned path failed validation"));
+        }
+        return done;
     }
 
     private static List<Node> closedNeighbors(Map<String, Node> nodes, Node current, GridSpec grid) {
@@ -346,10 +325,48 @@ public final class GridSearchPlanner {
 
     private static String keyOf(int[] c) { return c[0] + "," + c[1] + "," + c[2]; }
 
-    private PathResult abort(SearchContext ctx, SearchStatistics stats, long revision, long t0, Node bestGoal) {
+    /**
+     * Handles budget exhaustion / cancellation. Phase-8 fix: if a complete goal candidate was
+     * already found, reconstruct and independently validate it; only a VALID path may be returned
+     * (as PARTIAL). Never discard a validated first solution just because the search was cut short.
+     */
+    private PathResult abort(SearchContext ctx, SearchStatistics stats, long revision, long t0, Node bestGoal,
+                             Vector3 start, Vector3 goal, MovementProfile profile, PathValidator validator) {
         ctx.finish();
+        String reason = ctx.cancelled() ? "cancelled" : "budget exceeded: " + ctx.budgetReason();
         PathStatus status = ctx.cancelled() ? PathStatus.CANCELLED : PathStatus.BUDGET_EXCEEDED;
-        return PathResult.failure(status, null, stats, revision,
-                List.of(ctx.cancelled() ? "cancelled" : "budget exceeded: " + ctx.budgetReason()));
+        if (bestGoal != null) {
+            PathResult rebuilt = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, false);
+            if (rebuilt != null && rebuilt.solutionValidated()) {
+                // Upgrade to PARTIAL: path is complete+validated but optimality unproven.
+                return PathResult.partial(rebuilt.path(), stats, revision, reason,
+                        List.of(reason + "; path validated but optimality not proven"));
+            }
+        }
+        return PathResult.failure(status, null, stats, revision, List.of(reason));
+    }
+
+    /**
+     * Reconstructs the path ending at bestGoal and validates it. Returns null on failure.
+     * @param complete true for normal completion (SUCCESS), false for partial (optimality unproven).
+     */
+    private PathResult reconstruct(Node bestGoal, Vector3 start, Vector3 goal, MovementProfile profile,
+                                   PathValidator validator, SearchStatistics stats, long revision, boolean complete) {
+        List<Vector3> pts = new ArrayList<>();
+        pts.add(goal);
+        Node c = bestGoal;
+        while (c != null) { pts.add(c.pos); c = c.parent; }
+        Collections.reverse(pts);
+        List<Vector3> clean = new ArrayList<>();
+        for (Vector3 p : pts) if (clean.isEmpty() || !clean.get(clean.size() - 1).equals(p)) clean.add(p);
+        if (clean.isEmpty() || !clean.get(0).equals(start)) clean.add(0, start);
+        if (!clean.get(clean.size() - 1).equals(goal)) clean.add(goal);
+        Path raw = Path.of(clean, profile, revision);
+        ValidationResult vr = validator.validate(raw);
+        if (!vr.valid()) return null;
+        Path valid = raw.withValidation(vr);
+        return complete
+                ? PathResult.success(valid, stats, revision, List.of("search completed"))
+                : PathResult.partial(valid, stats, revision, "interrupted", List.of("path validated"));
     }
 }

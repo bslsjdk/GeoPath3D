@@ -27,7 +27,11 @@ public final class ReplanResult {
     }
 
     public static ReplanResult alreadyValid(Path p, long rev) {
-        return new ReplanResult(Status.ALREADY_VALID, p, p.segments().size(), rev, rev, List.of("path still valid"));
+        // Phase-8 fix: geometry may still be valid after a revision bump, but the returned path
+        // must carry the CURRENT revision, otherwise a default validate() rejects it immediately.
+        Path synced = p.environmentRevision() == rev ? p : p.withEnvironmentRevision(rev);
+        return new ReplanResult(Status.ALREADY_VALID, synced, p.segments().size(), p.environmentRevision(), rev,
+                List.of("path still valid geometrically; revision synced"));
     }
     public static ReplanResult success(Path p, int prefix, long oldRev, long newRev, List<String> d) {
         return new ReplanResult(Status.SUCCESS, p, prefix, oldRev, newRev, d);

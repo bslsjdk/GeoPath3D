@@ -31,7 +31,10 @@ public final class EnvironmentSnapshot {
         this.objects = Collections.unmodifiableMap(map);
         this.worldBounds = worldBounds;
         if (index == null) {
-            io.geopath3d.spatial.UniformGridSpatialIndex grid = new io.geopath3d.spatial.UniformGridSpatialIndex(8.0);
+            // Phase-3: cellSize 8 produced 9.46 candidates/query on COMPLEX; 2 produced 0.73.
+            // Use 4 as a conservative default (fewer irrelevant candidates without exploding cell
+            // count on large objects). Callers can supply a custom index for fine tuning.
+            io.geopath3d.spatial.UniformGridSpatialIndex grid = new io.geopath3d.spatial.UniformGridSpatialIndex(4.0);
             for (CollisionObject o : map.values()) grid.insert(o.id(), o.worldBounds());
             this.spatialIndex = grid;
         } else {

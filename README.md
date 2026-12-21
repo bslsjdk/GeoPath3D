@@ -18,17 +18,18 @@
 手机/Termux 低内存环境可用 javac + junit-console 直接跑（见 docs/BENCHMARK.md），
 避免 Gradle daemon 占满内存。
 
-## 当前状态（commit 0f8a160）
+## 当前状态（第三阶段）
 
-- 主类 85 个，测试 13 个，**49/49 测试通过**（javac + junit console 实测）。
+- 主类 90+ 个，测试 17 个，**69/69 测试通过**（javac + junit console 实测，低内存）。
 - 已完成：math/geometry/collision(含 CCD)/configspace/spatial/environment/movement/
   validation/planning(DirectPath,A*,Dijkstra,Theta*,Lazy Theta*)/path/optimization/
-  view/dynamic/api/debug 全部模块。
-- 尚未跑正式性能基准；详见 docs/BENCHMARK.md。
-- Minecraft 最小适配原型尚未实现（核心之外）。
+  view/dynamic/api/debug 全部模块 + 第三阶段 SupportModel/PathReplanner。
+- 阶段二、三基准已跑（云端 x86 + 手机 aarch64），详见 docs/BENCHMARK.md、docs/PHASE2-*.md、docs/PHASE3-*.md。
+- Minecraft 最小适配原型已实现（核心之外的 adapter 包）。
 
 ## 文档
 
 docs/ 下有 ARCHITECTURE / COORDINATE_SYSTEM / NUMERICAL_RULES / BEHAVIOR /
 COLLISION_SEMANTICS / CONFIGURATION_SPACE / PLANNING_ALGORITHMS / MOVEMENT_MODEL /
-VIEW_SYSTEM / API / BENCHMARK 及 debug schema。
+VIEW_SYSTEM / API / BENCHMARK 及 debug schema；阶段二 PHASE2-*（8 份）、阶段三 PHASE3-*
+（SUPPORT/REPLAN/PERFORMANCE/CONTINUOUS/DATASSTRUCTURES/REPORT）专题报告。

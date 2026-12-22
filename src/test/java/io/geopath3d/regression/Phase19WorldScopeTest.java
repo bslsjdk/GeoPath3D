@@ -49,6 +49,43 @@ class Phase19WorldScopeTest {
         assertFalse(snapshot.subset(keys).matches(live2.subset(keys)), "path chunk changed -> stale");
     }
 
+    // PHASE-19 section 7: corridor-scoped decision inside a chunk the path crosses.
+    @Test void blockChangeInCorridorIsStaleButFarChangeInSameChunkIsNot() {
+        W w = new W();
+        var keys = List.of(new ChunkKey(0, 0), new ChunkKey(1, 0));
+        RegionVersion before = RegionVersion.captureForChunks(w, "world", "overworld", keys);
+        var path = List.of(new Vector3(0.5, 1, 0.5), new Vector3(20.5, 1, 0.5));
+        w.bump(0, 0);
+        RegionVersion after = RegionVersion.captureForChunks(w, "world", "overworld", keys);
+        assertFalse(before.matches(after));
+
+        // a change 8 blocks away from the path in the same chunk: not in the corridor
+        var far = List.of(new WorldStateSource.BlockChange(5, 1, 8, 1));
+        var d1 = PathVersionGate.evaluate(before, after, far, true, path, 0.9, 2.5);
+        assertFalse(d1.stale(), "far change should not stale: " + d1.reason());
+
+        // a change directly on the path corridor
+        var near = List.of(new WorldStateSource.BlockChange(5, 1, 0, 1));
+        var d2 = PathVersionGate.evaluate(before, after, near, true, path, 0.9, 2.5);
+        assertTrue(d2.stale(), "corridor change must stale");
+        assertTrue(d2.reason().contains("corridor"), d2.reason());
+
+        // change at the path height but far above/below does not matter
+        var high = List.of(new WorldStateSource.BlockChange(5, 20, 0, 1));
+        var d3 = PathVersionGate.evaluate(before, after, high, true, path, 0.9, 2.5);
+        assertFalse(d3.stale(), "vertical-out-of-range change should not stale: " + d3.reason());
+
+        // no complete change records -> conservative stale
+        var d4 = PathVersionGate.evaluate(before, after, null, false, path, 0.9, 2.5);
+        assertTrue(d4.stale(), "no change records must be conservative");
+
+        // chunk state change always stale
+        w.states.put(W.ck(1, 0), WorldStateSource.ChunkState.UNLOADED);
+        RegionVersion after2 = RegionVersion.captureForChunks(w, "world", "overworld", keys);
+        var d5 = PathVersionGate.evaluate(before, after2, List.of(), true, path, 0.9, 2.5);
+        assertTrue(d5.stale(), "chunk state change must stale");
+    }
+
     @Test void changeOutsidePathChunksDoesNotInvalidate() {
         W w = new W();
         RegionVersion path = RegionVersion.captureForChunks(w, "world", "overworld",

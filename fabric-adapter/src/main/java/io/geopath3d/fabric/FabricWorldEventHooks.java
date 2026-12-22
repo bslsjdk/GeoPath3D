@@ -30,6 +30,7 @@ public final class FabricWorldEventHooks {
         if (world == null || pos == null) return;
         FabricWorldStateSource src = FabricWorldStateSource.forWorld(world);
         if (src == null) return;
+        if (oldState != newState) src.recordBlockChange(pos.getX(), pos.getY(), pos.getZ());
         boolean neighborhood = io.geopath3d.runtime.ChunkInvalidationRules.needsNeighborhoodInvalidation(
                 pos.getX(), pos.getY(), pos.getZ(),
                 isNeighborDependent(oldState), isNeighborDependent(newState),

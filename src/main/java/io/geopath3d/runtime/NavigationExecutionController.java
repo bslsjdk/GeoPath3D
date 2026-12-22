@@ -45,10 +45,26 @@ public final class NavigationExecutionController {
         }
     }
 
-    /** Per-tick observations from the adapter (client thread). */
+    /**
+     * Per-tick observations from the adapter (client thread).
+     *
+     * PHASE-19 section 7: {@code changes}/{@code changeTrackingComplete} let the controller
+     * distinguish a block change that actually affects the path corridor from unrelated world
+     * churn (chunk loads elsewhere, blocks edited away from the path). When change tracking is
+     * unavailable, any path-chunk version change is conservative STALE.
+     */
     public record Input(PlayerState player, Object worldToken, String dimension,
                         RegionVersion regionVersion, boolean frontBlocked, boolean supported,
-                        boolean coverageValid, boolean manualTakeover, long nowNanos) {}
+                        boolean coverageValid, boolean manualTakeover, long nowNanos,
+                        java.util.List<WorldStateSource.BlockChange> changes,
+                        boolean changeTrackingComplete) {
+        public Input(PlayerState player, Object worldToken, String dimension,
+                     RegionVersion regionVersion, boolean frontBlocked, boolean supported,
+                     boolean coverageValid, boolean manualTakeover, long nowNanos) {
+            this(player, worldToken, dimension, regionVersion, frontBlocked, supported,
+                    coverageValid, manualTakeover, nowNanos, null, false);
+        }
+    }
 
     /** Per-tick movement intent. When state != RUNNING, forward/sideways are 0. */
     public record Output(State state, double forward, double sideways, float yawDegrees,
@@ -67,6 +83,8 @@ public final class NavigationExecutionController {
     private int progressWindowTicks = 10;
     private float maxTurnRateDegreesPerTick = 30f;
     private double slowdownRadius = 1.0;       // start slowing down near the current waypoint
+    private double corridorMargin = 0.9;       // horizontal margin around the path that matters
+    private double verticalMargin = 2.5;       // vertical margin around the path that matters
 
     private State state = State.IDLE;
     private ExecutionHandle handle;
@@ -173,9 +191,22 @@ public final class NavigationExecutionController {
             fail(State.STALE, "dimension changed");
             return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
         }
-        if (in.regionVersion() == null || !handle.regionVersion().matches(in.regionVersion())) {
-            fail(State.STALE, "region version changed");
+        if (in.regionVersion() == null) {
+            fail(State.STALE, "region version unavailable");
             return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (!handle.regionVersion().matches(in.regionVersion())) {
+            // Path-scoped version differs: decide spatially whether it affects this path.
+            var decision = PathVersionGate.evaluate(handle.regionVersion(), in.regionVersion(),
+                    in.changes(), in.changeTrackingComplete(),
+                    handle.path().waypoints(), corridorMargin, verticalMargin);
+            if (decision.stale()) {
+                fail(State.STALE, decision.reason());
+                return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+            }
+            // Unrelated change: adopt the new baseline so we do not re-evaluate it every tick.
+            handle = new ExecutionHandle(handle.requestId(), handle.path(), handle.worldToken(),
+                    handle.dimension(), in.regionVersion(), handle.coverage());
         }
         if (!in.coverageValid()) {
             fail(State.STALE, "coverage invalid");

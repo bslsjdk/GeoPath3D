@@ -120,8 +120,11 @@ public final class FabricNavigationExecution {
         RegionVersion live = livePathVersion();
         boolean covOk = coverage.covers(ps.box());
         boolean manual = input.pollManualTakeover();
+        long since = startVersion.environmentVersion();
+        var changes = source.changesSince(since);
         var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
-                live, frontBlocked, supported, covOk, manual, System.nanoTime()));
+                live, frontBlocked, supported, covOk, manual, System.nanoTime(),
+                changes, source.supportsChangeTracking() && changes != null));
         lastStatus = out.note();
         if (out.state() == NavigationExecutionController.State.STALE) {
             String diff = liveDiff();

@@ -48,6 +48,36 @@ public final class FabricWorldStateSource implements WorldStateSource {
     private final Map<Long, Long> chunkVersions = new HashMap<>();
     private long nextChunkVersion = 1;
     private long worldVersion = 1;
+    // PHASE-19: bounded history of block change positions with the environment version at which
+    // they happened, so execution can tell corridor changes from unrelated world churn.
+    private static final int MAX_CHANGE_HISTORY = 4096;
+    private final java.util.ArrayDeque<ChangeRecord> changeHistory = new java.util.ArrayDeque<>();
+    private long earliestTrackedVersion = 1;
+    private boolean historyTruncated;
+    private record ChangeRecord(int x, int y, int z, long version) {}
+
+    /** Called by the runtime event hooks for a real block change (not chunk load/unload). */
+    public void recordBlockChange(int x, int y, int z) {
+        long v = worldVersion;
+        changeHistory.addLast(new ChangeRecord(x, y, z, v));
+        while (changeHistory.size() > MAX_CHANGE_HISTORY) {
+            changeHistory.removeFirst();
+            historyTruncated = true;
+        }
+        if (historyTruncated && !changeHistory.isEmpty())
+            earliestTrackedVersion = changeHistory.peekFirst().version();
+    }
+
+    @Override public boolean supportsChangeTracking() { return hooksInstalled; }
+
+    @Override public java.util.List<BlockChange> changesSince(long sinceEnvironmentVersion) {
+        if (!hooksInstalled) return null;
+        if (historyTruncated && sinceEnvironmentVersion < earliestTrackedVersion) return null;
+        java.util.List<BlockChange> out = new java.util.ArrayList<>();
+        for (ChangeRecord r : changeHistory)
+            if (r.version() > sinceEnvironmentVersion) out.add(new BlockChange(r.x(), r.y(), r.z(), r.version()));
+        return out;
+    }
 
     public FabricWorldStateSource(ClientWorld world, boolean hooksInstalled) {
         if (world == null) throw new IllegalArgumentException("world required");

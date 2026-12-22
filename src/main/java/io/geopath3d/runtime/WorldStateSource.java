@@ -45,6 +45,23 @@ public interface WorldStateSource {
     /** PHASE-19: dimension identifier of the world currently served, or null if unknown. */
     default String worldDimension() { return null; }
 
+    /** PHASE-19: a single block change observed in the live world (for corridor-scoped checks). */
+    record BlockChange(int x, int y, int z, long version) {}
+
+    /**
+     * PHASE-19: true when this source records block-change positions and can answer
+     * {@link #changesSince(long)} completely for the requested range. When false, any version
+     * change must be treated as relevant (conservative stale).
+     */
+    default boolean supportsChangeTracking() { return false; }
+
+    /**
+     * PHASE-19: all block changes with version > sinceEnvironmentVersion, or null when the
+     * source cannot answer completely (e.g. history was evicted). A non-null empty list means
+     * "no block changes in the range" (chunk state changes are still checked separately).
+     */
+    default java.util.List<BlockChange> changesSince(long sinceEnvironmentVersion) { return null; }
+
     /** World vertical range (inclusive). */
     int minY();
     int maxY();

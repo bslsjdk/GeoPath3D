@@ -53,6 +53,11 @@ public final class MinecraftWorldSnapshotProvider {
     public int chunkRebuildCount() { return chunkRebuilds; }
     public long revision() { return revision; }
 
+    /** Current load state of the chunk containing the block position (never treats unknown as air). */
+    public WorldStateSource.ChunkState chunkStateAt(int blockX, int blockZ) {
+        return source.chunkState(blockX, blockZ);
+    }
+
     /** Builds a snapshot over an inclusive block region. */
     public Result build(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         if (minX > maxX || minY > maxY || minZ > maxZ) throw new IllegalArgumentException("invalid region bounds");

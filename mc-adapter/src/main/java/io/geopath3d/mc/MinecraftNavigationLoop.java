@@ -49,6 +49,14 @@ public final class MinecraftNavigationLoop {
             return NavResult.failed(PathStatus.INVALID_INPUT,
                     "player state not eligible for ground navigation");
         MovementProfile profile = MinecraftPlayerProfiles.fromState(player);
+        // Fast-fail: start and goal must lie in loaded chunks. Planning toward an unknown chunk
+        // would only exhaust the search budget; unknown is not air.
+        int goalBx = (int) Math.floor(goal.x()), goalBz = (int) Math.floor(goal.z());
+        int startBx = (int) Math.floor(player.x()), startBz = (int) Math.floor(player.z());
+        if (provider.chunkStateAt(startBx, startBz) != WorldStateSource.ChunkState.LOADED)
+            return NavResult.failed(PathStatus.INVALID_INPUT, "start chunk is not loaded");
+        if (provider.chunkStateAt(goalBx, goalBz) != WorldStateSource.ChunkState.LOADED)
+            return NavResult.failed(PathStatus.GOAL_BLOCKED, "goal chunk is not loaded (unknown, not air)");
         MinecraftWorldSnapshotProvider.Result snap = provider.build(minX, minY, minZ, maxX, maxY, maxZ);
         EnvironmentSnapshot env = snap.snapshot();
         Vector3 start = player.feet();

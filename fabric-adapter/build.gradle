@@ -44,3 +44,21 @@ tasks.named('test') {
     useJUnitPlatform()
     testLogging { events 'failed', 'skipped'; exceptionFormat 'full' }
 }
+
+// PHASE-18: real client self-test / perf run (only meaningful with a display; CI uses Xvfb).
+// These are opt-in tasks so a normal `build` never launches the game.
+loom {
+    runs {
+        client {
+            client()
+            ideConfigGenerated = false
+            vmArgs '-Dgeopath3d.selftest=1'
+        }
+    }
+}
+
+tasks.register('selftestClient', JavaExec) {
+    dependsOn 'configureClientLaunch'
+    group = 'verification'
+    description = 'Runs the real Minecraft client under the current display; set -Dgeopath3d.selftest=1'
+}

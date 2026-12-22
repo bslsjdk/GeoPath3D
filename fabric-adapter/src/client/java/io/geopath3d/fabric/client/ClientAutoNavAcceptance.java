@@ -178,9 +178,13 @@ public final class ClientAutoNavAcceptance {
                 var air = net.minecraft.block.Blocks.AIR.getDefaultState();
                 for (int dx = -6; dx <= 6; dx++)
                     for (int dz = -6; dz <= 6; dz++) {
-                        for (int dy = 1; dy <= 5; dy++)
+                        // clear the player's feet cell (dy=0) and all air above it too, so a
+                        // random spawn inside terrain cannot leave the start position blocked
+                        for (int dy = 0; dy <= 5; dy++)
                             world.setBlockState(new BlockPos(arenaBaseX + dx, arenaBaseY + dy, arenaBaseZ + dz), air);
                         world.setBlockState(new BlockPos(arenaBaseX + dx, arenaBaseY - 1, arenaBaseZ + dz), stone);
+                        for (int dy = -2; dy >= -4; dy--)
+                            world.setBlockState(new BlockPos(arenaBaseX + dx, arenaBaseY + dy, arenaBaseZ + dz), stone);
                     }
                 ServerPlayerEntity sp = server.getPlayerManager().getPlayer(client.player.getUuid());
                 if (sp != null) {

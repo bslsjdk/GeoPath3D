@@ -1,0 +1,13 @@
+GeoPath3D Phase-17 benchmark environment (local ARM64, not a live Fabric client)
+================================================================================
+host:        Android/proot Ubuntu 24.04 (aarch64), 8 cores
+CPU:         $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+JDK:         $(java -version 2>&1 | head -1)
+JVM:         -Xmx1g
+date:        2026-12-22
+world:       real Minecraft 1.21.1 BlockState collision shapes via official mojmap jar
+             (server-1.21.1-mojmap.jar sha256 6edee222930a96235ea590988516117493fb990cf66610e14b2ce835f4863ce6)
+player:      0.6 x 1.8 box, feet at y=1.0, standing ground profile
+grid:        0.5, region 64x32 columns x y 0..6, SearchBudget 60s/6M/120M/6M/6M
+scenarios:   flat_open, wall_detour, stairs_slabs, fence_line (same as Phase 16)
+not tested:  live Fabric client at render distance 4 (no GPU client on this host)

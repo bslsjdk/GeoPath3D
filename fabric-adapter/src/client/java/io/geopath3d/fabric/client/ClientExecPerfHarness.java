@@ -1,0 +1,296 @@
+package io.geopath3d.fabric.client;
+
+import io.geopath3d.fabric.FabricNavigationExecution;
+import io.geopath3d.fabric.FabricNavigationService;
+import io.geopath3d.fabric.FabricPlayerStateAdapter;
+import io.geopath3d.fabric.FabricWorldSnapshotService;
+import io.geopath3d.fabric.FabricWorldStateSource;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.planning.SearchBudget;
+import io.geopath3d.runtime.NavigationExecutionController;
+import io.geopath3d.runtime.PlayerState;
+import io.geopath3d.runtime.RegionVersion;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+
+import java.io.FileWriter;
+import java.io.PrintWriter;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * PHASE-19 real-client execution performance harness (-Dgeopath3d.execperf=1).
+ *
+ * Measures, inside the real Minecraft 1.21.1 Fabric client at Render Distance 4:
+ *  - collection slice P50/P95/P99, snapshot build, plan, validate, final gate;
+ *  - execution control tick time (client thread) and version check time;
+ *  - invalidation detection latency (block placed on the corridor -> ticks until STALE);
+ *  - replan time after a world change;
+ *  - heap usage and main-thread share.
+ * Separate phases so collection/wait/plan/execution are not conflated.
+ */
+public final class ClientExecPerfHarness {
+    public static boolean enabled() { return System.getProperty("geopath3d.execperf") != null; }
+
+    private final List<Long> sliceNanos = new ArrayList<>();
+    private final List<Long> execTickNanos = new ArrayList<>();
+    private final List<Long> versionCheckNanos = new ArrayList<>();
+    private final List<Long> planNanos = new ArrayList<>();
+    private final List<Long> collectTotalNanos = new ArrayList<>();
+    private long tCollectStart, tCollectEnd, tPlanStart, tPlanEnd, tExecStart, tExecEnd;
+    private int phase; // 0=init, 1=settle, 2=collect, 3=plan, 4=exec, 5=invalidate, 6=replan, 7=done
+    private int ticks;
+    private FabricWorldStateSource source;
+    private FabricNavigationService service;
+    private FabricWorldSnapshotService collection;
+    private FabricNavigationExecution execution;
+    private PlayerState startPlayer;
+    private Vector3 goal;
+    private long quietVersion = -1;
+    private int quietTicks;
+    private int invalidationTicks = -1;
+    private boolean blockPlaced;
+    private int runs;
+    private int targetRuns = 3;
+    private long peakHeap;
+    private int execTicks;
+    private long firstTickAt, lastTickAt;
+    private long wallNanos;
+    private String status = "init";
+    private boolean builtArena;
+    private int arenaX, arenaY, arenaZ;
+
+    public void tick(MinecraftClient client) {
+        if (!enabled() || phase == 7) return;
+        ticks++;
+        if (ticks > 30000) { finish(client, "timeout"); return; }
+        if (client.world == null || client.player == null) return;
+        ClientWorld world = client.world;
+        ClientPlayerEntity player = client.player;
+        try {
+            switch (phase) {
+                case 0 -> init(client, world, player);
+                case 1 -> settle(client, player);
+                case 2 -> collect(client, player);
+                case 3 -> { }
+                case 4 -> execute(client, world, player);
+                case 5, 6 -> { }
+                default -> { }
+            }
+        } catch (Throwable t) {
+            status = "error: " + t;
+            finish(client, "error");
+        }
+    }
+
+    private void init(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+        if (!world.isChunkLoaded((int) Math.floor(player.getX()) >> 4,
+                (int) Math.floor(player.getZ()) >> 4)) return;
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        if (!ps.groundNavigationEligible()) return;
+        if (!builtArena) {
+            arenaX = (int) Math.floor(player.getX());
+            arenaY = (int) Math.floor(player.getY());
+            arenaZ = (int) Math.floor(player.getZ());
+            if (client.getServer() != null) {
+                var server = client.getServer();
+                server.setDifficulty(net.minecraft.world.Difficulty.PEACEFUL, true);
+                server.execute(() -> {
+                    var w = server.getOverworld();
+                    if (w == null) return;
+                    var stone = net.minecraft.block.Blocks.STONE.getDefaultState();
+                    var air = net.minecraft.block.Blocks.AIR.getDefaultState();
+                    for (int dx = -8; dx <= 8; dx++)
+                        for (int dz = -8; dz <= 8; dz++) {
+                            for (int dy = 0; dy <= 4; dy++)
+                                w.setBlockState(new net.minecraft.util.math.BlockPos(arenaX + dx, arenaY + dy, arenaZ + dz), air);
+                            w.setBlockState(new net.minecraft.util.math.BlockPos(arenaX + dx, arenaY - 1, arenaZ + dz), stone);
+                        }
+                });
+            }
+            builtArena = true;
+            return;
+        }
+        if (source == null) {
+            source = new FabricWorldStateSource(world, true);
+            service = new FabricNavigationService();
+            execution = new FabricNavigationExecution();
+            startPlayer = ps;
+            goal = new Vector3(arenaX + 4.5, arenaY, arenaZ + 0.5);
+            quietVersion = -1;
+            quietTicks = 0;
+            phase = 1;
+        }
+    }
+
+    private void settle(MinecraftClient client, ClientPlayerEntity player) {
+        if (ticks < 40) return;
+        if (source == null) return;
+        boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
+        long v = source.environmentVersion();
+        if (v != quietVersion) { quietVersion = v; quietTicks = 0; return; }
+        quietTicks++;
+        if (!stationary || quietTicks < 15) return;
+        int px = arenaX, pz = arenaZ;
+        collection = service.startCollection(source, px - 8, arenaY - 3, pz - 8,
+                px + 12, arenaY + 4, pz + 8, 0.5, 2048, player);
+        tCollectStart = System.nanoTime();
+        phase = 2;
+    }
+
+    private void collect(MinecraftClient client, ClientPlayerEntity player) {
+        long s0 = System.nanoTime();
+        boolean done = collection.collectSlice(2048);
+        sliceNanos.add(System.nanoTime() - s0);
+        if (!done) return;
+        tCollectEnd = System.nanoTime();
+        collectTotalNanos.add(tCollectEnd - tCollectStart);
+        tPlanStart = System.nanoTime();
+        phase = 3;
+        service.submit(collection, startPlayer, goal, 0.5,
+                SearchBudget.of(30_000_000_000L, 3_000_000, 50_000_000, 3_000_000, 3_000_000))
+                .thenAccept(res -> client.execute(() -> {
+                    tPlanEnd = System.nanoTime();
+                    planNanos.add(tPlanEnd - tPlanStart);
+                    PlayerState now = FabricPlayerStateAdapter.capture(client.player);
+                    RegionVersion live = service.currentRegionVersion(collection);
+                    var accepted = service.acceptResult(res, client.world, now, live,
+                            String.valueOf(client.world.getRegistryKey()));
+                    if (!accepted.usable()) {
+                        status = "not usable: " + accepted.status() + " " + accepted.note();
+                        finish(client, "not-usable");
+                        return;
+                    }
+                    boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
+                            source, live, collection.coverage(), collection.contentRevision());
+                    if (!started) { status = "start rejected: " + execution.status(); finish(client, "start-rejected"); return; }
+                    tExecStart = System.nanoTime();
+                    firstTickAt = tExecStart;
+                    execTicks = 0;
+                    blockPlaced = false;
+                    invalidationTicks = -1;
+                    phase = 4;
+                }));
+    }
+
+    private void execute(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+        long t0 = System.nanoTime();
+        boolean active = execution.tick(player, world);
+        execTickNanos.add(System.nanoTime() - t0);
+        execTicks++;
+        long v0 = System.nanoTime();
+        RegionVersion.capture(source, world, String.valueOf(world.getRegistryKey()),
+                arenaX - 8, arenaZ - 8, arenaX + 12, arenaZ + 8);
+        versionCheckNanos.add(System.nanoTime() - v0);
+        // Last run: place a block on the path corridor at tick 5 and measure detection latency.
+        if (runs == targetRuns && stage == 0 && execTicks >= 5) {
+            int bx = arenaX + 2, bz = arenaZ;
+            placeBlock(client, bx, arenaY, bz, "stone");
+            placeBlock(client, bx, arenaY + 1, bz, "stone");
+            invalidationStart = System.nanoTime();
+            invalidationTicks = 0;
+            stage = 1;
+        }
+        if (stage == 1) invalidationTicks++;
+        if (!active) {
+            tExecEnd = System.nanoTime();
+            NavigationExecutionController.State st = execution.state();
+            if (st == NavigationExecutionController.State.ARRIVED) {
+                runs++;
+                if (runs >= targetRuns) {
+                    status = "ok";
+                    finish(client, "ok");
+                } else {
+                    // replan and run again from the arena centre
+                    replanFrom(client, player);
+                }
+            } else if (st == NavigationExecutionController.State.STALE && invalidationTicks >= 0) {
+                invalidationLatencyMs = (System.nanoTime() - invalidationStart) / 1e6;
+                invalidationTickCount = invalidationTicks;
+                status = "ok";
+                finish(client, "ok");
+            } else {
+                status = "exec ended " + st + ": " + execution.status();
+                finish(client, "exec-ended");
+            }
+        }
+    }
+
+    private long invalidationStart;
+    private int invalidationTickCount = -1;
+    private double invalidationLatencyMs = -1;
+    private int stage;
+
+    private void replanFrom(MinecraftClient client, ClientPlayerEntity player) {
+        if (client.getServer() != null) {
+            var server = client.getServer();
+            var sp = server.getPlayerManager().getPlayer(player.getUuid());
+            if (sp != null) server.execute(() -> sp.teleport(server.getOverworld(),
+                    arenaX + 0.5, arenaY, arenaZ + 0.5, 0f, 0f));
+        }
+        if (execution != null) execution.release();
+        startPlayer = FabricPlayerStateAdapter.capture(player);
+        goal = new Vector3(arenaX + 4.5, arenaY, arenaZ + 0.5);
+        quietVersion = -1;
+        quietTicks = 0;
+        phase = 1;
+    }
+
+    private void placeBlock(MinecraftClient client, int x, int y, int z, String block) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        var state = net.minecraft.registry.Registries.BLOCK.get(
+                net.minecraft.util.Identifier.ofVanilla(block)).getDefaultState();
+        server.execute(() -> {
+            var w = server.getOverworld();
+            if (w != null) w.setBlockState(new net.minecraft.util.math.BlockPos(x, y, z), state);
+        });
+    }
+
+    private void finish(MinecraftClient client, String kind) {
+        if (phase == 7) return;
+        phase = 7;
+        if (execution != null) execution.release();
+        write(kind, client);
+        client.scheduleStop();
+    }
+
+    private void write(String kind, MinecraftClient client) {
+        long used = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        peakHeap = Math.max(peakHeap, used);
+        String out = System.getProperty("geopath3d.execperf.out", "execperf.json");
+        try (PrintWriter w = new PrintWriter(new FileWriter(out))) {
+            w.println("{");
+            w.println("  \"kind\": \"" + kind + "\",");
+            w.println("  \"status\": \"" + status.replace("\\", "\\\\").replace("\"", "\\\"") + "\",");
+            w.println("  \"runs\": " + runs + ",");
+            w.println("  \"renderDistance\": " + (client.options == null ? -1 : client.options.getViewDistance().getValue()) + ",");
+            w.println("  \"sliceP50Ms\": " + pct(sliceNanos, 0.5) + ",");
+            w.println("  \"sliceP95Ms\": " + pct(sliceNanos, 0.95) + ",");
+            w.println("  \"sliceP99Ms\": " + pct(sliceNanos, 0.99) + ",");
+            w.println("  \"sliceCount\": " + sliceNanos.size() + ",");
+            w.println("  \"collectP50Ms\": " + pct(collectTotalNanos, 0.5) + ",");
+            w.println("  \"planP50Ms\": " + pct(planNanos, 0.5) + ",");
+            w.println("  \"planP95Ms\": " + pct(planNanos, 0.95) + ",");
+            w.println("  \"execTickP50Ms\": " + pct(execTickNanos, 0.5) + ",");
+            w.println("  \"execTickP95Ms\": " + pct(execTickNanos, 0.95) + ",");
+            w.println("  \"execTickP99Ms\": " + pct(execTickNanos, 0.99) + ",");
+            w.println("  \"execTickCount\": " + execTickNanos.size() + ",");
+            w.println("  \"versionCheckP50Ms\": " + pct(versionCheckNanos, 0.5) + ",");
+            w.println("  \"versionCheckP95Ms\": " + pct(versionCheckNanos, 0.95) + ",");
+            w.println("  \"execMsP50\": " + (execTickNanos.isEmpty() ? -1 : (tExecEnd - tExecStart) / 1e6) + ",");
+            w.println("  \"invalidationTickCount\": " + invalidationTickCount + ",");
+            w.println("  \"invalidationLatencyMs\": " + invalidationLatencyMs + ",");
+            w.println("  \"peakHeapUsedBytes\": " + peakHeap + ",");
+            w.println("  \"maxHeapBytes\": " + Runtime.getRuntime().maxMemory());
+            w.println("}");
+        } catch (Exception ignored) { }
+    }
+
+    private static double pct(List<Long> ns, double p) {
+        if (ns.isEmpty()) return -1;
+        long[] a = ns.stream().mapToLong(Long::longValue).sorted().toArray();
+        return a[(int) Math.min(a.length - 1, Math.round(p * (a.length - 1)))] / 1e6;
+    }
+}

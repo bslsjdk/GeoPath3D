@@ -77,6 +77,10 @@ loom {
                 property 'geopath3d.acceptance', '1'
                 property 'geopath3d.acceptance.out', "${projectDir}/build/acceptance.json"
             }
+            if (project.findProperty('execperf') != null) {
+                property 'geopath3d.execperf', '1'
+                property 'geopath3d.execperf.out', "${projectDir}/build/execperf.json"
+            }
             // Launch straight into a singleplayer world through the client's own quick-play path.
             if (project.findProperty('quickPlayWorld') != null) {
                 programArgs '--quickPlaySingleplayer', "${project.property('quickPlayWorld')}"

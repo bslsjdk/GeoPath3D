@@ -399,6 +399,7 @@ public final class ClientAutoNavAcceptance {
                     event("start=" + started + " " + execution.status());
                     if (!started) { failScenario(client, "start-rejected"); return; }
                     tExecStart = System.nanoTime();
+                    execTicks = 0;
                     phase = 4;
                     stage = 0;
                     startYaw = client.player.getYaw();
@@ -406,9 +407,10 @@ public final class ClientAutoNavAcceptance {
                 }));
     }
 
+    private int execTicks;
     private void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
-        scenarioTicks++;
-        if (scenarioTicks > 1500) { failScenario(client, "exec-timeout"); return; }
+        execTicks++;
+        if (execTicks > 1500) { failScenario(client, "exec-timeout"); return; }
         switch (scenario) {
             case 3 -> {
                 if (stage == 0 && execution.ticks() >= 6) {
@@ -490,11 +492,19 @@ public final class ClientAutoNavAcceptance {
             default -> { }
         }
         boolean active = execution.tick(player, world);
+        if (execTicks % 100 == 0) {
+            var wp = execution.currentWaypoint();
+            event("exec t=" + execTicks + " state=" + execution.state() + " pos="
+                    + fmt(round(player.getX()), round(player.getY()), round(player.getZ()))
+                    + " wpIdx=" + execution.currentWaypointIndex()
+                    + " wp=" + (wp == null ? "null" : fmt(round(wp.x()), round(wp.y()), round(wp.z())))
+                    + " note=" + execution.status());
+        }
         float dyaw = player.getYaw() - startYaw;
         while (dyaw > 180f) dyaw -= 360f;
         while (dyaw < -180f) dyaw += 360f;
         maxYawDelta = Math.max(maxYawDelta, Math.abs(dyaw));
-        if (scenario == 7 && execution.state() == NavigationExecutionController.State.PAUSED) {
+        if (scenario == 6 && execution.state() == NavigationExecutionController.State.PAUSED) {
             evaluateEnd(client);
             return;
         }

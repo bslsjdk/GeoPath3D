@@ -107,6 +107,8 @@ public final class ClientExecPerfHarness {
                                 w.setBlockState(new net.minecraft.util.math.BlockPos(arenaX + dx, arenaY + dy, arenaZ + dz), air);
                             w.setBlockState(new net.minecraft.util.math.BlockPos(arenaX + dx, arenaY - 1, arenaZ + dz), stone);
                         }
+                    var sp = server.getPlayerManager().getPlayer(player.getUuid());
+                    if (sp != null) sp.teleport(server.getOverworld(), arenaX + 0.5, arenaY, arenaZ + 0.5, 0f, 0f);
                 });
             }
             builtArena = true;
@@ -128,10 +130,12 @@ public final class ClientExecPerfHarness {
         if (ticks < 40) return;
         if (source == null) return;
         boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
+        boolean atCenter = Math.hypot(player.getX() - (arenaX + 0.5), player.getZ() - (arenaZ + 0.5)) < 0.6;
         long v = source.environmentVersion();
         if (v != quietVersion) { quietVersion = v; quietTicks = 0; return; }
         quietTicks++;
-        if (!stationary || quietTicks < 15) return;
+        if (!stationary || !atCenter || quietTicks < 25) return;
+        startPlayer = FabricPlayerStateAdapter.capture(player);
         int px = arenaX, pz = arenaZ;
         collection = service.startCollection(source, px - 8, arenaY - 3, pz - 8,
                 px + 12, arenaY + 4, pz + 8, 0.5, 2048, player);
@@ -148,6 +152,7 @@ public final class ClientExecPerfHarness {
         collectTotalNanos.add(tCollectEnd - tCollectStart);
         tPlanStart = System.nanoTime();
         phase = 3;
+        startPlayer = FabricPlayerStateAdapter.capture(player);
         service.submit(collection, startPlayer, goal, 0.5,
                 SearchBudget.of(30_000_000_000L, 3_000_000, 50_000_000, 3_000_000, 3_000_000))
                 .thenAccept(res -> client.execute(() -> {

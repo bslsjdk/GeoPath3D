@@ -6,6 +6,7 @@ import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.environment.EnvironmentSnapshot;
 import io.geopath3d.environment.TemporalEnvironmentSnapshot;
 import io.geopath3d.geometry.Shape3D;
+import io.geopath3d.dynamic.DynamicObstacle;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.movement.MovementProfile;
 import io.geopath3d.path.Path;
@@ -74,47 +75,25 @@ public final class GeoPath3D {
             return new TemporalValidation("UNSUPPORTED", "query outside prediction window");
         if (traj.sourcePath() != null && traj.sourcePath().environmentRevision() != env.staticEnvironment().revision())
             return new TemporalValidation("INVALID", "trajectory revision mismatch");
-        // Static validation on the REAL trajectory geometry (explicit segments swept bounds).
-        io.geopath3d.geometry.AABB swept = sweptBounds(traj, t0, t1);
-        PathValidator sv = new PathValidator(new CollisionWorld(env.staticEnvironment()),
-                new ContinuousCollisionDetector(), policy);
-        // Verify each segment's geometry against static env by checking segment endpoints+midpoints
-        // (explicit CCD for static geometry is done by PathValidator on a path of segment samples).
-        java.util.List<Vector3> samples = new java.util.ArrayList<>();
-        for (io.geopath3d.trajectory.TrajectorySegment seg : traj.segments()) {
-            if (!seg.supported()) return new TemporalValidation("UNSUPPORTED", "unsupported motion segment");
-            if (seg.t1() < t0 || seg.t0() > t1) continue;
-            samples.add(seg.positionAt(Math.max(seg.t0(), t0)));
-            samples.add(seg.positionAt(Math.min(seg.t1(), t1)));
+        io.geopath3d.geometry.AABB swept = TemporalEnvironmentSnapshot.sweptBoundsOf(
+                traj, agentShape, safetyClearance, t0, t1);
+        if (swept == null) return new TemporalValidation("UNSUPPORTED",
+                "agent shape cannot be conservatively bounded for broad phase");
+        // PHASE-12: static environment validated on the REAL curve via the same CCD used for
+        // dynamic obstacles (static = zero-velocity obstacle). No endpoint-line shortcut.
+        java.util.List<DynamicObstacle> allObstacles = new java.util.ArrayList<>();
+        for (io.geopath3d.environment.CollisionObject co : env.staticEnvironment().objects()) {
+            allObstacles.add(new io.geopath3d.dynamic.StaticAsDynamic(co.id(), co.shape(),
+                    co.transform(), t0, t1));
         }
-        if (samples.size() >= 2) {
-            io.geopath3d.movement.MovementProfile mp = traj.sourcePath() != null
-                    ? traj.sourcePath().movementProfile()
-                    : io.geopath3d.movement.MovementProfile.builder("validator-agent",
-                            new io.geopath3d.geometry.BoxShape(io.geopath3d.geometry.AABB.of(-0.3,0,-0.3,0.3,1.8,0.3)))
-                            .maxHorizontalStep(1).build();
-            Path real = Path.of(samples, mp, env.staticEnvironment().revision());
-            if (!sv.validate(real).valid()) return new TemporalValidation("INVALID", "static collision on real trajectory");
-        }
-        // Dynamic validation with spatial+temporal broad phase.
         TrajectoryValidator tv = new TrajectoryValidator(vp, agentShape, safetyClearance, policy);
+        // static obstacles: full set (narrow phase on real curve)
+        var sr = tv.validate(traj, allObstacles, t0, t1);
+        if (sr.status().equals("UNSUPPORTED")) return new TemporalValidation("UNSUPPORTED", "static: " + sr.reason());
+        if (!sr.valid()) return new TemporalValidation("INVALID", "static collision on real trajectory: " + sr.reason());
+        // Dynamic validation with spatial+temporal broad phase.
         var r = tv.validate(traj, env.candidatesOver(swept, t0, t1), t0, t1);
         return new TemporalValidation(r.status(), r.reason());
-    }
-
-    /** Spatial+temporal broad-phase bounds of the trajectory over [t0,t1]. */
-    private io.geopath3d.geometry.AABB sweptBounds(Trajectory traj, double t0, double t1) {
-        double minX=Double.POSITIVE_INFINITY,minY=minX,minZ=minX;
-        double maxX=Double.NEGATIVE_INFINITY,maxY=maxX,maxZ=maxX;
-        for (io.geopath3d.trajectory.TrajectorySegment s : traj.segments()) {
-            if (!s.supported() || s.t1() < t0 || s.t0() > t1) continue;
-            Vector3 a = s.positionAt(Math.max(s.t0(), t0)), b = s.positionAt(Math.min(s.t1(), t1));
-            minX=Math.min(minX,Math.min(a.x(),b.x())); maxX=Math.max(maxX,Math.max(a.x(),b.x()));
-            minY=Math.min(minY,Math.min(a.y(),b.y())); maxY=Math.max(maxY,Math.max(a.y(),b.y()));
-            minZ=Math.min(minZ,Math.min(a.z(),b.z())); maxZ=Math.max(maxZ,Math.max(a.z(),b.z()));
-        }
-        if (minX==Double.POSITIVE_INFINITY) return new io.geopath3d.geometry.AABB(Vector3.ZERO, Vector3.ZERO);
-        return new io.geopath3d.geometry.AABB(new Vector3(minX,minY,minZ), new Vector3(maxX,maxY,maxZ));
     }
 
     /** Generate and fully validate in one call - callers need not guess which steps to run. */

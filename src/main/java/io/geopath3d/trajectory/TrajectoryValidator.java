@@ -23,12 +23,14 @@ public final class TrajectoryValidator {
     private final double safetyClearance;
     private final DynamicCollisionDetector dynamicCcd;
     private final ContactPolicy policy;
+    private final EffectiveShape effective;
 
     public TrajectoryValidator(VelocityProfile vp, Shape3D agentShape, double safetyClearance, ContactPolicy policy) {
         if (vp == null || agentShape == null || policy == null || !Double.isFinite(safetyClearance) || safetyClearance < 0)
             throw new IllegalArgumentException("arguments required / clearance must be >=0 finite");
         this.vp = vp; this.agentShape = agentShape; this.safetyClearance = safetyClearance;
         this.policy = policy;
+        this.effective = EffectiveShape.of(agentShape, safetyClearance);
         this.dynamicCcd = new DynamicCollisionDetector();
     }
 
@@ -55,8 +57,8 @@ public final class TrajectoryValidator {
         if (traj.startTime() > t0 + 1e-9 || traj.endTime() < t1 - 1e-9)
             return Validation.invalid("trajectory does not cover requested window");
         if (agentShape instanceof CompoundShape) return Validation.unsupported("compound agent shape unsupported");
-        Shape3D effective = inflate(agentShape, safetyClearance);
         if (effective == null) return Validation.unsupported("agent shape cannot be inflated by clearance");
+        Shape3D nshape = effective.narrowShape();
 
         // point velocity check (all points, including i=0 - phase-10 bug)
         for (int i = 0; i < traj.points().size(); i++) {
@@ -106,10 +108,10 @@ public final class TrajectoryValidator {
                 DynamicSweepResult r;
                 if (s.kind() == TrajectorySegment.Kind.CONSTANT_ACCELERATION) {
                     int N = subIntervals(s);
-                    r = dynamicCcd.sweepAccelerating(effective, Transform3D.translation(pAt), vAt, s.a(),
+                    r = dynamicCcd.sweepAccelerating(nshape, Transform3D.translation(pAt), vAt, s.a(),
                             obs, s0, s1, N, policy);
                 } else {
-                    r = dynamicCcd.sweep(effective, Transform3D.translation(pAt), vAt,
+                    r = dynamicCcd.sweep(nshape, Transform3D.translation(pAt), vAt,
                             obs, s0, s1, policy);
                 }
                 if (!r.supported()) return Validation.unsupported("dynamic sweep unsupported: " + r.reason());
@@ -154,21 +156,4 @@ public final class TrajectoryValidator {
         return Double.isFinite(v.x()) && Double.isFinite(v.y()) && Double.isFinite(v.z());
     }
 
-    private static Shape3D inflate(Shape3D s, double c) {
-        if (c == 0) return s;
-        if (s instanceof Sphere sp) return new Sphere(sp.radius() + c);
-        if (s instanceof BoxShape) {
-            // Conservative bounding-sphere inflation: the sphere fully encloses the box, so any
-            // collision of the box is also a collision of the sphere (no false negatives).
-            AABB b = s.worldBounds(Transform3D.IDENTITY);
-            Vector3 ext = new Vector3((b.maxX()-b.minX())/2, (b.maxY()-b.minY())/2, (b.maxZ()-b.minZ())/2);
-            Vector3 mid = new Vector3((b.minX()+b.maxX())/2, (b.minY()+b.maxY())/2, (b.minZ()+b.maxZ())/2);
-            double r = ext.length() + c;
-            // shift origin to box centre via a translated sphere is not expressible with Sphere
-            // (centre is in transform); return a marker shape handled below is not possible here,
-            // so use a sphere at origin with radius covering the box offset + extent (conservative).
-            return new Sphere(r + mid.length());
-        }
-        return null; // cannot conservatively inflate -> UNSUPPORTED
-    }
 }

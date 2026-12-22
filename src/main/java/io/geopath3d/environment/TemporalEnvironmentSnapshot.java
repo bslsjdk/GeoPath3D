@@ -74,6 +74,57 @@ public final class TemporalEnvironmentSnapshot {
         }
         return out;
     }
+    /**
+     * PHASE-12: conservative swept bounds of a trajectory over [t0,t1], including the effective
+     * agent collision shape (with clearance) and interior extrema of constant-acceleration curves.
+     * Returns null when the shape cannot be conservatively bounded (caller -> UNSUPPORTED).
+     */
+    public static io.geopath3d.geometry.AABB sweptBoundsOf(io.geopath3d.trajectory.Trajectory traj,
+            io.geopath3d.geometry.Shape3D agentShape, double clearance, double t0, double t1) {
+        io.geopath3d.trajectory.EffectiveShape eff = io.geopath3d.trajectory.EffectiveShape.of(agentShape, clearance);
+        if (eff == null) return null;
+        io.geopath3d.geometry.AABB local = eff.localBounds();
+        double minX=Double.POSITIVE_INFINITY,minY=minX,minZ=minX;
+        double maxX=Double.NEGATIVE_INFINITY,maxY=maxX,maxZ=maxX;
+        for (io.geopath3d.trajectory.TrajectorySegment s : traj.segments()) {
+            if (!s.supported()) continue;
+            double a0 = Math.max(s.t0(), t0), a1 = Math.min(s.t1(), t1);
+            if (a1 < a0) continue;
+            // sample endpoints + interior extremum per axis (tau* = -v0_j/a_j when inside)
+            double[] ts = interiorTimes(s, a0, a1);
+            for (double t : ts) {
+                io.geopath3d.math.Vector3 p = s.positionAt(t);
+                minX=Math.min(minX,p.x()); maxX=Math.max(maxX,p.x());
+                minY=Math.min(minY,p.y()); maxY=Math.max(maxY,p.y());
+                minZ=Math.min(minZ,p.z()); maxZ=Math.max(maxZ,p.z());
+            }
+        }
+        if (minX==Double.POSITIVE_INFINITY) return new io.geopath3d.geometry.AABB(
+                io.geopath3d.math.Vector3.ZERO, io.geopath3d.math.Vector3.ZERO);
+        return new io.geopath3d.geometry.AABB(
+                new io.geopath3d.math.Vector3(minX+local.minX(), minY+local.minY(), minZ+local.minZ()),
+                new io.geopath3d.math.Vector3(maxX+local.maxX(), maxY+local.maxY(), maxZ+local.maxZ()));
+    }
+
+    /** Endpoints plus per-axis interior extremum tau*=-v0/a (clamped to [a0,a1]). */
+    private static double[] interiorTimes(io.geopath3d.trajectory.TrajectorySegment s, double a0, double a1) {
+        java.util.List<Double> times = new java.util.ArrayList<>();
+        times.add(a0); times.add(a1);
+        io.geopath3d.math.Vector3 v0 = s.v0(), acc = s.a();
+        double[] vv = {v0.x(), v0.y(), v0.z()};
+        double[] aa = {acc.x(), acc.y(), acc.z()};
+        for (int j = 0; j < 3; j++) {
+            if (Math.abs(aa[j]) > 1e-12) {
+                double tauStar = -vv[j] / aa[j]; // relative to segment t0
+                double tAbs = s.t0() + tauStar;
+                if (tAbs > a0 && tAbs < a1) times.add(tAbs);
+            }
+        }
+        double[] out = new double[times.size()];
+        for (int i = 0; i < times.size(); i++) out[i] = times.get(i);
+        return out;
+    }
+
     private static boolean finite(io.geopath3d.geometry.AABB b) {
         return Double.isFinite(b.minX()) && Double.isFinite(b.minY()) && Double.isFinite(b.minZ())
                 && Double.isFinite(b.maxX()) && Double.isFinite(b.maxY()) && Double.isFinite(b.maxZ());

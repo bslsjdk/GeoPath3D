@@ -49,8 +49,9 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=4.5
           mkdir -p fabric-adapter/run
-          printf 'renderDistance:2\nsimulationDistance:4\nnarrator:false\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
-          timeout 900 xvfb-run -a -s "-screen 0 1280x720x24" \
+          printf 'renderDistance:2\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          # SIGQUIT on timeout prints a JVM thread dump so we can see where the client stalls.
+          timeout -k 20 -s QUIT 600 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew -p fabric-adapter runClient --no-daemon \
               -Pselftest=1 \
             || { echo "runClient failed"; tail -150 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }

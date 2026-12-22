@@ -42,6 +42,9 @@ public final class ClientPerfHarness {
     private final List<Long> validateNanos = new ArrayList<>();
     private int runs = 0;
     private final int targetRuns = 5;
+    private int candidateIndex = 0;
+    private int paths = 0;
+    private int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3},{6,0},{0,6}};
     private int state = 0; // 0=idle, 1=collecting, 2=planning
     private long e0;
     private FabricNavigationService service;
@@ -62,7 +65,7 @@ public final class ClientPerfHarness {
             if (state == 0) {
                 service = new FabricNavigationService();
                 player = FabricPlayerStateAdapter.capture(client.player);
-                if (!player.groundNavigationEligible()) { status = "player-ineligible"; return; }
+                if (!player.groundNavigationEligible()) { if (runs == 0) status = "player-ineligible"; return; }
                 int r = 4 * 16; // render distance 4 = 64 blocks around the player
                 int px = (int) Math.floor(player.x()), pz = (int) Math.floor(player.z());
                 int minX = px - r, maxX = px + r, minZ = pz - r, maxZ = pz + r;
@@ -86,7 +89,9 @@ public final class ClientPerfHarness {
                 SupportModel sm = new SupportModel(new CollisionWorld(built.snapshot()), ContactPolicy.ALLOW_TOUCHING);
                 sm.isSupported(MinecraftPlayerProfiles.fromState(player), player.feet());
                 supportIndexNanos.add(System.nanoTime() - sup0);
-                Vector3 goal = new Vector3(player.x() + 4.5, player.y(), player.z() + 0.5);
+                int[] d = dirs[candidateIndex % dirs.length];
+                candidateIndex++;
+                Vector3 goal = new Vector3(player.x() + d[0] + 0.5, player.y(), player.z() + d[1] + 0.5);
                 long p0 = System.nanoTime();
                 state = 2;
                 service.submit(collection, player, goal, 0.5,
@@ -100,6 +105,7 @@ public final class ClientPerfHarness {
                                         new ContinuousCollisionDetector(), ContactPolicy.ALLOW_TOUCHING)
                                         .validate(res.path());
                                 validateNanos.add(System.nanoTime() - v0);
+                                paths++;
                             }
                             runs++;
                             peakUsed = Math.max(peakUsed, Runtime.getRuntime().totalMemory()
@@ -120,6 +126,7 @@ public final class ClientPerfHarness {
             w.println("{");
             w.println("  \"status\": \"" + status + "\",");
             w.println("  \"runs\": " + runs + ",");
+            w.println("  \"paths\": " + paths + ",");
             w.println("  \"sliceP50Ms\": " + pct(sliceNanos, 0.5) + ",");
             w.println("  \"sliceP95Ms\": " + pct(sliceNanos, 0.95) + ",");
             w.println("  \"sliceP99Ms\": " + pct(sliceNanos, 0.99) + ",");

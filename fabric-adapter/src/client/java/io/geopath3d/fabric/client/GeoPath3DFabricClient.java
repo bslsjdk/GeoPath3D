@@ -45,6 +45,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private final ClientSelfTest selfTest = new ClientSelfTest();
     private final ClientPerfHarness perf = new ClientPerfHarness();
     private final ClientAutoNavSelfTest autoNav = new ClientAutoNavSelfTest();
+    private final ClientAutoNavAcceptance acceptance = new ClientAutoNavAcceptance();
     private final FabricNavigationExecution execution = new FabricNavigationExecution();
     /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
     private boolean autoWalkEnabled = false;
@@ -55,7 +56,6 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private long lastAcceptedContentRevision = -1;
     /** Visual perception stays an independent optional module; never required by navigation. */
     public enum VisualMode { OFF, ON_DEMAND, CONTINUOUS }
-    private volatile VisualMode visualMode = VisualMode.OFF;
 
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
@@ -91,11 +91,11 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
                             .executes(ctx -> { autoWalkEnabled = false; stopAuto(ctx.getSource().getClient()); return 1; })));
             root.then(ClientCommandManager.literal("visual")
                     .then(ClientCommandManager.literal("off")
-                            .executes(ctx -> { visualMode = VisualMode.OFF; send(ctx.getSource().getClient(), "visual OFF"); return 1; }))
+                            .executes(ctx -> { VisualModeState.set(VisualModeState.Mode.OFF); send(ctx.getSource().getClient(), "visual OFF"); return 1; }))
                     .then(ClientCommandManager.literal("on_demand")
-                            .executes(ctx -> { visualMode = VisualMode.ON_DEMAND; send(ctx.getSource().getClient(), "visual ON_DEMAND (optional; not required for navigation)"); return 1; }))
+                            .executes(ctx -> { VisualModeState.set(VisualModeState.Mode.ON_DEMAND); send(ctx.getSource().getClient(), "visual ON_DEMAND (optional; not required for navigation)"); return 1; }))
                     .then(ClientCommandManager.literal("continuous")
-                            .executes(ctx -> { visualMode = VisualMode.CONTINUOUS; send(ctx.getSource().getClient(), "visual CONTINUOUS (optional; not required for navigation)"); return 1; })));
+                            .executes(ctx -> { VisualModeState.set(VisualModeState.Mode.CONTINUOUS); send(ctx.getSource().getClient(), "visual CONTINUOUS (optional; not required for navigation)"); return 1; })));
             dispatcher.register(root);
         });
         WorldRenderEvents.AFTER_TRANSLUCENT.register(PathRenderer::render);
@@ -132,6 +132,10 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         int maxZ = (int) Math.ceil(Math.max(player.z(), goal.z())) + margin;
         int minY = (int) Math.floor(Math.min(player.y(), goal.y())) - 4;
         int maxY = (int) Math.ceil(Math.max(player.y(), goal.y())) + 4;
+        if (execution.isActive()) {
+            execution.stop();
+            send(client, "new navigation request: previous auto-walk stopped, input released");
+        }
         pendingGoal = goal;
         pendingRequest = service.newRequestId();
         pendingTicks = 0;
@@ -158,6 +162,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private void onClientTick(MinecraftClient client) {
         selfTest.tick(client);
         autoNav.tick(client);
+        acceptance.tick(client);
         if (ClientPerfHarness.enabled()) {
             perf.tick(client);
             if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }

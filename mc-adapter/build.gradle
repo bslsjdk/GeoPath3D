@@ -1,8 +1,11 @@
-// GeoPath3D <-> Minecraft integration module (PHASE-16).
+// GeoPath3D <-> Minecraft integration module (PHASE-16/17).
 // Separate from the core build: core source has ZERO Minecraft imports. This module compiles the
 // core sources together with the game-side adapter and depends on real Minecraft classes.
-// Provide the game jar and its libraries:
-//   ./gradlew -p mc-adapter test -PmcJar=/path/minecraft-mojmap.jar -PmcLibs=/path/libs
+//
+// Reproducible inputs (not committed; fetched by CI or provided locally):
+//   -PmcJar=/path/to/minecraft-1.21.1-mojmap.jar   (official server 1.21.1 remapped with mojmap)
+//   -PmcLibs=/path/to/mojang-libs                  (97 official 1.21.1 library jars)
+// When -PmcJar is absent, Minecraft-dependent tests are skipped (and marked as skipped, not passed).
 plugins { id 'java' }
 
 def mcJar = project.findProperty('mcJar')
@@ -14,7 +17,6 @@ sourceSets {
     main {
         java {
             srcDirs = ['src/main/java', '../src/main/java']
-            exclude 'io/geopath3d/mc/**' if false
         }
     }
     test {
@@ -38,6 +40,15 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test') {
     useJUnitPlatform()
-    // Real Minecraft API tests are only meaningful when the game jar is present.
     onlyIf { mcJar != null }
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat 'full'
+    }
+    // Never report a skipped MC test run as a pass: fail if the jar was requested but absent.
+    doFirst {
+        if (mcJar == null || !file(mcJar).exists()) {
+            throw new GradleException("mcJar is required for mc-adapter tests: -PmcJar=/path/minecraft-1.21.1-mojmap.jar")
+        }
+    }
 }

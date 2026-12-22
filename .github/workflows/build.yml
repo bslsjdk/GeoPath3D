@@ -3,7 +3,7 @@ name: build
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [bootstrap, main, master]
   pull_request:
 
 jobs:

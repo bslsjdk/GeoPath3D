@@ -231,14 +231,25 @@ public final class ContinuousCollisionDetector {
         CollisionResult init = staticDetector.sphereBox(center, radius, box);
         if (init.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(init.normal());
         if (init.state() == CollisionState.TOUCHING) {
-            // Tangent at t=0: classify by radial velocity (approaching into the box => collision).
+            // PHASE-14 fix: sphereBox normal n = (closest - center)/dist points FROM the sphere
+            // centre TOWARD the box (verified in CollisionDetector.sphereBox). Hence
+            //   v·n > 0  => approaching the box  => penetration follows contact at t=0
+            //   v·n < 0  => receding from the box => no subsequent penetration
+            //   v·n ≈ 0  => pure tangential slide => contact only (NaN penetration)
             Vector3 n0 = init.normal();
-            if (n0 != null && translation.dot(n0) > 0) {
-                // moving outward -> separating, no penetration
-                return SweepResult.noHit();
+            if (n0 == null || !finiteV(n0)) return SweepResult.unsupported("undefined tangent normal");
+            double vn = translation.dot(n0);
+            double vnScale = translation.length() * n0.length();
+            double vnTol = 1e-12 * Math.max(1.0, vnScale);
+            if (vn > vnTol) {
+                // approaching: finite penetration time (starts at 0) -> collision under both policies
+                return SweepResult.hit(0.0, 0.0, n0);
             }
-            // approaching at tangency -> touching contact at 0 (penetration follows)
-            return SweepResult.hit(0.0, 0.0, n0);
+            if (vn < -vnTol) {
+                return SweepResult.noHit(); // receding
+            }
+            // tangential: pure contact, no penetration -> NaN penetration time
+            return SweepResult.hit(0.0, Double.NaN, n0);
         }
         if (speed == 0) return SweepResult.noHit();
 

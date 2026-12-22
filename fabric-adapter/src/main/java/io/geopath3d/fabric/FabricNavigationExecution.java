@@ -123,6 +123,10 @@ public final class FabricNavigationExecution {
         var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
                 live, frontBlocked, supported, covOk, manual, System.nanoTime()));
         lastStatus = out.note();
+        if (out.state() == NavigationExecutionController.State.STALE) {
+            String diff = liveDiff();
+            if (diff != null && !diff.isEmpty()) lastStatus = lastStatus + " [" + diff + "]";
+        }
         if (out.state() == NavigationExecutionController.State.RUNNING && !out.releaseInput()) {
             input.setYaw(player, out.yawDegrees());
             input.apply(out.forward(), out.sideways());
@@ -195,9 +199,31 @@ public final class FabricNavigationExecution {
     public long requestId() { return requestId; }
     public boolean pausedNeedsRevalidate() { return pausedNeedsRevalidate; }
 
-    /** Version token scoped to the chunks the path actually touches (not the whole request). */
+    /**
+     * Version token scoped to the chunks the path actually touches (not the whole request).
+     * Captured from the LIVE source (chunk load state + current chunk version) at this tick.
+     */
     private RegionVersion livePathVersion() {
         return RegionVersion.captureForChunks(source, world, dimension, pathChunks);
+    }
+
+    /**
+     * Compare the live path-scoped token with the start token and return a human-readable diff
+     * for diagnostics (chunk key, state/version before -> after), or null when they match.
+     */
+    public String liveDiff() {
+        RegionVersion live = livePathVersion();
+        if (startVersion.matches(live)) return null;
+        StringBuilder sb = new StringBuilder();
+        for (var e : startVersion.chunks().entrySet()) {
+            var a = e.getValue();
+            var b = live.chunks().get(e.getKey());
+            if (b == null) { sb.append(e.getKey()).append(":missing "); continue; }
+            if (a.state() != b.state() || a.version() != b.version())
+                sb.append(e.getKey()).append(":").append(a.state()).append("/").append(a.version())
+                        .append("->").append(b.state()).append("/").append(b.version()).append(" ");
+        }
+        return sb.toString();
     }
 
     /** Chunks intersecting the path polyline expanded by the player half-width + margin. */

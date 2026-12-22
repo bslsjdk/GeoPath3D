@@ -384,7 +384,8 @@ public final class ClientPhase20Acceptance {
         if (scenario == 3) {
             boolean ok = sawCollectRestart && collection.isConsistent()
                     && collection.completedVersion() != null
-                    && collection.completedVersion().matches(collection.baselineVersion());
+                    && collection.completedVersion().matches(collection.baselineVersion())
+                    && collection.restartCount() > 0;
             scenarioPassed = ok;
             scenarioDetail = "restarts=" + collection.restartCount() + " consistent=" + collection.isConsistent()
                     + " scanned=" + collection.scannedBlocks() + " completed=" + (collection.completedVersion() != null);
@@ -767,15 +768,16 @@ public final class ClientPhase20Acceptance {
         source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
         Shape3D shape = source.collisionShapeAt(arenaX(3), arenaY() - 1, arenaZ(3));
         boolean compound = shape instanceof io.geopath3d.geometry.CompoundShape;
-        // find the upper step sub-box (maxY above 0.75 of the block) and its centre in block space
+        // the source returns world-space boxes; convert the real sub-shapes back to block space
+        double bx = arenaX(3), by = arenaY() - 1, bz = arenaZ(3);
         double ux = 0.5, uz = 0.5;
         boolean found = false;
         if (shape instanceof io.geopath3d.geometry.CompoundShape c) {
             for (Shape3D child : c.children()) {
                 var b = child.localBounds();
-                if (b.maxY() > 0.75) {
-                    ux = (b.minX() + b.maxX()) / 2.0;
-                    uz = (b.minZ() + b.maxZ()) / 2.0;
+                if (b.maxY() - by > 0.75) {
+                    ux = ((b.minX() + b.maxX()) / 2.0) - bx;
+                    uz = ((b.minZ() + b.maxZ()) / 2.0) - bz;
                     found = true;
                 }
             }

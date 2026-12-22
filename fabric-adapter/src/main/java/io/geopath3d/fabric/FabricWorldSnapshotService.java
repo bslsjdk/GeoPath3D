@@ -56,7 +56,8 @@ public final class FabricWorldSnapshotService {
 
     public long contentRevision() { return collector.contentRevision(); }
     public io.geopath3d.runtime.RegionVersion completedVersion() { return collector.completedVersion(); }
-    public io.geopath3d.runtime.RegionVersion baselineVersion() { return collector.startVersion(); }
+    /** PHASE-20: the version of the current scan pass (baseline after the last restart). */
+    public io.geopath3d.runtime.RegionVersion baselineVersion() { return collector.currentBaselineVersion(); }
     public String inconsistency() { return collector.inconsistency(); }
     public boolean isConsistent() { return collector.isConsistent(); }
     public io.geopath3d.runtime.ChunkCoverage coverage() {

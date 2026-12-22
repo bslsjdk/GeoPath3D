@@ -89,6 +89,8 @@ public final class IncrementalSnapshotCollector {
     public RegionVersion startVersion() { return startVersion; }
     public RegionVersion completedVersion() { return completedVersion; }
     public RegionVersion currentVersion() { return captureVersion(); }
+    /** PHASE-20: baseline of the current scan pass (updated on every restart). */
+    public RegionVersion currentBaselineVersion() { return baselineVersion; }
 
     private RegionVersion captureVersion() {
         return RegionVersion.capture(source, worldToken, dimension, minX, minZ, maxX, maxZ);

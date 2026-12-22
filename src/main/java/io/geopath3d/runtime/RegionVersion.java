@@ -36,6 +36,21 @@ public final class RegionVersion {
         this.environmentVersion = environmentVersion;
     }
 
+    /** Captures a token for exactly the given chunk columns (e.g. the chunks a path touches). */
+    public static RegionVersion captureForChunks(WorldStateSource source, Object worldToken,
+                                                 String dimension, Iterable<ChunkKey> keys) {
+        if (source == null || worldToken == null || dimension == null || keys == null)
+            throw new IllegalArgumentException("source, worldToken, dimension and keys required");
+        boolean reliable = source.reliableChunkVersions();
+        Map<ChunkKey, ChunkRecord> chunks = new LinkedHashMap<>();
+        for (ChunkKey key : keys) {
+            WorldStateSource.ChunkState st = source.chunkState(key.x() * 16, key.z() * 16);
+            long v = reliable ? source.chunkVersion(key.x() * 16, key.z() * 16) : 0L;
+            chunks.put(key, new ChunkRecord(key, st, v));
+        }
+        return new RegionVersion(worldToken, dimension, reliable, chunks, source.environmentVersion());
+    }
+
     public static RegionVersion capture(WorldStateSource source, Object worldToken, String dimension,
                                         int minX, int minZ, int maxX, int maxZ) {
         if (source == null || worldToken == null || dimension == null)

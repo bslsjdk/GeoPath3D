@@ -3,6 +3,7 @@ package io.geopath3d.fabric;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.path.Path;
 import io.geopath3d.runtime.ChunkCoverage;
+import io.geopath3d.runtime.ChunkKey;
 import io.geopath3d.runtime.NavigationExecutionController;
 import io.geopath3d.runtime.PlayerState;
 import io.geopath3d.runtime.RegionVersion;
@@ -32,6 +33,7 @@ public final class FabricNavigationExecution {
     private ClientWorld world;
     private String dimension;
     private RegionVersion startVersion;
+    private java.util.Set<ChunkKey> pathChunks = java.util.Set.of();
     private ChunkCoverage coverage;
     private long requestId;
     private boolean pausedNeedsRevalidate;
@@ -75,6 +77,7 @@ public final class FabricNavigationExecution {
         this.dimension = String.valueOf(world.getRegistryKey());
         this.startVersion = regionVersion;
         this.coverage = coverage;
+        this.pathChunks = pathChunks(path, regionVersion);
         this.requestId = requestId;
         this.ticks = 0;
         this.pausedNeedsRevalidate = false;
@@ -110,8 +113,7 @@ public final class FabricNavigationExecution {
         // live facts for the controller
         boolean frontBlocked = isFrontBlocked(player, currentWorld);
         boolean supported = hasGroundSupport(player, currentWorld);
-        RegionVersion live = RegionVersion.capture(source, world, dimension,
-                coverage.requestMinX(), coverage.requestMinZ(), coverage.requestMaxX(), coverage.requestMaxZ());
+        RegionVersion live = livePathVersion();
         boolean covOk = coverage.covers(ps.box());
         boolean manual = input.pollManualTakeover();
         var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
@@ -147,8 +149,7 @@ public final class FabricNavigationExecution {
             abort(NavigationExecutionController.State.STALE, "world changed before resume");
             return false;
         }
-        RegionVersion live = RegionVersion.capture(source, world, dimension,
-                coverage.requestMinX(), coverage.requestMinZ(), coverage.requestMaxX(), coverage.requestMaxZ());
+        RegionVersion live = livePathVersion();
         boolean covOk = coverage.covers(FabricPlayerStateAdapter.capture(player).box());
         try {
             controller.resume(live, covOk);
@@ -189,6 +190,30 @@ public final class FabricNavigationExecution {
     public PlayerInputAdapter inputAdapter() { return input; }
     public long requestId() { return requestId; }
     public boolean pausedNeedsRevalidate() { return pausedNeedsRevalidate; }
+
+    /** Version token scoped to the chunks the path actually touches (not the whole request). */
+    private RegionVersion livePathVersion() {
+        return RegionVersion.captureForChunks(source, world, dimension, pathChunks);
+    }
+
+    /** Chunks intersecting the path polyline expanded by the player half-width + margin. */
+    private static java.util.Set<ChunkKey> pathChunks(Path path, RegionVersion base) {
+        java.util.Set<ChunkKey> keys = new java.util.LinkedHashSet<>();
+        java.util.List<Vector3> pts = path.waypoints();
+        for (int i = 0; i + 1 < pts.size(); i++) {
+            Vector3 a = pts.get(i), b = pts.get(i + 1);
+            int x0 = (int) Math.floor(Math.min(a.x(), b.x()) - 1.0);
+            int x1 = (int) Math.floor(Math.max(a.x(), b.x()) + 1.0);
+            int z0 = (int) Math.floor(Math.min(a.z(), b.z()) - 1.0);
+            int z1 = (int) Math.floor(Math.max(a.z(), b.z()) + 1.0);
+            for (int cx = x0 >> 4; cx <= x1 >> 4; cx++)
+                for (int cz = z0 >> 4; cz <= z1 >> 4; cz++) keys.add(new ChunkKey(cx, cz));
+        }
+        // Keep only chunks the snapshot actually covered (a path must never rely on unknown ones).
+        java.util.Set<ChunkKey> known = new java.util.LinkedHashSet<>();
+        for (ChunkKey k : keys) if (base.chunks().containsKey(k)) known.add(k);
+        return known;
+    }
 
     /** Front collision check using the live world and the real player ShapeContext. */
     private boolean isFrontBlocked(ClientPlayerEntity player, ClientWorld w) {

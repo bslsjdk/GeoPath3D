@@ -272,24 +272,16 @@ public final class FabricNavigationExecution {
         }
         return false;
     }
-
-    /** Ground support check: a collision surface just below the player's feet. */
+    /**
+     * Ground support check: a collision surface just below the player's feet.
+     * PHASE-20: uses the real per-block collision shapes and the core SupportModel (sub-boxes
+     * only), never the enclosing bounding box of a compound shape.
+     */
     private boolean hasGroundSupport(ClientPlayerEntity player, ClientWorld w) {
-        var box = player.getBoundingBox();
-        var below = new net.minecraft.util.math.Box(box.minX + 0.05, box.minY - 0.15, box.minZ + 0.05,
-                box.maxX - 0.05, box.minY + 0.01, box.maxZ - 0.05);
-        int x0 = (int) Math.floor(below.minX), x1 = (int) Math.floor(below.maxX);
-        int y0 = (int) Math.floor(below.minY), y1 = (int) Math.floor(below.maxY);
-        int z0 = (int) Math.floor(below.minZ), z1 = (int) Math.floor(below.maxZ);
-        for (int x = x0; x <= x1; x++)
-            for (int y = y0; y <= y1; y++)
-                for (int z = z0; z <= z1; z++) {
-                    if (!w.isChunkLoaded(x >> 4, z >> 4)) return false; // unknown is not support
-                    BlockPos pos = new BlockPos(x, y, z);
-                    var shape = w.getBlockState(pos).getCollisionShape(w, pos, net.minecraft.block.ShapeContext.of(player));
-                    if (shape.isEmpty()) continue;
-                    if (shape.getBoundingBox().offset(pos).intersects(below)) return true;
-                }
-        return false;
+        if (source == null || w != source.world()) return false;
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        if (!ps.groundNavigationEligible()) return false;
+        source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
+        return io.geopath3d.runtime.LocalSupportQuery.isSupported(source, ps);
     }
 }

@@ -41,6 +41,10 @@ import java.util.Map;
 public final class FabricWorldStateSource implements WorldStateSource {
     private final ClientWorld world;
     private final boolean hooksInstalled;
+    // Weak registry so the event hooks can find the source for a world without a global leak.
+    private static final java.util.Map<ClientWorld, FabricWorldStateSource> SOURCES =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    public static FabricWorldStateSource forWorld(ClientWorld world) { return SOURCES.get(world); }
     private final Map<Long, Long> chunkVersions = new HashMap<>();
     private long nextChunkVersion = 1;
     private long worldVersion = 1;
@@ -49,6 +53,7 @@ public final class FabricWorldStateSource implements WorldStateSource {
         if (world == null) throw new IllegalArgumentException("world required");
         this.world = world;
         this.hooksInstalled = hooksInstalled;
+        SOURCES.put(world, this);
     }
 
     private static long ckey(int cx, int cz) { return ((long) cx << 32) | (cz & 0xFFFFFFFFL); }

@@ -20,22 +20,35 @@ import net.minecraft.client.network.ClientPlayerEntity;
  * jump, sprint, sneak, swim, fly, climb, vehicles.
  */
 public final class PlayerInputAdapter {
-    /** Injected input: ignores keyboard refresh; manual key presses are reported as takeover. */
+    /**
+     * Injected input: replaces the keyboard refresh but reproduces its per-tick semantics.
+     * The controller sets base values; every tick (including vanilla's SlowDown, e.g. using an
+     * item) the fields are RECOMPUTED from those bases instead of scaling the previous tick's
+     * value, so continuous SlowDown does not compound/exponentially decay.
+     */
     private static final class InjectedInput extends Input {
+        float baseForward, baseSideways;
         @Override public void tick(boolean slowDown, float factor) {
-            // keep movementForward/movementSideways exactly as set by the controller
-            if (slowDown) {
-                movementSideways *= factor;
-                movementForward *= factor;
-            }
+            float f = io.geopath3d.runtime.InputShaping.shape(baseForward, slowDown, factor);
+            float s = io.geopath3d.runtime.InputShaping.shape(baseSideways, slowDown, factor);
+            movementForward = f;
+            movementSideways = s;
+            pressingForward = baseForward > 0;
+            pressingBack = baseForward < 0;
+            pressingLeft = baseSideways > 0;
+            pressingRight = baseSideways < 0;
+            jumping = false;
+            sneaking = false;
         }
     }
 
-    private final Input injected = new InjectedInput();
+    private final InjectedInput injected = new InjectedInput();
     private Input original;
     private ClientPlayerEntity bound;
     private boolean active;
     private boolean manualTakeover;
+    private float appliedYaw = Float.NaN, appliedPitch = Float.NaN;
+    private static final float VIEW_TAKEOVER_TOLERANCE_DEGREES = 3f;
 
     /** Begins control: swaps in the injected input, remembering the real keyboard input. */
     public void begin(ClientPlayerEntity player) {
@@ -47,18 +60,23 @@ public final class PlayerInputAdapter {
         player.input = injected;
         active = true;
         manualTakeover = false;
+        appliedYaw = Float.NaN; appliedPitch = Float.NaN;
         clearFields();
     }
 
     /** Applies movement intent for this tick (values in [-1,1], same semantics as keyboard). */
     public void apply(double forward, double sideways) {
         if (!active) return;
-        injected.movementForward = (float) Math.max(-1, Math.min(1, forward));
-        injected.movementSideways = (float) Math.max(-1, Math.min(1, sideways));
-        injected.pressingForward = injected.movementForward > 0;
-        injected.pressingBack = injected.movementForward < 0;
-        injected.pressingLeft = injected.movementSideways > 0;
-        injected.pressingRight = injected.movementSideways < 0;
+        injected.baseForward = (float) Math.max(-1, Math.min(1, forward));
+        injected.baseSideways = (float) Math.max(-1, Math.min(1, sideways));
+        // Apply immediately for this tick as well; the vanilla input tick recomputes from the
+        // same base values with the SlowDown factor.
+        injected.movementForward = injected.baseForward;
+        injected.movementSideways = injected.baseSideways;
+        injected.pressingForward = injected.baseForward > 0;
+        injected.pressingBack = injected.baseForward < 0;
+        injected.pressingLeft = injected.baseSideways > 0;
+        injected.pressingRight = injected.baseSideways < 0;
         injected.jumping = false;
         injected.sneaking = false;
     }
@@ -77,6 +95,8 @@ public final class PlayerInputAdapter {
     }
 
     private void clearFields() {
+        injected.baseForward = 0;
+        injected.baseSideways = 0;
         injected.movementForward = 0;
         injected.movementSideways = 0;
         injected.pressingForward = false;
@@ -106,14 +126,25 @@ public final class PlayerInputAdapter {
                 || client.options.jumpKey.isPressed()
                 || client.options.sneakKey.isPressed();
         if (pressed) manualTakeover = true;
+        if (bound != null && io.geopath3d.runtime.InputShaping.isManualViewChange(
+                appliedYaw, appliedPitch, bound.getYaw(), bound.getPitch(),
+                VIEW_TAKEOVER_TOLERANCE_DEGREES)) {
+            manualTakeover = true;
+        }
         return manualTakeover;
     }
 
-    /** Sets the player's look direction (normal mouse-look equivalent, not a position change). */
+    /**
+     * Sets the player's yaw (normal mouse-look equivalent, not a position change).
+     * PHASE-20: pitch is preserved — it is the player's own vertical look and auto-navigation
+     * never needs to reset it. A view the player turns manually is reported as manual takeover
+     * by {@link #pollManualTakeover()} before the next steering tick overwrites it.
+     */
     public void setYaw(ClientPlayerEntity player, float yawDegrees) {
         if (player == null) return;
         player.setYaw(yawDegrees);
-        player.setPitch(0f);
+        appliedYaw = player.getYaw();
+        appliedPitch = player.getPitch();
     }
 
     /** Real player velocity, client thread. */

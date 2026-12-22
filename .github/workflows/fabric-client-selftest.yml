@@ -50,11 +50,34 @@ jobs:
           export MESA_GL_VERSION_OVERRIDE=4.5
           mkdir -p fabric-adapter/run
           printf 'renderDistance:2\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
-          # SIGQUIT on timeout prints a JVM thread dump so we can see where the client stalls.
-          timeout -k 20 -s QUIT 600 xvfb-run -a -s "-screen 0 1280x720x24" \
+          # Launch in background so we can jstack the actual client JVM if it stalls.
+          xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew -p fabric-adapter runClient --no-daemon \
-              -Pselftest=1 \
-            || { echo "runClient failed"; tail -150 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }
+              -Pselftest=1 > /tmp/client-run.log 2>&1 &
+          GRADLE_PID=$!
+          CLIENT_PID=""
+          for i in $(seq 1 240); do
+            CLIENT_PID=$(pgrep -f 'KnotClient' | head -1 || true)
+            if [ -n "$CLIENT_PID" ]; then break; fi
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+          done
+          echo "client pid: ${CLIENT_PID:-none}"
+          # Wait up to 600s for the client to exit on its own.
+          for i in $(seq 1 300); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "=== client stalled; thread dump ==="
+            if [ -n "$CLIENT_PID" ]; then jstack "$CLIENT_PID" > /tmp/client-thread-dump.txt 2>&1 || true; fi
+            tail -60 /tmp/client-thread-dump.txt 2>/dev/null || true
+            pkill -f 'KnotClient' || true
+            kill $GRADLE_PID || true
+            sleep 5
+            echo "runClient failed"; tail -150 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1
+          fi
+          wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-run.log; exit 1; }
           echo "=== selftest.json ==="
           cat fabric-adapter/build/selftest.json 2>/dev/null || cat fabric-adapter/run/selftest.json 2>/dev/null || { echo "no selftest output"; exit 1; }
           echo "=== progress ==="
@@ -71,4 +94,6 @@ jobs:
             fabric-adapter/run/selftest.json.progress
             fabric-adapter/run/logs/latest.log
             /tmp/server.log
+            /tmp/client-run.log
+            /tmp/client-thread-dump.txt
           if-no-files-found: ignore

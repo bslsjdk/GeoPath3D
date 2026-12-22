@@ -1,8 +1,8 @@
 GeoPath3D Phase-17 benchmark environment (local ARM64, not a live Fabric client)
 ================================================================================
 host:        Android/proot Ubuntu 24.04 (aarch64), 8 cores
-CPU:         $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)
-JDK:         $(java -version 2>&1 | head -1)
+CPU:         (unavailable: /proc/cpuinfo exposes no model name in this proot)
+JDK:         openjdk version "21.0.13.1" 2026-11-17
 JVM:         -Xmx1g
 date:        2026-12-22
 world:       real Minecraft 1.21.1 BlockState collision shapes via official mojmap jar

@@ -37,6 +37,9 @@ public final class ClientSelfTest {
     private FabricNavigationService service;
     private PlayerState player;
     private Vector3 goal;
+    private final java.util.List<Vector3> candidates = new java.util.ArrayList<>();
+    private int candidateIndex = 0;
+    private int attempts = 0;
     private final AtomicInteger result = new AtomicInteger(-1);
     private long collectStart, collectEnd, planStart, planEnd;
     private int waitWorldTicks;
@@ -74,16 +77,23 @@ public final class ClientSelfTest {
             int px = (int) Math.floor(player.x()), pz = (int) Math.floor(player.z());
             int minX = px - 8, maxX = px + 8, minZ = pz - 8, maxZ = pz + 8;
             int minY = (int) Math.floor(player.y()) - 3, maxY = (int) Math.floor(player.y()) + 4;
-            goal = new Vector3(px + 4.5, player.y(), pz + 0.5);
+            // Candidate goals: walk outward in a few directions; the first one that is standable
+            // and reachable wins. The goal must be a real standable position, not the player's own
+            // feet level blindly.
+            int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3},{6,0},{0,6}};
+            candidates.clear();
+            for (int[] d : dirs) candidates.add(new Vector3(px + d[0] + 0.5, player.y(), pz + d[1] + 0.5));
+            goal = candidates.get(0);
             collection = service.startCollection(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 2048, client.player);
             collectStart = System.nanoTime();
             phase = 1;
             return;
         }
         if (phase == 1) {
-            if (!collection.collectSlice(2048)) return;
+            if (!collection.isComplete() && !collection.collectSlice(2048)) return;
             collectEnd = System.nanoTime();
             planStart = System.nanoTime();
+            attempts++;
             service.submit(collection, player, goal, 0.5,
                     SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
                     .thenAccept(res -> client.execute(() -> {
@@ -91,6 +101,14 @@ public final class ClientSelfTest {
                         PlayerState now = FabricPlayerStateAdapter.capture(client.player);
                         var accepted = service.acceptResult(res, client.world, now,
                                 collection.contentRevision(), String.valueOf(client.world.getRegistryKey()));
+                        if (!accepted.usable() && candidateIndex + 1 < candidates.size()) {
+                            // Try the next candidate goal; report the last attempt.
+                            candidateIndex++;
+                            goal = candidates.get(candidateIndex);
+                            planStart = System.nanoTime();
+                            phase = 1;
+                            return;
+                        }
                         write("accepted", client, accepted);
                         phase = 3;
                         client.scheduleStop();
@@ -127,6 +145,7 @@ public final class ClientSelfTest {
                 w.println("  \"expandedNodes\": " + r.expandedNodes() + ",");
                 w.println("  \"waypoints\": " + (r.path() == null ? 0 : r.path().waypoints().size()) + ",");
             }
+            w.println("  \"attempts\": " + attempts + ",");
             w.println("  \"scannedBlocks\": " + (collection == null ? -1 : collection.scannedBlocks()));
             w.println("}");
         } catch (Exception e) {

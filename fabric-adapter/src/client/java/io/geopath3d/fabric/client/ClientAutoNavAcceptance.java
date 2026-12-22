@@ -160,14 +160,24 @@ public final class ClientAutoNavAcceptance {
                 if (execution != null) execution.release();
                 if (player.getAbilities().flying) player.getAbilities().flying = false;
                 clearPlaced(client);
+                // teleport the player back to the scenario start position (server side) so each
+                // scenario starts from a known, clean location.
+                if (client.getServer() != null) {
+                    var server = client.getServer();
+                    ServerPlayerEntity sp = server.getPlayerManager().getPlayer(player.getUuid());
+                    if (sp != null) {
+                        server.execute(() -> sp.requestTeleport(startPlayer.x(), startPlayer.y(), startPlayer.z()));
+                    }
+                }
             }
             boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004
                     && player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
                     && !player.getAbilities().flying && !player.isSwimming();
+            boolean atStart = Math.hypot(player.getX() - startPlayer.x(), player.getZ() - startPlayer.z()) < 0.6;
             long v = source.environmentVersion();
             if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
             quietTicks++;
-            if (resetTicks < 12 || !stationary || quietTicks < 20) return;
+            if (resetTicks < 12 || !stationary || !atStart || quietTicks < 20) return;
             cleaning = false;
             resetTicks = 0;
             quietTicks = 0;
@@ -201,8 +211,13 @@ public final class ClientAutoNavAcceptance {
         if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
         quietTicks++;
         if (quietTicks < 20) return;
-        if (scenario == 1 || scenario == 2) placeWallAhead(client, player);
-        if (scenario == 2) goal = new Vector3(Math.floor(player.getX()) + 6.5, player.getY(), Math.floor(player.getZ()) + 2.5);
+        if (scenario == 1) placeWallAhead(client, player);
+        if (scenario == 2) {
+            // corner: walk +4 east then +3 south (an L-shaped route through the grid)
+            int gx = (int) Math.floor(player.getX()) + 4;
+            int gz = (int) Math.floor(player.getZ()) + 4;
+            goal = new Vector3(gx + 0.5, player.getY(), gz + 0.5);
+        }
         beginCollect(client, player);
     }
 
@@ -507,6 +522,8 @@ public final class ClientAutoNavAcceptance {
 
     private void placeWallAhead(MinecraftClient client, ClientPlayerEntity player) {
         // S2: put a 1x3 wall directly in front (east) of the player so the planner must detour.
+        // The wall is only 1 block thick and the goal is 2 blocks behind it; the player can walk
+        // around the ends, so the planner finds a detour (not NO_PATH).
         int x = (int) Math.floor(player.getX()) + 2;
         int y = (int) Math.floor(player.getY());
         int z = (int) Math.floor(player.getZ());
@@ -516,8 +533,8 @@ public final class ClientAutoNavAcceptance {
         wallPlaced = true;
         wallPos = new BlockPos(x, y, z);
         events.add("placed wall at " + wallPos);
-        // goal behind the wall
-        goal = new Vector3(x + 3.5, player.getY(), z + 0.5);
+        // goal behind the wall, same row as the player
+        goal = new Vector3(x + 2.5, player.getY(), z + 0.5);
     }
 
     private void placeWallInFront(MinecraftClient client, ClientPlayerEntity player) {

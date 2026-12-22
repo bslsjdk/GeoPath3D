@@ -39,6 +39,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private long pendingRequest = -1;
     private int pendingTicks;
     private long lastWorldChange;
+    private final ClientSelfTest selfTest = new ClientSelfTest();
 
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
@@ -100,6 +101,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     }
 
     private void onClientTick(MinecraftClient client) {
+        selfTest.tick(client);
         if (client.world == null || client.player == null || source == null) return;
         if (source.world() != client.world) { onWorldChanged(client.world); return; }
         if (collection == null || pendingGoal == null) return;

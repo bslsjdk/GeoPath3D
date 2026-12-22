@@ -49,12 +49,7 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=4.5
           mkdir -p fabric-adapter/run
-          cat > fabric-adapter/run/options.txt <<'OPT'
-renderDistance:2
-simulationDistance:4
-narrator:false
-soundCategory_master:0.0
-OPT
+          printf 'renderDistance:2\nsimulationDistance:4\nnarrator:false\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
           timeout 900 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew -p fabric-adapter runClient --no-daemon \
               -Pselftest=1 \

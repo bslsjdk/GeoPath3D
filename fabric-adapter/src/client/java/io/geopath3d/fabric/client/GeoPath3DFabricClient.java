@@ -185,7 +185,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         boolean done = collection.collectSlice(4096);
         pendingTicks++;
         if (collection.isCancelled()) { collection = null; pendingGoal = null; return; }
-        if (!collection.isConsistent()) {
+        if (collection.inconsistency() != null) {
             send(client, "collection invalidated: " + collection.inconsistency() + "; restarting");
             // restart from the current live region
             startPlan(client, pendingGoal);

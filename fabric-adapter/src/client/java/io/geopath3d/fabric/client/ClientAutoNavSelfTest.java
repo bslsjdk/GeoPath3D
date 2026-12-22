@@ -98,7 +98,7 @@ public final class ClientAutoNavSelfTest {
             }
             if (phase == 2) {
                 if (!collection.collectSlice(2048)) {
-                    if (!collection.isConsistent()) {
+                    if (collection.inconsistency() != null) {
                         events.add("collection invalidated: " + collection.inconsistency() + "; restarting");
                         beginCollect(client, player);
                     }

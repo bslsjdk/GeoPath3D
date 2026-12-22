@@ -49,6 +49,7 @@ public final class IncrementalSnapshotCollector {
     private String inconsistency;
     private RegionVersion startVersion;
     private RegionVersion baselineVersion;
+    private int restarts;
     private RegionVersion completedVersion;
 
     public IncrementalSnapshotCollector(WorldStateSource source, Object worldToken, String dimension,
@@ -104,6 +105,8 @@ public final class IncrementalSnapshotCollector {
     public int maxX() { return maxX; } public int maxY() { return maxY; } public int maxZ() { return maxZ; }
     public long scannedBlocks() { return scannedBlocks; }
     public long sliceCount() { return sliceCount; }
+    /** PHASE-20: number of times the scan restarted because the world version changed. */
+    public int restartCount() { return restarts; }
     public long totalNanos() { return totalNanos; }
     public long contentRevision() {
         long h = 1469598103934665603L;
@@ -231,6 +234,7 @@ public final class IncrementalSnapshotCollector {
     }
 
     private void restart(RegionVersion current) {
+        restarts++;
         chunkShapes.clear();
         states.clear();
         chunkVersions.clear();

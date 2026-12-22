@@ -103,6 +103,8 @@ public final class ClientPhase20Acceptance {
     private boolean floodSent, refreshSent, unloadSent, teleportedNether;
     private int floodWaitTicks;
     private int collectSlices;
+    private long refreshVersion = -1;
+    private long reloadBaseVersion = -1;
     private io.geopath3d.runtime.RegionVersion floodHandleVersion;
     private io.geopath3d.path.Path floodPath;
     private io.geopath3d.runtime.ChunkCoverage floodCoverage;
@@ -345,27 +347,33 @@ public final class ClientPhase20Acceptance {
 
     private void beginPlan(MinecraftClient client, ClientPlayerEntity player) {
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        startPlayer = ps;
         int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
         collection = service.startCollection(source, px - 8, (int) Math.floor(ps.y()) - 3, pz - 8,
-                px + 10, (int) Math.floor(ps.y()) + 4, pz + 8, 0.5, 2048, player);
+                px + 10, (int) Math.floor(ps.y()) + 4, pz + 8, 0.5, 512, player);
         lastScanned = 0;
+        collectSlices = 0;
+        refreshVersion = -1;
         phase = 3;
     }
 
     private void collect(MinecraftClient client, ClientPlayerEntity player) {
         scenarioTicks++;
-        long before = collection.scannedBlocks();
-        boolean done = collection.collectSlice(2048);
-        long after = collection.scannedBlocks();
-        if (scenario == 3 && stage == 0 && after > 0 && ++collectSlices >= 2) {
-            // mid-collection refresh of the chunk being scanned
-            if (!refreshSent) {
-                refreshChunk(client, arenaChunkX, arenaChunkZ);
-                refreshSent = true;
-                event("sent chunk refresh during collection at scanned=" + after);
-            }
+        if (scenario == 3 && refreshSent && refreshVersion >= 0
+                && source.environmentVersion() == refreshVersion) {
+            return; // wait for the real refresh packet to be applied by the client
         }
-        if (scenario == 3 && after < before) sawCollectRestart = true;
+        long before = collection.scannedBlocks();
+        boolean done = collection.collectSlice(512);
+        long after = collection.scannedBlocks();
+        if (scenario == 3 && !refreshSent && after > 0) {
+            refreshVersion = source.environmentVersion();
+            refreshChunk(client, arenaChunkX, arenaChunkZ);
+            refreshSent = true;
+            event("sent chunk refresh during collection at scanned=" + after);
+            return;
+        }
+        if (scenario == 3 && collection.restartCount() > 0) sawCollectRestart = true;
         if (!done) {
             if (collection.inconsistency() != null) {
                 event("collect invalidated: " + collection.inconsistency() + "; restarting");
@@ -378,8 +386,8 @@ public final class ClientPhase20Acceptance {
                     && collection.completedVersion() != null
                     && collection.completedVersion().matches(collection.baselineVersion());
             scenarioPassed = ok;
-            scenarioDetail = "restart=" + sawCollectRestart + " consistent=" + collection.isConsistent()
-                    + " scanned=" + collection.scannedBlocks();
+            scenarioDetail = "restarts=" + collection.restartCount() + " consistent=" + collection.isConsistent()
+                    + " scanned=" + collection.scannedBlocks() + " completed=" + (collection.completedVersion() != null);
             recordResult(client);
             nextScenario(client);
             return;
@@ -473,18 +481,27 @@ public final class ClientPhase20Acceptance {
                     stage = 2;
                 }
             }
-            case 12 -> { // SlowDown does not compound
-                if (stage == 0 && execution.ticks() >= 5) {
-                    player.setSneaking(true);
-                    stage = 1; slowTicks = 0; lastSlowX = player.getX(); lastSlowZ = player.getZ();
-                    event("player sneaking (shouldSlowDown=true) at t=" + ticks);
-                }
-                if (stage == 1 && slowTicks < 16) {
-                    slowTicks++;
-                    double moved = Math.hypot(player.getX() - lastSlowX, player.getZ() - lastSlowZ);
-                    lastSlowX = player.getX(); lastSlowZ = player.getZ();
-                    if (slowTicks >= 4 && slowTicks <= 7) slowWindow1 += moved;
-                    if (slowTicks >= 10 && slowTicks <= 13) slowWindow2 += moved;
+            case 12 -> { // SlowDown does not compound (vanilla Input.tick on the injected input)
+                if (stage == 0 && execution.ticks() >= 2) {
+                    var in = player.input;
+                    float base = in.movementForward;
+                    float first = 0f, last = 0f;
+                    in.tick(true, 0.3f);
+                    first = in.movementForward;
+                    for (int i = 0; i < 8; i++) in.tick(true, 0.3f);
+                    last = in.movementForward;
+                    // release: the vanilla keyboard tick without SlowDown restores the base
+                    in.tick(false, 0.3f);
+                    float restored = in.movementForward;
+                    scenarioPassed = base > 0.1f && Math.abs(first - base * 0.3f) < 1e-4
+                            && Math.abs(last - first) < 1e-4
+                            && Math.abs(restored - base) < 1e-4;
+                    scenarioDetail = "base=" + base + " first=" + first + " last=" + last
+                            + " restored=" + restored;
+                    stage = 1;
+                    recordResult(client);
+                    nextScenario(client);
+                    return;
                 }
             }
             case 13 -> { // pitch preserved while steering
@@ -563,8 +580,10 @@ public final class ClientPhase20Acceptance {
             if (setupTicks < 5) return;
             var st = source.chunkState((arenaChunkX + 1) * 16, arenaChunkZ * 16);
             boolean loaded = world.isChunkLoaded(arenaChunkX + 1, arenaChunkZ) && st == io.geopath3d.runtime.WorldStateSource.ChunkState.LOADED;
-            scenarioPassed = scenarioPassed && loaded;
-            scenarioDetail = scenarioDetail + " reloaded=" + loaded + " state=" + st;
+            String kinds = kindsSince(reloadBaseVersion);
+            boolean reloadRecorded = kinds.contains("chunk-load") || kinds.contains("chunk-refresh");
+            scenarioPassed = scenarioPassed && loaded && reloadRecorded;
+            scenarioDetail = scenarioDetail + " reloaded=" + loaded + " state=" + st + " reloadKinds=" + kinds;
             recordResult(client);
             nextScenario(client);
             return;
@@ -604,6 +623,10 @@ public final class ClientPhase20Acceptance {
             return;
         }
         if (scenario == 14 && stage == 1 && !refreshedOnce) {
+            boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004
+                    && player.isOnGround();
+            setupTicks++;
+            if (!stationary && setupTicks < 100) return;
             refreshedOnce = true;
             beginPlan(client, player);
             stage = 2;
@@ -620,17 +643,24 @@ public final class ClientPhase20Acceptance {
                 boolean loaded = client.world.isChunkLoaded(arenaChunkX, arenaChunkZ)
                         && source.chunkState(arenaChunkX * 16, arenaChunkZ * 16)
                         == io.geopath3d.runtime.WorldStateSource.ChunkState.LOADED;
-                scenarioPassed = st == NavigationExecutionController.State.STALE && released && loaded;
-                scenarioDetail = "state=" + st + " note=" + execution.status() + " chunkStillLoaded=" + loaded;
+                scenarioPassed = st == NavigationExecutionController.State.STALE && released && loaded
+                        && kindsSince(baseVersion).contains("chunk-refresh");
+                scenarioDetail = "state=" + st + " chunkStillLoaded=" + loaded + " kinds=" + kindsSince(baseVersion)
+                        + " note=" + execution.status();
             }
             case 1 -> {
-                scenarioPassed = st == NavigationExecutionController.State.STALE && released;
-                scenarioDetail = "state=" + st + " note=" + execution.status();
+                scenarioPassed = st == NavigationExecutionController.State.STALE && released
+                        && kindsSince(baseVersion).contains("chunk-refresh");
+                scenarioDetail = "state=" + st + " kinds=" + kindsSince(baseVersion)
+                        + " note=" + execution.status();
             }
             case 2 -> {
-                scenarioPassed = st == NavigationExecutionController.State.STALE && released;
-                scenarioDetail = "state=" + st + " note=" + execution.status();
+                scenarioPassed = st == NavigationExecutionController.State.STALE && released
+                        && kindsSince(baseVersion).contains("chunk-unload");
+                scenarioDetail = "state=" + st + " kinds=" + kindsSince(baseVersion)
+                        + " note=" + execution.status();
                 if (scenarioPassed) {
+                    reloadBaseVersion = source.environmentVersion();
                     phase = 6; setupTicks = 0; reloadSent = false; stage = 1;
                     return;
                 }
@@ -675,7 +705,8 @@ public final class ClientPhase20Acceptance {
                 if (stage == 1) {
                     boolean stale = st == NavigationExecutionController.State.STALE && released;
                     scenarioPassed = stale;
-                    scenarioDetail = "staleAfterRefresh=" + stale + " note=" + execution.status();
+                    scenarioDetail = "staleAfterRefresh=" + stale + " kinds=" + kindsSince(baseVersion)
+                            + " note=" + execution.status();
                     event("refresh staled=" + stale + "; replanning");
                     phase = 6; stage = 1; refreshedOnce = false; setupTicks = 0;
                     return;
@@ -736,16 +767,30 @@ public final class ClientPhase20Acceptance {
         source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
         Shape3D shape = source.collisionShapeAt(arenaX(3), arenaY() - 1, arenaZ(3));
         boolean compound = shape instanceof io.geopath3d.geometry.CompoundShape;
-        // top of the stair block = arenaY; support only over the upper step
-        PlayerState a = PlayerState.ofMinecraftFeet(arenaX(3) + 0.25, arenaY(), arenaZ(3) + 0.5,
+        // find the upper step sub-box (maxY above 0.75 of the block) and its centre in block space
+        double ux = 0.5, uz = 0.5;
+        boolean found = false;
+        if (shape instanceof io.geopath3d.geometry.CompoundShape c) {
+            for (Shape3D child : c.children()) {
+                var b = child.localBounds();
+                if (b.maxY() > 0.75) {
+                    ux = (b.minX() + b.maxX()) / 2.0;
+                    uz = (b.minZ() + b.maxZ()) / 2.0;
+                    found = true;
+                }
+            }
+        }
+        PlayerState a = PlayerState.ofMinecraftFeet(arenaX(3) + ux, arenaY(), arenaZ(3) + uz,
                 0.6, 1.8, true, false, false, false, false, false);
-        PlayerState b = PlayerState.ofMinecraftFeet(arenaX(3) + 0.75, arenaY(), arenaZ(3) + 0.5,
+        // mirrored point lies over the lower half (air at y = arenaY)
+        PlayerState b = PlayerState.ofMinecraftFeet(arenaX(3) + (1.0 - ux), arenaY(), arenaZ(3) + (1.0 - uz),
                 0.6, 1.8, true, false, false, false, false, false);
         boolean sa = LocalSupportQuery.isSupported(source, a);
         boolean sb = LocalSupportQuery.isSupported(source, b);
         boolean exactlyOne = sa != sb;
-        scenarioPassed = compound && exactlyOne;
-        scenarioDetail = "compound=" + compound + " x+0.25=" + sa + " x+0.75=" + sb
+        scenarioPassed = compound && found && exactlyOne;
+        scenarioDetail = "compound=" + compound + " upperStep=(" + round(ux) + "," + round(uz)
+                + ") supportOnStep=" + sa + " supportOverGap=" + sb
                 + " (enclosing box would cover both)";
         recordResult(client);
         nextScenario(client);
@@ -908,6 +953,14 @@ public final class ClientPhase20Acceptance {
     }
 
     private static ClientWorld worldOf(MinecraftClient client) { return client.world; }
+
+    /** Kinds of all changes recorded since a version (evidence for the scenario detail). */
+    private String kindsSince(long since) {
+        var range = source.changesBetween(since);
+        java.util.TreeSet<String> kinds = new java.util.TreeSet<>();
+        for (var c : range.changes()) kinds.add(c.kind());
+        return kinds + (range.complete() ? "" : " (incomplete: " + range.note() + ")");
+    }
 
     private void recordResult(MinecraftClient client) {
         results.add("{\"scenario\":\"" + NAMES[scenario] + "\",\"passed\":" + scenarioPassed

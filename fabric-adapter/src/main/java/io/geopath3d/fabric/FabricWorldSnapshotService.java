@@ -38,6 +38,7 @@ public final class FabricWorldSnapshotService {
     public boolean isComplete() { return collector.isComplete(); }
     public long scannedBlocks() { return collector.scannedBlocks(); }
     public long sliceCount() { return collector.sliceCount(); }
+    public int restartCount() { return collector.restartCount(); }
     public long totalNanos() { return collector.totalNanos(); }
     public int minX() { return collector.minX(); } public int minY() { return collector.minY(); } public int minZ() { return collector.minZ(); }
     public int maxX() { return collector.maxX(); } public int maxY() { return collector.maxY(); } public int maxZ() { return collector.maxZ(); }

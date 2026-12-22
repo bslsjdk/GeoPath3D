@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * the local unit tests.
  */
 public final class ClientSelfTest {
-    private static final int MAX_TICKS = 3000; // ~150s at 20tps; world load under software GL is slow
+    private static final int MAX_TICKS = 3000; // ticks advance per frame; software GL is slow
     private int ticks;
     private int phase; // 0=wait world, 1=collect, 2=wait plan, 3=done
     private FabricWorldStateSource source;
@@ -39,7 +39,6 @@ public final class ClientSelfTest {
     private Vector3 goal;
     private final AtomicInteger result = new AtomicInteger(-1);
     private long collectStart, collectEnd, planStart, planEnd;
-    private boolean worldLoadRequested;
     private int waitWorldTicks;
 
     public static boolean enabled() { return System.getProperty("geopath3d.selftest") != null; }
@@ -49,17 +48,9 @@ public final class ClientSelfTest {
         ticks++;
         if (ticks > MAX_TICKS) { write("timeout", client, null); phase = 3; return; }
         if (client.world == null || client.player == null) {
-            // Title screen: load the singleplayer world "world" (created by the CI server step).
-            if (!worldLoadRequested && client.world == null && ticks > 40) {
-                worldLoadRequested = true;
-                try {
-                    client.createIntegratedServerLoader().start("world", () -> { });
-                } catch (Throwable t) {
-                    write("world-load-error", client, t);
-                    phase = 3;
-                }
-            }
+            // The client is launched with quickPlaySingleplayer; it joins the world on its own.
             if (ticks % 100 == 0) progress("waiting-world ticks=" + ticks);
+            if (ticks > 900) { write("no-world", client, null); phase = 3; client.scheduleStop(); }
             return;
         }
         waitWorldTicks = 0;

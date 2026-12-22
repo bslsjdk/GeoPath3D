@@ -53,7 +53,7 @@ jobs:
           # Launch in background so we can jstack the actual client JVM if it stalls.
           xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew -p fabric-adapter runClient --no-daemon \
-              -Pselftest=1 > /tmp/client-run.log 2>&1 &
+              -Pselftest=1 -PquickPlayWorld=world > /tmp/client-run.log 2>&1 &
           GRADLE_PID=$!
           CLIENT_PID=""
           for i in $(seq 1 240); do

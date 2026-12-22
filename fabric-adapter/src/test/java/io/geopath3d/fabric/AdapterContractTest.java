@@ -30,7 +30,7 @@ class AdapterContractTest {
             assertEquals("overworld", coord.boundDimension());
             // incomplete collector must not be planned
             WorldStateSource empty = new WorldStateSource() {
-                @Override public ChunkState chunkState(int x, int z) { return ChunkState.UNLOADED; }
+                @Override public ChunkState chunkState(int x, int z) { return ChunkState.LOADED; }
                 @Override public io.geopath3d.geometry.Shape3D collisionShapeAt(int x, int y, int z) { return null; }
                 @Override public long environmentVersion() { return 1; }
                 @Override public long chunkVersion(int x, int z) { return 0; }
@@ -39,7 +39,7 @@ class AdapterContractTest {
             };
             IncrementalSnapshotCollector c = new IncrementalSnapshotCollector(empty, "world-1", "overworld",
                     0, 0, 0, 15, 2, 15, 100);
-            assertFalse(c.collectSlice(10), "not complete yet");
+            assertFalse(c.collectSlice(10), "not complete yet"); // 16*3*16=768 blocks, 10 per slice
             PlayerState p = PlayerState.ofMinecraftFeet(0.5, 1.0, 0.5, 0.6, 1.8,
                     true, false, false, false, false, false);
             var res = coord.submit(c, p, new Vector3(5.5, 1.0, 0.5), 0.5,

@@ -37,6 +37,10 @@ public final class ClientExecPerfHarness {
     private final List<Long> execTickNanos = new ArrayList<>();
     private final List<Long> versionCheckNanos = new ArrayList<>();
     private final List<Long> planNanos = new ArrayList<>();
+    private final List<Long> historyQueryNanos = new ArrayList<>();
+    private final List<Long> supportCheckNanos = new ArrayList<>();
+    private final List<Long> affectedRegionNanos = new ArrayList<>();
+    private final List<Long> chunkVersionNanos = new ArrayList<>();
     private final List<Long> collectTotalNanos = new ArrayList<>();
     private long tCollectStart, tCollectEnd, tPlanStart, tPlanEnd, tExecStart, tExecEnd;
     private int phase; // 0=init, 1=settle, 2=collect, 3=plan, 4=exec, 5=invalidate, 6=replan, 7=done
@@ -188,6 +192,32 @@ public final class ClientExecPerfHarness {
         RegionVersion.capture(source, world, String.valueOf(world.getRegistryKey()),
                 arenaX - 8, arenaZ - 8, arenaX + 12, arenaZ + 8);
         versionCheckNanos.add(System.nanoTime() - v0);
+        long hv0 = System.nanoTime();
+        source.changesBetween(source.environmentVersion() - 16);
+        historyQueryNanos.add(System.nanoTime() - hv0);
+        long cv0 = System.nanoTime();
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++) {
+                source.chunkVersion(arenaX + dx, arenaZ + dz);
+                source.chunkLifecycleVersion(arenaX + dx, arenaZ + dz);
+            }
+        chunkVersionNanos.add(System.nanoTime() - cv0);
+        long av0 = System.nanoTime();
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++)
+                io.geopath3d.runtime.ChunkInvalidationRules.affectedRegion(
+                        arenaX + dx, arenaY, arenaZ + dz, true);
+        affectedRegionNanos.add(System.nanoTime() - av0);
+        long sv0 = System.nanoTime();
+        PlayerState sps = FabricPlayerStateAdapter.capture(player);
+        source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
+        boolean supportedNow = io.geopath3d.runtime.LocalSupportQuery.isSupported(source, sps);
+        supportCheckNanos.add(System.nanoTime() - sv0);
+        if (!supportedNow) {
+            status = "support check failed during execution";
+            finish(client, "support-failed");
+            return;
+        }
         // Last run: place a block on the path corridor at tick 5 and measure detection latency.
         if (runs == targetRuns - 1 && stage == 0 && execTicks >= 5) {
             int bx = arenaX + 2, bz = arenaZ;
@@ -287,6 +317,14 @@ public final class ClientExecPerfHarness {
             w.println("  \"execMsP50\": " + (execTickNanos.isEmpty() ? -1 : (tExecEnd - tExecStart) / 1e6) + ",");
             w.println("  \"invalidationTickCount\": " + invalidationTickCount + ",");
             w.println("  \"invalidationLatencyMs\": " + invalidationLatencyMs + ",");
+            w.println("  \"historyQueryP50Ms\": " + pct(historyQueryNanos, 0.5) + ",");
+            w.println("  \"historyQueryP95Ms\": " + pct(historyQueryNanos, 0.95) + ",");
+            w.println("  \"chunkVersionReadP50Ms\": " + pct(chunkVersionNanos, 0.5) + ",");
+            w.println("  \"affectedRegionP50Ms\": " + pct(affectedRegionNanos, 0.5) + ",");
+            w.println("  \"supportCheckP50Ms\": " + pct(supportCheckNanos, 0.5) + ",");
+            w.println("  \"supportCheckP95Ms\": " + pct(supportCheckNanos, 0.95) + ",");
+            w.println("  \"changeHistorySize\": " + (source == null ? -1 : source.changeHistorySize()) + ",");
+            w.println("  \"changeHistoryTruncated\": " + (source != null && source.changeHistoryTruncated()) + ",");
             w.println("  \"peakHeapUsedBytes\": " + peakHeap + ",");
             w.println("  \"maxHeapBytes\": " + Runtime.getRuntime().maxMemory());
             w.println("}");

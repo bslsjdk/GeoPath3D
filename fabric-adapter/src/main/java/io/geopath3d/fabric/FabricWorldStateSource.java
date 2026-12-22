@@ -72,6 +72,10 @@ public final class FabricWorldStateSource implements WorldStateSource {
 
     public FabricWorldEventHooks.HookCapabilities hookCapabilities() { return capabilities; }
 
+    /** PHASE-20: current change-history size (bounded) and truncation state. */
+    public int changeHistorySize() { return changeLog.historySize(); }
+    public boolean changeHistoryTruncated() { return changeLog.historyTruncated(); }
+
     /**
      * Records a real block change at (x,y,z). {@code neighborhood} is true when the change can
      * affect a neighbor-dependent collision shape (fence, wall, stairs, door, pane, ...): then the

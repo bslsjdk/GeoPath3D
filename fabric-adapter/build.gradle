@@ -77,6 +77,10 @@ loom {
                 property 'geopath3d.acceptance', '1'
                 property 'geopath3d.acceptance.out', "${projectDir}/build/acceptance.json"
             }
+            if (project.findProperty('phase20') != null) {
+                property 'geopath3d.phase20', '1'
+                property 'geopath3d.phase20.out', "${projectDir}/build/phase20.json"
+            }
             if (project.findProperty('execperf') != null) {
                 property 'geopath3d.execperf', '1'
                 property 'geopath3d.execperf.out', "${projectDir}/build/execperf.json"

@@ -1,0 +1,5 @@
+scenario,runs,usable,p50_ms,p95_ms,p99_ms,expanded,discovered,edges,collisionChecks,losChecks,frontierPeak,supportBuilds,supportQueries,supportCandidates,indexQueries
+flat_open,15,15,9.572,28.696,37.884,0,0,0,146,0,0,1,145,1173,145
+wall_detour,15,15,579.180,631.865,634.028,513,605,11440,62265,513,140,1,19073,306137,19073
+stairs_slabs,15,15,50.740,67.589,69.697,40,86,985,3144,40,48,1,1142,20986,1142
+fence_line,15,15,47.957,65.503,75.917,39,74,904,4787,39,35,1,1560,27815,1560

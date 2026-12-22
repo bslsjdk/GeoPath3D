@@ -1,0 +1,3 @@
+// mc-adapter is its own Gradle build (run with -p mc-adapter); it must not be part of the root
+// build because the core stays Minecraft-free.
+rootProject.name = 'geopath3d-mc-adapter'

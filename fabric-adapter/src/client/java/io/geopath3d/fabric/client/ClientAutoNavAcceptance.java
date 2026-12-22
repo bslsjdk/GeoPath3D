@@ -113,7 +113,13 @@ public final class ClientAutoNavAcceptance {
     public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
         ticks++;
-        if (ticks > 20000) { finish(client, "timeout"); return; }
+        if (ticks % 200 == 0) {
+            try (FileWriter fw = new FileWriter(System.getProperty("geopath3d.acceptance.out", "acceptance.json") + ".progress", true)) {
+                fw.write(ticks + " phase=" + phase + " scenario=" + (scenario < NAMES.length ? NAMES[scenario] : "done")
+                        + " cleaning=" + cleaning + " resetTicks=" + resetTicks + " quiet=" + quietTicks + "\n");
+            } catch (Exception ignored) { }
+        }
+        if (ticks > 12000) { finish(client, "timeout"); return; }
         if (client.world == null || client.player == null) {
             if (ticks > 900) finish(client, "no-world");
             return;

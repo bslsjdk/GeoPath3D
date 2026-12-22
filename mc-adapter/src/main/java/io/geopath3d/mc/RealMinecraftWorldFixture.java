@@ -48,13 +48,26 @@ public final class RealMinecraftWorldFixture implements WorldStateSource {
         shapeCache.remove(key(x, y, z));
         version++;
         bumpChunk(x >> 4, z >> 4);
-        // A state change can affect neighbors (fences/walls connect, doors, etc.), so bump the
-        // 3x3 chunk neighborhood conservatively; never miss a dependent shape change.
-        for (int cx = (x >> 4) - 1; cx <= (x >> 4) + 1; cx++)
-            for (int cz = (z >> 4) - 1; cz <= (z >> 4) + 1; cz++) bumpChunk(cx, cz);
+        // Neighbor-dependent shapes (fences/walls connect, stairs corners, doors) may change in the
+        // adjacent chunk; bump the 3x3 chunk neighborhood only for those or for border blocks.
+        // A plain stone change in the middle of a chunk must NOT rescan unrelated chunks.
+        boolean neighborDependent = isConnecting(state) || (x & 15) == 0 || (x & 15) == 15
+                || (z & 15) == 0 || (z & 15) == 15;
+        if (neighborDependent) {
+            for (int cx = (x >> 4) - 1; cx <= (x >> 4) + 1; cx++)
+                for (int cz = (z >> 4) - 1; cz <= (z >> 4) + 1; cz++) bumpChunk(cx, cz);
+        }
         return this;
     }
     private void bumpChunk(int cx, int cz) { chunkVersions.put(ckey(cx, cz), nextChunkVersion++); }
+    private static boolean isConnecting(net.minecraft.world.level.block.state.BlockState s) {
+        return s.getBlock() instanceof net.minecraft.world.level.block.FenceBlock
+                || s.getBlock() instanceof net.minecraft.world.level.block.WallBlock
+                || s.getBlock() instanceof net.minecraft.world.level.block.CrossCollisionBlock
+                || s.getBlock() instanceof net.minecraft.world.level.block.StairBlock
+                || s.getBlock() instanceof net.minecraft.world.level.block.DoorBlock
+                || s.getBlock() instanceof net.minecraft.world.level.block.TrapDoorBlock;
+    }
     public RealMinecraftWorldFixture setLoaded(int blockX, int blockZ) {
         chunkStates.put(ckey(blockX >> 4, blockZ >> 4), ChunkState.LOADED);
         return this;

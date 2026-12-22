@@ -55,8 +55,8 @@ public final class ClientAutoNavAcceptance {
 
     private static final String[] NAMES = {
             "flat_walk", "detour_wall", "turn_waypoint", "manual_takeover", "blocked_ahead",
-            "block_placed_on_path", "chunk_unload", "deviation", "new_request",
-            "world_switch", "arrival_release", "unsupported_motion", "visual_optional"
+            "block_placed_on_path", "deviation", "new_request", "world_switch",
+            "arrival_release", "unsupported_motion", "visual_optional", "chunk_unload"
     };
 
     private int scenario;
@@ -108,6 +108,7 @@ public final class ClientAutoNavAcceptance {
     private float maxYawDelta;
     private int resetTicks;
     private int quietWaits;
+    private int ineligibleTicks;
     private int wallWaitTicks;
     private boolean wallWaitStarted;
 
@@ -150,7 +151,20 @@ public final class ClientAutoNavAcceptance {
         if (!world.isChunkLoaded((int) Math.floor(player.getX()) >> 4,
                 (int) Math.floor(player.getZ()) >> 4)) return;
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
-        if (!ps.groundNavigationEligible()) return;
+        if (!ps.groundNavigationEligible()) {
+            ineligibleTicks++;
+            if (ineligibleTicks > 60) {
+                ineligibleTicks = 0;
+                if (arenaBuilt && client.getServer() != null) {
+                    var server = client.getServer();
+                    ServerPlayerEntity sp = server.getPlayerManager().getPlayer(player.getUuid());
+                    if (sp != null) server.execute(() -> sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f));
+                    event("recovered ineligible player to arena centre");
+                }
+            }
+            return;
+        }
+        ineligibleTicks = 0;
         if (source == null) {
             source = new FabricWorldStateSource(world, true);
             service = new FabricNavigationService();
@@ -281,7 +295,7 @@ public final class ClientAutoNavAcceptance {
             event("reset complete at " + fmt(player.getX(), player.getY(), player.getZ()));
             return;
         }
-        if (scenario == 12) {
+        if (scenario == 11) {
             VisualModeState.set(VisualModeState.Mode.OFF);
             boolean a = VisualModeState.mode() == VisualModeState.Mode.OFF;
             VisualModeState.set(VisualModeState.Mode.ON_DEMAND);
@@ -439,37 +453,37 @@ public final class ClientAutoNavAcceptance {
             }
             case 6 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
-                    int cx = arenaChunkX + 1, cz = arenaChunkZ;
-                    world.getChunkManager().unload(new net.minecraft.util.math.ChunkPos(cx, cz));
-                    event("unloaded chunk (" + cx + "," + cz + ") at t=" + ticks);
-                    stage = 1;
-                }
-            }
-            case 7 -> {
-                if (stage == 0 && execution.ticks() >= 5) {
                     player.setPosition(player.getX(), player.getY(), player.getZ() + 1.6);
                     event("moved player 1.6 off path at t=" + ticks);
                     stage = 1;
                 }
             }
-            case 8 -> {
+            case 7 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
                     event("new request while running at t=" + ticks);
                     execution.stop();
                     stage = 1;
                 }
             }
-            case 9 -> {
+            case 8 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
                     event("world/dimension switch simulated: releasing execution");
                     execution.release();
                     stage = 1;
                 }
             }
-            case 11 -> {
+            case 10 -> {
                 if (stage == 0 && execution.ticks() >= 3) {
                     player.getAbilities().flying = true;
                     event("set flying at t=" + ticks);
+                    stage = 1;
+                }
+            }
+            case 12 -> {
+                if (stage == 0 && execution.ticks() >= 5) {
+                    int cx = arenaChunkX + 1, cz = arenaChunkZ;
+                    world.getChunkManager().unload(new net.minecraft.util.math.ChunkPos(cx, cz));
+                    event("unloaded chunk (" + cx + "," + cz + ") at t=" + ticks);
                     stage = 1;
                 }
             }
@@ -494,7 +508,7 @@ public final class ClientAutoNavAcceptance {
         double dist = Math.hypot(client.player.getX() - startPlayer.x(), client.player.getZ() - startPlayer.z());
         maxDistance = dist;
         switch (scenario) {
-            case 0, 10 -> {
+            case 0, 9 -> {
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && dist > 1.0 && released;
                 scenarioDetail = "state=" + st + " moved=" + round(dist) + " inputActive=" + !released
                         + " pathLen=" + round(lastPathLength);
@@ -534,26 +548,26 @@ public final class ClientAutoNavAcceptance {
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
             case 6 -> {
-                boolean stale = st == NavigationExecutionController.State.STALE;
-                boolean failed = st == NavigationExecutionController.State.FAILED;
-                scenarioPassed = (stale || failed) && released;
-                scenarioDetail = "state=" + st + " note=" + execution.status();
-            }
-            case 7 -> {
                 scenarioPassed = st == NavigationExecutionController.State.PAUSED && released;
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
-            case 8 -> {
+            case 7 -> {
                 scenarioPassed = st == NavigationExecutionController.State.STOPPED && released;
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
-            case 9 -> {
+            case 8 -> {
                 scenarioPassed = st == NavigationExecutionController.State.STALE && released;
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
-            case 11 -> {
+            case 10 -> {
                 scenarioPassed = st == NavigationExecutionController.State.FAILED
                         && execution.status().contains("not eligible") && released;
+                scenarioDetail = "state=" + st + " note=" + execution.status();
+            }
+            case 12 -> {
+                boolean stale = st == NavigationExecutionController.State.STALE;
+                boolean failed = st == NavigationExecutionController.State.FAILED;
+                scenarioPassed = (stale || failed) && released;
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
             default -> {

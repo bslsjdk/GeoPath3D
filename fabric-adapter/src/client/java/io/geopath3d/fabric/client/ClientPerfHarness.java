@@ -44,6 +44,7 @@ public final class ClientPerfHarness {
     private final int targetRuns = 5;
     private int candidateIndex = 0;
     private int paths = 0;
+    private String lastNote = "";
     private int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3},{6,0},{0,6}};
     private int state = 0; // 0=idle, 1=collecting, 2=planning
     private long e0;
@@ -66,9 +67,21 @@ public final class ClientPerfHarness {
                 service = new FabricNavigationService();
                 player = FabricPlayerStateAdapter.capture(client.player);
                 if (!player.groundNavigationEligible()) { if (runs == 0) status = "player-ineligible"; return; }
-                int r = 4 * 16; // render distance 4 = 64 blocks around the player
-                int px = (int) Math.floor(player.x()), pz = (int) Math.floor(player.z());
-                int minX = px - r, maxX = px + r, minZ = pz - r, maxZ = pz + r;
+                // Render distance 4 = up to 4 chunks around the player, clamped to chunks the
+                // client actually has loaded (unknown chunks would be conservative blockers).
+                int pcx = (int) Math.floor(player.x()) >> 4;
+                int pcz = (int) Math.floor(player.z()) >> 4;
+                int radius = 0;
+                for (int r = 1; r <= 4; r++) {
+                    boolean ok = true;
+                    for (int dx = -r; dx <= r && ok; dx++)
+                        for (int dz = -r; dz <= r && ok; dz++)
+                            if (!world.isChunkLoaded(pcx + dx, pcz + dz)) ok = false;
+                    if (!ok) break;
+                    radius = r;
+                }
+                int minX = (pcx - radius) << 4, maxX = ((pcx + radius) << 4) + 15;
+                int minZ = (pcz - radius) << 4, maxZ = ((pcz + radius) << 4) + 15;
                 int minY = (int) Math.floor(player.y()) - 8;
                 int maxY = (int) Math.floor(player.y()) + 8;
                 collection = service.startCollection(new FabricWorldStateSource(world, true),
@@ -99,6 +112,7 @@ public final class ClientPerfHarness {
                         .thenAccept(res -> client.execute(() -> {
                             planNanos.add(System.nanoTime() - p0);
                             e2eNanos.add(System.nanoTime() - e0);
+                            if (res != null) lastNote = res.status() + ": " + res.note();
                             if (res != null && res.path() != null) {
                                 long v0 = System.nanoTime();
                                 new PathValidator(new CollisionWorld(built.snapshot()),
@@ -122,11 +136,13 @@ public final class ClientPerfHarness {
 
     public void write() {
         String out = System.getProperty("geopath3d.perf.out", "perf.json");
+        if (runs > 0 && !status.startsWith("error")) status = "ok";
         try (PrintWriter w = new PrintWriter(new FileWriter(out))) {
             w.println("{");
             w.println("  \"status\": \"" + status + "\",");
             w.println("  \"runs\": " + runs + ",");
             w.println("  \"paths\": " + paths + ",");
+            w.println("  \"lastNote\": \"" + lastNote.replace("\\", "\\\\").replace("\"", "\\\"") + "\",");
             w.println("  \"sliceP50Ms\": " + pct(sliceNanos, 0.5) + ",");
             w.println("  \"sliceP95Ms\": " + pct(sliceNanos, 0.95) + ",");
             w.println("  \"sliceP99Ms\": " + pct(sliceNanos, 0.99) + ",");

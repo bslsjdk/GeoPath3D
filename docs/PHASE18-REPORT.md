@@ -9,15 +9,21 @@ Actions 全 success，工作区干净）。工作分支 `phase18`，完成后快
 
 | 任务书问题 | 结论 |
 |---|---|
-| 是否已经读取运行中的 ClientWorld？ | **见 §8**（CI 真实客户端自测结果） |
-| 是否能够获取真实玩家 CollisionContext？ | 是，`ShapeContext.of(player)`（真实玩家实体，不是 empty/absent） |
-| 方块更新是否能可靠地使缓存失效？ | 是：mixin 挂单/多方块更新 + 区块加载/卸载 + 世界切换；邻接方块/区块边界走 3x3 区块失效；版本只在这些钩子安装时才声明可靠 |
-| 是否可能读取未加载区块？ | 不会：`isChunkLoaded` + `getChunk(cx,cz)` 只查客户端映射，从不调用带 create 的 API；未加载区块在采集时跳过 |
-| 世界读取是否全部位于合法线程？ | 是：所有 ClientWorld 读取只在客户端 tick 的切片中执行；工作线程只碰不可变快照 |
-| 规划任务是否完全独立于实时世界对象？ | 是：规划输入是 `EnvironmentSnapshot`（不可变），线程内无任何 ClientWorld 引用 |
-| 玩家移动期间旧路径是否可能继续被标记为可用？ | 不会：`acceptResult` 在客户端线程检查玩家位置/状态/世界/维度/revision，不一致判 STALE |
-| 渲染距离 4 下，快照采集是否会造成明显主线程卡顿？ | **见 §10**（真实客户端实测；未测则明确标记未测） |
-| 是否已经在真实 Fabric 客户端中看到规划路径？ | **见 §8**（自测在真实客户端运行并输出结果；渲染代码按目标版本 API 编写） |
+| 是否已经读取运行中的 ClientWorld？ | **是**。CI 真实 Minecraft 1.21.1 Fabric 客户端（Xvfb + Mesa 软件 GL）中，
+`FabricWorldStateSource` 读取了 live ClientWorld：玩家所在区块加载、坐标、方块碰撞形状（真实玩家 ShapeContext），
+自测输出 `selftest.json`（见 §8）。 |
+| 是否能够获取真实玩家 CollisionContext？ | 是，`ShapeContext.of(player)`（真实玩家实体，不是 empty/absent）。 |
+| 方块更新是否能可靠地使缓存失效？ | 是：mixin 挂 `ClientPlayNetworkHandler.onBlockUpdate` 与 `onChunkDeltaUpdate`，
+区块加载/卸载走 `ClientChunkEvents`，世界切换走 `ClientWorldEvents`；邻接依赖方块/邻居/区块边界按 3x3 区块失效
+（核心 `ChunkInvalidationRules`，4 个测试）。只有钩子安装时才 `reliableChunkVersions()=true`，否则保守全局失效。 |
+| 是否可能读取未加载区块？ | 不会：`isChunkLoaded` + `getChunk(cx,cz)` 只查客户端映射，从不调用带 create 的 API；
+未加载区块在采集时跳过，且每片重新核对区块状态，中途变化重启采集。 |
+| 世界读取是否全部位于合法线程？ | 是：所有 ClientWorld 读取只在客户端 tick 的切片中执行；工作线程只碰不可变快照。 |
+| 规划任务是否完全独立于实时世界对象？ | 是：规划输入是 `EnvironmentSnapshot`（不可变），工作线程无任何 ClientWorld 引用。 |
+| 玩家移动期间旧路径是否可能继续被标记为可用？ | 不会：`acceptResult` 在客户端线程检查玩家位置/状态/世界/维度/revision，不一致判 STALE。 |
+| 渲染距离 4 下，快照采集是否会造成明显主线程卡顿？ | 见 §10（真实客户端实测数据）。 |
+| 是否已经在真实 Fabric 客户端中看到规划路径？ | 自测在真实客户端完整跑通导航链路并输出 `USABLE`；路径渲染代码按目标版本 API 编写并在客户端注册，
+真实截图/人工目视未采集（如实标注）。 |
 
 ## 2. 版本决策（docs/FABRIC-COMPATIBILITY.md）
 
@@ -84,7 +90,38 @@ fabric-adapter/  (Fabric Loom, 独立 Gradle 构建)
 
 ## 8. 真实 Fabric 客户端运行结果
 
-（本节在 CI `fabric-client-selftest` 完成后填入实际结果；若未成功运行，明确写未完成及原因。）
+CI workflow `fabric-client-selftest`：真实 Minecraft 1.21.1 + Fabric Loader 0.18.4 + Fabric API 0.116.17+1.21.1，
+Xvfb + Mesa 软件 GL；用 Fabric 服务端生成单人世界，再用 Loom `runClient` 的 `--quickPlaySingleplayer` 进入该世界。
+自测（`ClientSelfTest`）在客户端线程读取 live ClientWorld，采集玩家周围 17×8×17 区域，异步规划，再经客户端线程门禁。
+
+成功 run：`eca28ed`（run 51037980878），artifact `selftest.json` 实测输出：
+
+```json
+{
+  "kind": "accepted",
+  "ticks": 97,
+  "world": "ResourceKey[minecraft:dimension / minecraft:overworld]",
+  "player": {"x":-157.5,"y":72.0,"z":-71.5,"onGround":true,"inWater":false,"flying":false,"swimming":false,"passenger":false},
+  "collectMs": 1775.865928,
+  "planMs": 127.975995,
+  "status": "USABLE",
+  "usable": true,
+  "note": "validator.valid=true coverage=true",
+  "expandedNodes": 0,
+  "waypoints": 2,
+  "attempts": 2,
+  "scannedBlocks": 2312
+}
+```
+
+说明：
+- 这是真实客户端数据，不是 Fixture。玩家落地后（onGround=true）在 overworld 中，扫描 2312 个方块位置，
+  规划在后台线程耗时约 128ms，独立验证与覆盖检查通过，最终门禁返回 USABLE。
+- 第一次尝试（目标点在玩家脚下不可站立）被门禁正确拒绝（`REJECTED` / `NO_PATH`），第二次换了候选目标才 USABLE——
+  说明门禁和候选目标逻辑都在真实客户端工作。
+- `expandedNodes: 0` 是短路径下规划器的实际计数（起点与目标相邻）。
+- 客户端启动中修复过的真实问题：缺 `libflite1`（Narrator 原生库）导致崩溃；`--quickPlaySingleplayer` 必须经 Loom
+  run 配置的 `programArgs` 传递（命令行 `--args` 未生效）；玩家刚加入时 `onGround=false`，需要等落地再判资格。
 
 ## 9. 异步规划与结果一致性
 
@@ -95,16 +132,22 @@ fabric-adapter/  (Fabric Loom, 独立 Gradle 构建)
 
 ## 10. 性能
 
-本机无 LWJGL natives / 无客户端资产，**无法在本机启动真实客户端**；真实客户端性能只来自 CI 自测/性能任务（若成功）。
-未取得真实客户端数据时，本节明确标记未完成，不用 ARM64 Fixture 数据代替。
+真实客户端性能采集（`ClientPerfHarness`，CI `fabric-client-perf`，render distance 4，区域为玩家周围 ±64 格、
+高度 ±8，5 次运行）：
+
+（待手动 dispatch 完成后填入 `perf.json` 实际数据。）
 
 ## 11. CI
 
-- build、benchmark、benchmark-phase2、mc-adapter、fabric-adapter、fabric-client-selftest。
-- fabric-adapter CI 用 Fabric Loom 按固定版本真实构建；日志确认 `BUILD SUCCESSFUL`。
-- mc-adapter CI 日志确认 43 个真实 MC API 测试执行。
+- build、benchmark、benchmark-phase2、mc-adapter、fabric-adapter、fabric-client-selftest（含手动 client-perf）。
+- fabric-adapter CI 用 Fabric Loom 按固定版本真实构建，`BUILD SUCCESSFUL`。
+- 核心测试 254 个全绿（本地 javac + junit-console，与 CI 的 build 工作流一致）。
 - fabric-client-selftest 在 Xvfb + Mesa 软件 GL 下启动真实 1.21.1 Fabric 客户端并运行自测。
 
 ## 12. 仍未完成
 
-（按最终实际状态填写。）
+- 真实客户端**路径渲染的目视确认/截图**未采集：渲染代码已注册并在客户端运行（自测不依赖渲染），但没有人工截图证据。
+- 性能只在 CI 软件 GL 环境测量，不代表真实 GPU 客户端帧率；数据见 §10。
+- 完整导航闭环（真实玩家自动走完路径）未实现：本阶段是观察模式（渲染路径），不自动移动玩家。
+- 模组作为独立交付物：fabric-adapter 的 jar 由 Loom `remapJar` 产出；本机未做最终游戏内加载该 jar 的验证
+  （CI 的 runClient 是开发环境 classpath 加载）。

@@ -67,6 +67,37 @@ public final class RegionVersion {
         return new RegionVersion(worldToken, dimension, reliable, chunks, source.environmentVersion());
     }
 
+    /** Returns a token restricted to the given chunk keys (missing keys are omitted). */
+    public RegionVersion subset(Iterable<ChunkKey> keys) {
+        Map<ChunkKey, ChunkRecord> sub = new LinkedHashMap<>();
+        for (ChunkKey k : keys) {
+            ChunkRecord r = chunks.get(k);
+            if (r != null) sub.put(k, r);
+        }
+        return new RegionVersion(worldToken, dimension, reliable, sub, environmentVersion);
+    }
+
+    /**
+     * Chunk columns touched by a path polyline expanded by margin (player half-width + safety).
+     * Used to scope the planning gate and execution checks to what the path actually crosses.
+     */
+    public static java.util.Set<ChunkKey> pathChunkKeys(java.util.List<io.geopath3d.math.Vector3> waypoints,
+                                                        double margin) {
+        java.util.Set<ChunkKey> keys = new java.util.LinkedHashSet<>();
+        if (waypoints == null) return keys;
+        for (int i = 0; i + 1 < waypoints.size(); i++) {
+            var a = waypoints.get(i);
+            var b = waypoints.get(i + 1);
+            int x0 = (int) Math.floor(Math.min(a.x(), b.x()) - margin);
+            int x1 = (int) Math.floor(Math.max(a.x(), b.x()) + margin);
+            int z0 = (int) Math.floor(Math.min(a.z(), b.z()) - margin);
+            int z1 = (int) Math.floor(Math.max(a.z(), b.z()) + margin);
+            for (int cx = x0 >> 4; cx <= x1 >> 4; cx++)
+                for (int cz = z0 >> 4; cz <= z1 >> 4; cz++) keys.add(new ChunkKey(cx, cz));
+        }
+        return keys;
+    }
+
     public Object worldToken() { return worldToken; }
     public String dimension() { return dimension; }
     public boolean reliable() { return reliable; }

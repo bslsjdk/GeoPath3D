@@ -92,10 +92,19 @@ public final class FabricNavigationService {
                                io.geopath3d.runtime.RegionVersion currentRegionVersion,
                                String currentDimension) {
         if (res == null) return null;
+        io.geopath3d.runtime.RegionVersion snapshotToken = res.regionVersion();
+        io.geopath3d.runtime.RegionVersion currentToken = currentRegionVersion;
+        // PHASE-19: scope the planning gate to the chunks the planned path crosses. A chunk load
+        // or edit elsewhere in the collected region must not invalidate an unrelated path.
+        if (snapshotToken != null && currentToken != null && res.path() != null) {
+            var keys = io.geopath3d.runtime.RegionVersion.pathChunkKeys(res.path().waypoints(), 1.0);
+            snapshotToken = snapshotToken.subset(keys);
+            currentToken = currentToken.subset(keys);
+        }
         var r = coordinator.acceptResult(new NavigationCoordinator.Result(res.requestId(), res.status(),
                         res.path(), res.note(), res.snapshotRevision(), res.expandedNodes(),
-                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), res.regionVersion()),
-                currentWorld, currentPlayer, currentRegionVersion, currentDimension);
+                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), snapshotToken),
+                currentWorld, currentPlayer, currentToken, currentDimension);
         return new Result(r.requestId(), r.status(), r.path(), r.note(), r.snapshotRevision(),
                 r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion());
     }

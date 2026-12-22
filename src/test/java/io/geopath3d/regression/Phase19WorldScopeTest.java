@@ -3,6 +3,7 @@ package io.geopath3d.regression;
 import io.geopath3d.geometry.AABB;
 import io.geopath3d.geometry.BoxShape;
 import io.geopath3d.geometry.Shape3D;
+import io.geopath3d.math.Vector3;
 import io.geopath3d.runtime.*;
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +34,19 @@ class Phase19WorldScopeTest {
         @Override public boolean reliableChunkVersions() { return true; }
         @Override public int minY() { return -64; }
         @Override public int maxY() { return 319; }
+    }
+
+    @Test void subsetGateIgnoresChangesOutsidePathChunks() {
+        W w = new W();
+        RegionVersion snapshot = RegionVersion.capture(w, "world", "overworld", 0, 0, 47, 47);
+        var keys = RegionVersion.pathChunkKeys(List.of(new Vector3(0.5, 1, 0.5), new Vector3(20.5, 1, 0.5)), 1.0);
+        w.bump(2, 2); // unrelated chunk in the collected region changed during planning
+        RegionVersion live = RegionVersion.capture(w, "world", "overworld", 0, 0, 47, 47);
+        assertFalse(snapshot.matches(live), "whole region changed");
+        assertTrue(snapshot.subset(keys).matches(live.subset(keys)), "path chunks unchanged -> still usable");
+        w.bump(1, 0); // chunk the path crosses changes
+        RegionVersion live2 = RegionVersion.capture(w, "world", "overworld", 0, 0, 47, 47);
+        assertFalse(snapshot.subset(keys).matches(live2.subset(keys)), "path chunk changed -> stale");
     }
 
     @Test void changeOutsidePathChunksDoesNotInvalidate() {

@@ -99,3 +99,62 @@ jobs:
             /tmp/client-run.log
             /tmp/client-thread-dump.txt
           if-no-files-found: ignore
+
+  client-perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb, Mesa software GL and narrator native libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Create a singleplayer world with the Fabric server
+        run: |
+          set -euo pipefail
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/server.log 2>&1 &) || true
+          for i in $(seq 1 120); do
+            if grep -q 'Done (' /tmp/server.log 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep -q 'Done (' /tmp/server.log || { tail -50 /tmp/server.log; exit 1; }
+          pkill -f 'fabric-adapter' || true
+          sleep 5
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls fabric-adapter/run/saves/world/level.dat
+      - name: Run the client perf harness under Xvfb
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          timeout 900 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./gradlew -p fabric-adapter runClient --no-daemon \
+              -Pperf=1 -PquickPlayWorld=world \
+            || { echo "runClient failed"; tail -100 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }
+          echo "=== perf.json ==="
+          cat fabric-adapter/build/perf.json 2>/dev/null || { echo "no perf output"; exit 1; }
+      - name: Upload perf artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-client-perf
+          path: |
+            fabric-adapter/build/perf.json
+            fabric-adapter/run/logs/latest.log
+            /tmp/server.log
+          if-no-files-found: ignore

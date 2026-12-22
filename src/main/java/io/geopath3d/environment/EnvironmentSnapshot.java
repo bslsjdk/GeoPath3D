@@ -7,7 +7,9 @@ import io.geopath3d.spatial.SpatialIndex;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Immutable environment snapshot: revision, collision objects, spatial index and world bounds.
@@ -18,6 +20,10 @@ public final class EnvironmentSnapshot {
     private final Map<Long, CollisionObject> objects;
     private final SpatialIndex spatialIndex;
     private final AABB worldBounds;
+    // PHASE-17: lazily built, snapshot-scoped caches. The snapshot is immutable, so derived
+    // support data can be computed once and reused across every SupportModel/query on it.
+    private volatile List<io.geopath3d.support.SupportSurface> supportSurfacesCache;
+    private volatile io.geopath3d.movement.SupportSurfaceIndex supportIndexCache;
 
     public EnvironmentSnapshot(long revision, Collection<CollisionObject> objects, SpatialIndex index, AABB worldBounds) {
         if (objects == null) throw new IllegalArgumentException("objects required");
@@ -54,4 +60,36 @@ public final class EnvironmentSnapshot {
     public SpatialIndex spatialIndex() { return spatialIndex; }
     public AABB worldBounds() { return worldBounds; }
     public boolean containsPoint(Vector3 p) { return worldBounds.contains(p); }
+
+    /** Snapshot-scoped support surface list; built once by the supplied supplier. */
+    public List<io.geopath3d.support.SupportSurface> supportSurfaces(
+            Supplier<List<io.geopath3d.support.SupportSurface>> builder) {
+        List<io.geopath3d.support.SupportSurface> v = supportSurfacesCache;
+        if (v == null) {
+            synchronized (this) {
+                v = supportSurfacesCache;
+                if (v == null) {
+                    v = List.copyOf(builder.get());
+                    supportSurfacesCache = v;
+                }
+            }
+        }
+        return v;
+    }
+
+    /** Snapshot-scoped spatial index over support surfaces; built once by the supplied supplier. */
+    public io.geopath3d.movement.SupportSurfaceIndex supportIndex(
+            Supplier<io.geopath3d.movement.SupportSurfaceIndex> builder) {
+        io.geopath3d.movement.SupportSurfaceIndex v = supportIndexCache;
+        if (v == null) {
+            synchronized (this) {
+                v = supportIndexCache;
+                if (v == null) {
+                    v = builder.get();
+                    supportIndexCache = v;
+                }
+            }
+        }
+        return v;
+    }
 }

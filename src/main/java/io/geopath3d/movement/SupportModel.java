@@ -5,6 +5,9 @@ import io.geopath3d.environment.CollisionObject;
 import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.environment.EnvironmentSnapshot;
 import io.geopath3d.geometry.AABB;
+import io.geopath3d.geometry.BoxShape;
+import io.geopath3d.geometry.CompoundShape;
+import io.geopath3d.geometry.Shape3D;
 import io.geopath3d.math.NumericTolerance;
 import io.geopath3d.math.Transform3D;
 import io.geopath3d.math.Vector3;
@@ -15,72 +18,101 @@ import io.geopath3d.support.SurfaceProvider;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Geometric ground-support model. Depends only on {@link SupportSurface} abstraction, never on a
  * concrete Shape type. Supports horizontal box tops (default) and injected surfaces (slopes,
  * polygons, compound terrain) via a SurfaceProvider.
  *
- * Three concepts are kept separate:
- *  - geometric contact: surface touches the footprint within the probe band;
- *  - effective support: contact area >= threshold AND surface normal is upward enough
- *    (within maxSlope from vertical);
- *  - dynamic stability: handled by the motion-state model, not here.
+ * PHASE-17 performance: the surface list is built ONCE per environment snapshot and published on
+ * the snapshot; support queries use a spatial index over those surfaces instead of re-deriving
+ * and linearly scanning every surface on every neighbor check. The original full-scan behaviour
+ * is retained as {@link #isSupportedReference} for differential testing.
+ *
+ * Default derivation only produces surfaces for shapes that provably have a horizontal top face:
+ * BoxShape and CompoundShape of boxes. Any other Shape3D (e.g. a Sphere) gets NO default surface
+ * — its enclosing AABB top is not a real floor. Such shapes must be handled by an explicit
+ * SurfaceProvider.
  */
 public final class SupportModel {
     private final CollisionWorld world;
     private final NumericTolerance tol;
     private final SurfaceProvider surfaces;
     private final double minContactArea;
+    private final boolean defaultProvider;
+
+    // ---- PHASE-17 statistics ----
+    private static final AtomicInteger SURFACE_LIST_BUILDS = new AtomicInteger();
+    private static final AtomicInteger SUPPORT_QUERIES = new AtomicInteger();
+    private static final AtomicInteger CANDIDATES_EXAMINED = new AtomicInteger();
+    private static final AtomicInteger INDEX_QUERIES = new AtomicInteger();
 
     public SupportModel(CollisionWorld world) {
-        this(world, world.defaultPolicy(), defaultSurfaceProvider(), 1e-9);
+        this(world, world.defaultPolicy(), defaultSurfaceProvider(), 1e-9, true);
     }
 
     public SupportModel(CollisionWorld world, ContactPolicy policy) {
-        this(world, policy, defaultSurfaceProvider(), 1e-9);
+        this(world, policy, defaultSurfaceProvider(), 1e-9, true);
     }
 
     public SupportModel(CollisionWorld world, ContactPolicy policy, SurfaceProvider surfaces, double minContactArea) {
+        this(world, policy, surfaces, minContactArea, false);
+    }
+
+    private SupportModel(CollisionWorld world, ContactPolicy policy, SurfaceProvider surfaces,
+                         double minContactArea, boolean defaultProvider) {
         if (world == null || policy == null || surfaces == null) throw new IllegalArgumentException("arguments required");
         if (minContactArea < 0) throw new IllegalArgumentException("minContactArea must be >= 0");
         this.world = world;
         this.tol = NumericTolerance.DEFAULT;
         this.surfaces = surfaces;
         this.minContactArea = minContactArea;
+        this.defaultProvider = defaultProvider;
     }
 
-    /**
-     * Default provider: every environment object's world AABB contributes a horizontal top face.
-     * PHASE-16 fix: a CompoundShape is a UNION of child boxes (stairs, fences, walls, slabs). Its
-     * worldBounds() is the enclosing AABB, which invents top surfaces over empty space. We must
-     * expand a compound into its child boxes and contribute each child's top face separately.
-     */
+    /** Default provider: box tops and compound child box tops. No invented surface for other shapes. */
     private static SurfaceProvider defaultSurfaceProvider() {
-        return snapshot -> {
-            List<SupportSurface> out = new ArrayList<>();
-            for (CollisionObject o : snapshot.objects()) {
-                collectSurfaces(o.shape(), o.transform(), out);
-            }
-            return out;
-        };
+        return snapshot -> deriveSurfaces(snapshot);
     }
 
-    private static void collectSurfaces(io.geopath3d.geometry.Shape3D shape,
-                                        Transform3D transform, List<SupportSurface> out) {
-        if (shape instanceof io.geopath3d.geometry.CompoundShape compound) {
-            for (io.geopath3d.geometry.Shape3D child : compound.children()) {
-                collectSurfaces(child, transform, out);
-            }
+    /** Builds support surfaces from an environment snapshot. Only provable horizontal tops. */
+    public static List<SupportSurface> deriveSurfaces(EnvironmentSnapshot snapshot) {
+        List<SupportSurface> out = new ArrayList<>();
+        for (CollisionObject o : snapshot.objects()) collectSurfaces(o.shape(), o.transform(), out);
+        return out;
+    }
+
+    private static void collectSurfaces(Shape3D shape, Transform3D transform, List<SupportSurface> out) {
+        if (shape instanceof CompoundShape compound) {
+            for (Shape3D child : compound.children()) collectSurfaces(child, transform, out);
             return;
         }
+        if (!(shape instanceof BoxShape)) return; // no provable horizontal top -> no default surface
         AABB b = shape.worldBounds(transform);
         if (b.sizeX() > 0 && b.sizeZ() > 0) out.add(new BoxTopSurface(b));
     }
 
     /** Footprint horizontal extents of the collision shape in the agent local frame. */
-    private static AABB footprintLocal(io.geopath3d.geometry.Shape3D shape) {
+    private static AABB footprintLocal(Shape3D shape) {
         return shape.worldBounds(Transform3D.IDENTITY);
+    }
+
+    // ---- surface cache attached to the immutable snapshot ----
+    private List<SupportSurface> cachedSurfaces(EnvironmentSnapshot snapshot) {
+        if (!defaultProvider) return surfaces.surfaces(snapshot);
+        return snapshot.supportSurfaces(() -> {
+            SURFACE_LIST_BUILDS.incrementAndGet();
+            return deriveSurfaces(snapshot);
+        });
+    }
+
+    private SupportSurfaceIndex cachedIndex(EnvironmentSnapshot snapshot) {
+        if (!defaultProvider) return null; // custom provider: no index, full scan (user semantics)
+        return snapshot.supportIndex(() -> {
+            SURFACE_LIST_BUILDS.incrementAndGet();
+            return SupportSurfaceIndex.build(deriveSurfaces(snapshot));
+        });
     }
 
     /** Effective support: contact with enough area and an upward-compatible normal. */
@@ -92,7 +124,43 @@ public final class SupportModel {
         double minX = position.x() + local.minX(), maxX = position.x() + local.maxX();
         double minZ = position.z() + local.minZ(), maxZ = position.z() + local.maxZ();
         double maxSlopeCos = Math.cos(profile.maxSlopeRadians());
+        AABB query = AABB.of(minX, footY - probe, minZ, maxX, footY, maxZ);
+        SUPPORT_QUERIES.incrementAndGet();
 
+        EnvironmentSnapshot snapshot = world.snapshot();
+        SupportSurfaceIndex index = cachedIndex(snapshot);
+        List<SupportSurface> candidates;
+        if (index != null) {
+            INDEX_QUERIES.incrementAndGet();
+            candidates = index.query(query);
+        } else {
+            candidates = cachedSurfaces(snapshot);
+        }
+        for (SupportSurface s : candidates) {
+            CANDIDATES_EXAMINED.incrementAndGet();
+            if (!s.bounds().intersects(query)) continue;
+            Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
+            if (!c.touching()) continue;
+            if (c.contactArea() < minContactArea) continue;
+            if (c.surfaceNormal() != null && c.surfaceNormal().y() < maxSlopeCos - tol.angularTolerance()) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * PHASE-17 reference implementation: original full-scan behaviour (re-derives the surface list
+     * from the snapshot every call, then linearly scans it). Used only for differential tests;
+     * never used in the hot path.
+     */
+    public boolean isSupportedReference(MovementProfile profile, Vector3 position) {
+        if (!profile.requiresGroundSupport()) return true;
+        AABB local = footprintLocal(profile.collisionShape());
+        double footY = position.y() + local.minY();
+        double probe = profile.groundSupportProbe();
+        double minX = position.x() + local.minX(), maxX = position.x() + local.maxX();
+        double minZ = position.z() + local.minZ(), maxZ = position.z() + local.maxZ();
+        double maxSlopeCos = Math.cos(profile.maxSlopeRadians());
         for (SupportSurface s : surfaces.surfaces(world.snapshot())) {
             if (!s.bounds().intersects(AABB.of(minX, footY - probe, minZ, maxX, footY, maxZ))) continue;
             Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
@@ -112,7 +180,12 @@ public final class SupportModel {
         double probe = profile.groundSupportProbe();
         double minX = position.x() + local.minX(), maxX = position.x() + local.maxX();
         double minZ = position.z() + local.minZ(), maxZ = position.z() + local.maxZ();
-        for (SupportSurface s : surfaces.surfaces(world.snapshot())) {
+        EnvironmentSnapshot snapshot = world.snapshot();
+        SupportSurfaceIndex index = cachedIndex(snapshot);
+        List<SupportSurface> candidates = index != null
+                ? index.query(AABB.of(minX, footY - probe, minZ, maxX, footY, maxZ))
+                : cachedSurfaces(snapshot);
+        for (SupportSurface s : candidates) {
             Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
             if (c.touching()) return true;
         }
@@ -143,4 +216,14 @@ public final class SupportModel {
 
     public CollisionWorld world() { return world; }
     public SurfaceProvider surfaceProvider() { return surfaces; }
+
+    // ---- PHASE-17 statistics ----
+    public static void resetStats() {
+        SURFACE_LIST_BUILDS.set(0); SUPPORT_QUERIES.set(0);
+        CANDIDATES_EXAMINED.set(0); INDEX_QUERIES.set(0);
+    }
+    public static int surfaceListBuilds() { return SURFACE_LIST_BUILDS.get(); }
+    public static int supportQueries() { return SUPPORT_QUERIES.get(); }
+    public static int candidatesExamined() { return CANDIDATES_EXAMINED.get(); }
+    public static int indexQueries() { return INDEX_QUERIES.get(); }
 }

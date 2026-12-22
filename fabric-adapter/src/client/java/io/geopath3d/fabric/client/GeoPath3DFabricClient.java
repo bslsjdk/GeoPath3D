@@ -174,8 +174,14 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
             return;
         }
         if (client.player.isDead()) {
-            execution.release();
-            send(client, "player died; auto navigation stopped");
+            if (execution.state() != NavigationExecutionController.State.IDLE
+                    && execution.state() != NavigationExecutionController.State.STOPPED
+                    && execution.state() != NavigationExecutionController.State.FAILED
+                    && execution.state() != NavigationExecutionController.State.STALE
+                    && execution.state() != NavigationExecutionController.State.ARRIVED) {
+                execution.release();
+                send(client, "player died; auto navigation stopped");
+            }
         }
         if (source == null || source.world() != client.world) { onWorldChanged(client.world); return; }
         // Execute the current path first (auto-walk is opt-in; observation mode stays default).

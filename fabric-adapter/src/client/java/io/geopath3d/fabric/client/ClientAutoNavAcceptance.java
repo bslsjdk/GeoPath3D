@@ -65,6 +65,17 @@ public final class ClientAutoNavAcceptance {
     private int scenarioTicks;
     private final List<String> results = new ArrayList<>();
     private final List<String> events = new ArrayList<>();
+    private int eventCount;
+
+    private void event(String msg) {
+        events.add(msg);
+        eventCount++;
+        if (eventCount % 20 == 0 || msg.startsWith("RESULT") || msg.startsWith("scenario")) {
+            try (FileWriter fw = new FileWriter(System.getProperty("geopath3d.acceptance.out", "acceptance.json") + ".progress", true)) {
+                fw.write(ticks + " " + msg + "\n");
+            } catch (Exception ignored) { }
+        }
+    }
     private FabricWorldStateSource source;
     private FabricNavigationService service;
     private FabricWorldSnapshotService collection;
@@ -102,7 +113,7 @@ public final class ClientAutoNavAcceptance {
     public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
         ticks++;
-        if (ticks > 40000) { finish(client, "timeout"); return; }
+        if (ticks > 20000) { finish(client, "timeout"); return; }
         if (client.world == null || client.player == null) {
             if (ticks > 900) finish(client, "no-world");
             return;
@@ -120,7 +131,7 @@ public final class ClientAutoNavAcceptance {
                 default -> { }
             }
         } catch (Throwable t) {
-            events.add("error: " + t);
+            event("error: " + t);
             failScenario(client, "error:" + t);
         }
     }
@@ -145,7 +156,7 @@ public final class ClientAutoNavAcceptance {
         lastPathLength = -1;
         lastPathWaypoints = -1;
         scenarioTicks = 0;
-        events.add("scenario " + NAMES[scenario] + " start at " + fmt(ps.x(), ps.y(), ps.z()));
+        event("scenario " + NAMES[scenario] + " start at " + fmt(ps.x(), ps.y(), ps.z()));
         if (!arenaBuilt) {
             buildArena(client, ps);
             arenaTicks = 0;
@@ -170,12 +181,13 @@ public final class ClientAutoNavAcceptance {
         centerX = arenaBaseX + 0.5;
         centerY = arenaBaseY;
         centerZ = arenaBaseZ + 0.5;
-        events.add("arena centre " + fmt(centerX, centerY, centerZ) + " chunk (" + arenaChunkX + "," + arenaChunkZ + ")");
+        event("arena centre " + fmt(centerX, centerY, centerZ) + " chunk (" + arenaChunkX + "," + arenaChunkZ + ")");
         if (client.getServer() != null) {
             var server = client.getServer();
             server.execute(() -> {
                 var world = server.getOverworld();
                 if (world == null) return;
+                server.setDifficulty(net.minecraft.world.Difficulty.PEACEFUL, true);
                 var stone = net.minecraft.block.Blocks.STONE.getDefaultState();
                 var air = net.minecraft.block.Blocks.AIR.getDefaultState();
                 for (int dx = -6; dx <= 6; dx++)
@@ -203,7 +215,7 @@ public final class ClientAutoNavAcceptance {
         boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
         if ((!atCenter || !stationary) && arenaTicks < 300) return;
         arenaBuilt = true;
-        events.add("arena ready, player at " + fmt(player.getX(), player.getY(), player.getZ())
+        event("arena ready, player at " + fmt(player.getX(), player.getY(), player.getZ())
                 + " atCenter=" + atCenter + " stationary=" + stationary);
         beginReset(client, player);
     }
@@ -244,8 +256,8 @@ public final class ClientAutoNavAcceptance {
             if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
             quietTicks++;
             if (resetTicks < 15 || !stationary || !atCenter || quietTicks < 40) {
-                if (resetTicks > 2500) {
-                    events.add("reset did not settle (atCenter=" + atCenter + " stationary=" + stationary + ")");
+                if (resetTicks > 800) {
+                    event("reset did not settle (atCenter=" + atCenter + " stationary=" + stationary + ")");
                     cleaning = false;
                 } else return;
             } else {
@@ -255,7 +267,7 @@ public final class ClientAutoNavAcceptance {
             buildCandidates(startPlayer);
             goal = candidates.get(0);
             quietTicks = 0;
-            events.add("reset complete at " + fmt(player.getX(), player.getY(), player.getZ()));
+            event("reset complete at " + fmt(player.getX(), player.getY(), player.getZ()));
             return;
         }
         if (scenario == 12) {
@@ -291,7 +303,7 @@ public final class ClientAutoNavAcceptance {
                 placeBlockAt(client, (int) Math.floor(centerX) + 2,
                         (int) Math.floor(centerY) + 1, (int) Math.floor(centerZ) + 2, "stone");
                 wallPlaced = true;
-                events.add("placed corner block at C+(2,2)");
+                event("placed corner block at C+(2,2)");
             }
             goal = new Vector3(centerX + 4.5, centerY, centerZ + 4.5);
         }
@@ -322,7 +334,7 @@ public final class ClientAutoNavAcceptance {
         scenarioTicks++;
         if (!collection.collectSlice(2048)) {
             if (collection.inconsistency() != null) {
-                events.add("collect invalidated: " + collection.inconsistency() + "; restarting");
+                event("collect invalidated: " + collection.inconsistency() + "; restarting");
                 beginCollect(client, player);
             }
             return;
@@ -341,7 +353,7 @@ public final class ClientAutoNavAcceptance {
                     RegionVersion live = service.currentRegionVersion(collection);
                     var accepted = service.acceptResult(res, client.world, now, live,
                             String.valueOf(client.world.getRegistryKey()));
-                    events.add("plan " + (System.nanoTime() - planStart) / 1e6 + "ms -> "
+                    event("plan " + (System.nanoTime() - planStart) / 1e6 + "ms -> "
                             + accepted.status() + " (" + accepted.note() + ")");
                     if (!accepted.usable()) {
                         if (candidateIndex + 1 < candidates.size()) {
@@ -355,10 +367,10 @@ public final class ClientAutoNavAcceptance {
                     }
                     lastPathLength = accepted.path().totalLength();
                     lastPathWaypoints = accepted.path().waypoints().size();
-                    events.add("path waypoints=" + lastPathWaypoints + " length=" + round(lastPathLength));
+                    event("path waypoints=" + lastPathWaypoints + " length=" + round(lastPathLength));
                     boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
                             source, live, collection.coverage(), collection.contentRevision());
-                    events.add("start=" + started + " " + execution.status());
+                    event("start=" + started + " " + execution.status());
                     if (!started) { failScenario(client, "start-rejected"); return; }
                     tExecStart = System.nanoTime();
                     phase = 4;
@@ -377,7 +389,7 @@ public final class ClientAutoNavAcceptance {
                     KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), true);
                     stage = 1;
                     manualPressTicks = 0;
-                    events.add("manual W pressed at t=" + ticks);
+                    event("manual W pressed at t=" + ticks);
                 } else if (stage == 1) {
                     manualPressTicks++;
                     if (manualPressTicks > 4) {
@@ -397,7 +409,7 @@ public final class ClientAutoNavAcceptance {
                         bx += (fx >= 0 ? 1 : -1);
                     placeBlockAt(client, bx, by, bz, "stone");
                     placeBlockAt(client, bx, by + 1, bz, "stone");
-                    events.add("placed front wall at " + bx + "," + by + "," + bz + " t=" + ticks);
+                    event("placed front wall at " + bx + "," + by + "," + bz + " t=" + ticks);
                     stage = 1;
                 }
             }
@@ -409,7 +421,7 @@ public final class ClientAutoNavAcceptance {
                     int by = (int) Math.floor(player.getY());
                     placeBlockAt(client, bx, by, bz, "stone");
                     placeBlockAt(client, bx, by + 1, bz, "stone");
-                    events.add("placed block on path at " + bx + "," + by + "," + bz + " t=" + ticks);
+                    event("placed block on path at " + bx + "," + by + "," + bz + " t=" + ticks);
                     stage = 1;
                 }
             }
@@ -417,27 +429,27 @@ public final class ClientAutoNavAcceptance {
                 if (stage == 0 && execution.ticks() >= 5) {
                     int cx = arenaChunkX + 1, cz = arenaChunkZ;
                     world.getChunkManager().unload(new net.minecraft.util.math.ChunkPos(cx, cz));
-                    events.add("unloaded chunk (" + cx + "," + cz + ") at t=" + ticks);
+                    event("unloaded chunk (" + cx + "," + cz + ") at t=" + ticks);
                     stage = 1;
                 }
             }
             case 7 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
                     player.setPosition(player.getX(), player.getY(), player.getZ() + 1.6);
-                    events.add("moved player 1.6 off path at t=" + ticks);
+                    event("moved player 1.6 off path at t=" + ticks);
                     stage = 1;
                 }
             }
             case 8 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
-                    events.add("new request while running at t=" + ticks);
+                    event("new request while running at t=" + ticks);
                     execution.stop();
                     stage = 1;
                 }
             }
             case 9 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
-                    events.add("world/dimension switch simulated: releasing execution");
+                    event("world/dimension switch simulated: releasing execution");
                     execution.release();
                     stage = 1;
                 }
@@ -445,7 +457,7 @@ public final class ClientAutoNavAcceptance {
             case 11 -> {
                 if (stage == 0 && execution.ticks() >= 3) {
                     player.getAbilities().flying = true;
-                    events.add("set flying at t=" + ticks);
+                    event("set flying at t=" + ticks);
                     stage = 1;
                 }
             }
@@ -465,7 +477,7 @@ public final class ClientAutoNavAcceptance {
 
     private void evaluateEnd(MinecraftClient client) {
         NavigationExecutionController.State st = execution.state();
-        events.add("ended " + st + ": " + execution.status());
+        event("ended " + st + ": " + execution.status());
         boolean released = !execution.inputAdapter().isActive();
         double dist = Math.hypot(client.player.getX() - startPlayer.x(), client.player.getZ() - startPlayer.z());
         maxDistance = dist;
@@ -544,7 +556,7 @@ public final class ClientAutoNavAcceptance {
     private void recordResult(MinecraftClient client) {
         results.add("{\"scenario\":\"" + NAMES[scenario] + "\",\"passed\":" + scenarioPassed
                 + ",\"detail\":\"" + escape(scenarioDetail) + "\"}");
-        events.add("RESULT " + NAMES[scenario] + " passed=" + scenarioPassed + " " + scenarioDetail);
+        event("RESULT " + NAMES[scenario] + " passed=" + scenarioPassed + " " + scenarioDetail);
     }
 
     private void nextScenario(MinecraftClient client) {
@@ -582,7 +594,7 @@ public final class ClientAutoNavAcceptance {
         for (int dz = -1; dz <= 1; dz++)
             for (int dy = 0; dy <= 2; dy++)
                 placeBlockAt(client, x, y + dy, z + dz, "stone");
-        events.add("placed wall at " + x + "," + y + "," + z);
+        event("placed wall at " + x + "," + y + "," + z);
     }
 
     private void placeBlockAt(MinecraftClient client, int x, int y, int z, String block) {

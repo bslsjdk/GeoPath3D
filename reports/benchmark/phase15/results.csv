@@ -1,0 +1,14 @@
+scenario,result,p50_ms,p90_ms,p95_ms,p99_ms,unsupported_pct
+normal_face,PEN,0.0117,0.0281,0.0367,0.1038,0.00%
+normal_corner,PEN,0.0051,0.0101,0.0118,0.0248,0.00%
+tangent_approach,PEN,0.0019,0.0039,0.0043,0.0080,0.00%
+tangent_recede,MISS,0.0007,0.0028,0.0032,0.0077,0.00%
+tangent_slide,TOUCH,0.0005,0.0028,0.0036,0.0049,0.00%
+caseA_1e200,PEN,0.0005,0.0024,0.0027,0.0043,0.00%
+caseA_1e-200,PEN,0.0005,0.0024,0.0027,0.0048,0.00%
+caseB_separated,MISS,0.0029,0.0053,0.0058,0.0094,0.00%
+caseC_narrow,PEN,0.0016,0.0038,0.0041,0.0095,0.00%
+short_penetration,PEN,0.0016,0.0038,0.0041,0.0077,0.00%
+long_translation,PEN,0.0020,0.0042,0.0045,0.0074,0.00%
+huge_coord,PEN,0.0015,0.0036,0.0039,0.0056,0.00%
+near_zero_disc,MISS,0.0012,0.0032,0.0034,0.0048,0.00%

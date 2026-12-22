@@ -73,7 +73,7 @@ public final class ClientAutoNavSelfTest {
                     if (landWait > 300) finish(client, "player-ineligible");
                     return;
                 }
-                source = new FabricWorldStateSource(world, true);
+                source = new FabricWorldStateSource(world);
                 service = new FabricNavigationService();
                 execution = new FabricNavigationExecution();
                 startPlayer = ps;

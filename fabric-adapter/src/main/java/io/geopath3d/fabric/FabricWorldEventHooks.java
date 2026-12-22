@@ -1,49 +1,96 @@
 package io.geopath3d.fabric;
 
+import io.geopath3d.runtime.ChunkInvalidationRules;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
 
 /**
- * PHASE-18: invalidation rules for live-world block changes.
+ * PHASE-18/20: invalidation rules and hook-capability tracking for live-world changes.
  *
- * The Fabric adapter cannot hook every packet through the public Fabric API, so it relies on a
- * mixin into {@code ClientPlayNetworkHandler.onBlockUpdate} and
- * {@code ClientPlayNetworkHandler.onChunkDeltaUpdate} (single and multi-block updates), plus
- * chunk load/unload events and the world-change event. Those hooks call
- * {@link #onBlockChanged(ClientWorld, BlockPos, BlockState, BlockState)} with BOTH the old and
- * the new state.
+ * Real Minecraft paths that can change collision data:
+ *  - single block update (ClientPlayNetworkHandler.onBlockUpdate);
+ *  - multi-block delta (ClientPlayNetworkHandler.onChunkDeltaUpdate);
+ *  - FULL chunk-data refresh or new chunk (ClientPlayNetworkHandler.onChunkData); an existing
+ *    chunk is reloaded IN PLACE (WorldChunk.loadFromPacket) without any block update packet;
+ *  - chunk unload (ClientPlayNetworkHandler.onUnloadChunk);
+ *  - chunk load/unload events and world change (Fabric API events registered by the client).
  *
- * Invalidation is conservative for neighbor-dependent shapes: a change to a connecting block
- * (fence, wall, stairs, door, trapdoor, pane, gate, ...) OR any change next to a connecting block
- * bumps the 3x3 chunk neighborhood, because a fence's arm lives in the fence's own chunk while
- * its connection depends on the neighbor's block. A plain stone change in the middle of a chunk
- * bumps only that chunk.
- *
- * Only when these hooks are installed does FabricWorldStateSource report reliableChunkVersions.
+ * Hook capabilities are recorded from the hooks that were REALLY installed:
+ *  - the network-handler mixin sets a flag in its static initializer (merged into the target
+ *    class, so the flag is set exactly when the mixin was applied);
+ *  - the client entrypoint sets the Fabric event flags when it registers the listeners.
+ * A partial hook set makes FabricWorldStateSource report unreliable versions and change
+ * tracking, so automatic navigation refuses to run instead of trusting a version that could
+ * miss a change.
  */
 public final class FabricWorldEventHooks {
     private FabricWorldEventHooks() {}
+
+    /** Which client hooks are installed. Only a complete set can prove world consistency. */
+    public record HookCapabilities(boolean networkHandlerMixin, boolean chunkEvents,
+                                   boolean worldEvents) {
+        public static HookCapabilities allInstalled() { return new HookCapabilities(true, true, true); }
+        public static HookCapabilities none() { return new HookCapabilities(false, false, false); }
+        public boolean complete() { return networkHandlerMixin && chunkEvents && worldEvents; }
+        public String missing() {
+            StringBuilder sb = new StringBuilder();
+            if (!networkHandlerMixin) sb.append("network-handler-mixin ");
+            if (!chunkEvents) sb.append("chunk-events ");
+            if (!worldEvents) sb.append("world-events ");
+            return sb.toString().trim();
+        }
+    }
+
+    private static volatile boolean networkMixinInstalled;
+    private static volatile boolean chunkEventsRegistered;
+    private static volatile boolean worldEventsRegistered;
+
+    /** Called from the network-handler mixin's static initializer (merged into the target class). */
+    public static void markNetworkHandlerMixinInstalled() { networkMixinInstalled = true; }
+    public static void markChunkEventsRegistered() { chunkEventsRegistered = true; }
+    public static void markWorldEventsRegistered() { worldEventsRegistered = true; }
+    /** Test hook: resets capability flags. Never called by production code. */
+    public static void resetCapabilitiesForTesting() {
+        networkMixinInstalled = false; chunkEventsRegistered = false; worldEventsRegistered = false;
+    }
+
+    public static HookCapabilities capabilities() {
+        return new HookCapabilities(networkMixinInstalled, chunkEventsRegistered, worldEventsRegistered);
+    }
 
     /** Called by the client-thread mixin after the world has applied a block update. */
     public static void onBlockChanged(ClientWorld world, BlockPos pos, BlockState oldState, BlockState newState) {
         if (world == null || pos == null) return;
         FabricWorldStateSource src = FabricWorldStateSource.forWorld(world);
         if (src == null) return;
-        if (oldState != newState) src.recordBlockChange(pos.getX(), pos.getY(), pos.getZ());
-        boolean neighborhood = io.geopath3d.runtime.ChunkInvalidationRules.needsNeighborhoodInvalidation(
+        if (oldState != null && oldState == newState) return;
+        boolean neighborhood = ChunkInvalidationRules.needsNeighborhoodInvalidation(
                 pos.getX(), pos.getY(), pos.getZ(),
                 isNeighborDependent(oldState), isNeighborDependent(newState),
                 p -> adjacentToNeighborDependent(world, new BlockPos(p.x(), p.y(), p.z())));
-        for (int[] c : io.geopath3d.runtime.ChunkInvalidationRules.affectedChunks(
-                pos.getX(), pos.getZ(), neighborhood)) {
-            src.bumpChunk(c[0] << 4, c[1] << 4);
-        }
+        src.applyBlockChange(pos.getX(), pos.getY(), pos.getZ(), neighborhood);
     }
 
-    private static boolean atChunkBorder(BlockPos pos) {
-        return (pos.getX() & 15) == 0 || (pos.getX() & 15) == 15
-                || (pos.getZ() & 15) == 0 || (pos.getZ() & 15) == 15;
+    /** Called by the client-thread mixin after a full chunk-data packet was applied. */
+    public static void onChunkData(ClientWorld world, int chunkX, int chunkZ) {
+        if (world == null) return;
+        FabricWorldStateSource src = FabricWorldStateSource.forWorld(world);
+        if (src != null) src.applyChunkChange(chunkX, chunkZ, "chunk-refresh");
+    }
+
+    /** Called by the client-thread mixin after a chunk unload packet removed the chunk. */
+    public static void onChunkUnload(ClientWorld world, int chunkX, int chunkZ) {
+        if (world == null) return;
+        FabricWorldStateSource src = FabricWorldStateSource.forWorld(world);
+        if (src != null) src.applyChunkChange(chunkX, chunkZ, "chunk-unload");
+    }
+
+    /** Called by the client chunk-load event (chunk already in its slot). */
+    public static void onChunkLoad(ClientWorld world, int chunkX, int chunkZ) {
+        if (world == null) return;
+        FabricWorldStateSource src = FabricWorldStateSource.forWorld(world);
+        if (src != null) src.applyChunkChange(chunkX, chunkZ, "chunk-load");
     }
 
     private static boolean isNeighborDependent(BlockState s) {

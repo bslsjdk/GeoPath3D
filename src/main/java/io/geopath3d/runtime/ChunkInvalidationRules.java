@@ -30,6 +30,29 @@ public final class ChunkInvalidationRules {
         return false;
     }
 
+    /**
+     * PHASE-20: the block region whose collision shapes may change when a block at (x,y,z)
+     * changes. A neighbor-dependent shape (fence, wall, stairs, door, trapdoor, pane, gate, ...)
+     * only connects along the six face directions (in particular horizontal arms and vertical
+     * stacking), so the affected region is the block plus the six face neighbors. A plain block
+     * affects only itself.
+     */
+    public record AffectedRegion(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        public static AffectedRegion single(int x, int y, int z) {
+            return new AffectedRegion(x, y, z, x, y, z);
+        }
+        public static AffectedRegion around(int x, int y, int z) {
+            return new AffectedRegion(x - 1, y - 1, z - 1, x + 1, y + 1, z + 1);
+        }
+        public boolean contains(int bx, int by, int bz) {
+            return bx >= minX && bx <= maxX && by >= minY && by <= maxY && bz >= minZ && bz <= maxZ;
+        }
+    }
+
+    public static AffectedRegion affectedRegion(int x, int y, int z, boolean neighborhood) {
+        return neighborhood ? AffectedRegion.around(x, y, z) : AffectedRegion.single(x, y, z);
+    }
+
     /** Affected chunk coordinates: 3x3 around the block's chunk, or just its own chunk. */
     public static int[][] affectedChunks(int x, int z, boolean neighborhood) {
         int cx = x >> 4, cz = z >> 4;

@@ -115,7 +115,7 @@ public final class ClientExecPerfHarness {
             return;
         }
         if (source == null) {
-            source = new FabricWorldStateSource(world, true);
+            source = new FabricWorldStateSource(world);
             service = new FabricNavigationService();
             execution = new FabricNavigationExecution();
             startPlayer = ps;

@@ -19,7 +19,11 @@ import java.util.Objects;
  * content, while this token describes the live world's version state at a point in time.
  */
 public final class RegionVersion {
-    public record ChunkRecord(ChunkKey key, WorldStateSource.ChunkState state, long version) {}
+    public record ChunkRecord(ChunkKey key, WorldStateSource.ChunkState state, long version, long lifecycle) {
+        public ChunkRecord(ChunkKey key, WorldStateSource.ChunkState state, long version) {
+            this(key, state, version, 0L);
+        }
+    }
 
     private final Object worldToken;
     private final String dimension;
@@ -46,7 +50,8 @@ public final class RegionVersion {
         for (ChunkKey key : keys) {
             WorldStateSource.ChunkState st = source.chunkState(key.x() * 16, key.z() * 16);
             long v = reliable ? source.chunkVersion(key.x() * 16, key.z() * 16) : 0L;
-            chunks.put(key, new ChunkRecord(key, st, v));
+            long lc = reliable ? source.chunkLifecycleVersion(key.x() * 16, key.z() * 16) : 0L;
+            chunks.put(key, new ChunkRecord(key, st, v, lc));
         }
         return new RegionVersion(worldToken, dimension, reliable, chunks, source.environmentVersion());
     }
@@ -62,7 +67,8 @@ public final class RegionVersion {
                 ChunkKey key = new ChunkKey(cx, cz);
                 WorldStateSource.ChunkState st = source.chunkState(cx * 16, cz * 16);
                 long v = reliable ? source.chunkVersion(cx * 16, cz * 16) : 0L;
-                chunks.put(key, new ChunkRecord(key, st, v));
+                long lc = reliable ? source.chunkLifecycleVersion(cx * 16, cz * 16) : 0L;
+                chunks.put(key, new ChunkRecord(key, st, v, lc));
             }
         return new RegionVersion(worldToken, dimension, reliable, chunks, source.environmentVersion());
     }
@@ -121,7 +127,8 @@ public final class RegionVersion {
             ChunkRecord a = e.getValue();
             ChunkRecord b = other.chunks.get(e.getKey());
             if (a == null || b == null) return false;
-            if (a.state() != b.state() || a.version() != b.version()) return false;
+            if (a.state() != b.state() || a.version() != b.version()
+                    || a.lifecycle() != b.lifecycle()) return false;
         }
         return true;
     }
@@ -137,6 +144,7 @@ public final class RegionVersion {
             h = 31 * h + r.key().hashCode();
             h = 31 * h + r.state().ordinal();
             h = 31 * h + Long.hashCode(r.version());
+            h = 31 * h + Long.hashCode(r.lifecycle());
         }
         return h;
     }

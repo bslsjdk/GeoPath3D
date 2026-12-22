@@ -35,6 +35,14 @@ public interface WorldStateSource {
     default boolean reliableChunkVersions() { return false; }
 
     /**
+     * PHASE-20: chunk lifecycle/replacement version. Bumped whenever the chunk object is loaded,
+     * unloaded, replaced or refreshed by a full chunk-data packet (even when its block content
+     * ends up identical). Together with {@link #chunkVersion} and {@link #chunkState} it covers
+     * every way a chunk's collision data can change.
+     */
+    default long chunkLifecycleVersion(int blockX, int blockZ) { return 0L; }
+
+    /**
      * PHASE-19: identity of the world/dimension currently served. The collector compares it on
      * every slice so a world switch cannot mix data from two worlds. Returning null means the
      * source cannot report its identity; callers must cancel on world changes themselves and
@@ -45,8 +53,36 @@ public interface WorldStateSource {
     /** PHASE-19: dimension identifier of the world currently served, or null if unknown. */
     default String worldDimension() { return null; }
 
-    /** PHASE-19: a single block change observed in the live world (for corridor-scoped checks). */
-    record BlockChange(int x, int y, int z, long version) {}
+    /**
+     * PHASE-19/20: a single world change observed in the live world, expressed as the region of
+     * block positions whose collision shapes may have changed. For a plain block edit that is the
+     * block itself; for a neighbor-dependent shape (fence, wall, stairs, ...) or a change next to
+     * one it is the block plus its neighbors; for a chunk refresh/unload/load it is the whole
+     * chunk column. The original block coordinate is kept for diagnostics.
+     */
+    record BlockChange(int x, int y, int z,
+                       int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+                       long version, String kind) {
+        /** Compatibility constructor: a plain single-block change with no affected neighbors. */
+        public BlockChange(int x, int y, int z, long version) {
+            this(x, y, z, x, y, z, x, y, z, version, "block");
+        }
+        public boolean regionCovers(int bx, int by, int bz) {
+            return bx >= minX && bx <= maxX && by >= minY && by <= maxY && bz >= minZ && bz <= maxZ;
+        }
+    }
+
+    /**
+     * PHASE-20: an explicit change batch covering the version range (fromVersion, toVersion].
+     * {@code complete} is false when the source cannot prove every relevant collision change in
+     * that range was recorded (history truncated, version jump, world switch, missing hooks).
+     */
+    record ChangeRange(long fromVersion, long toVersion, java.util.List<BlockChange> changes,
+                       boolean complete, String note) {
+        public static ChangeRange incomplete(long fromVersion, long toVersion, String note) {
+            return new ChangeRange(fromVersion, toVersion, java.util.List.of(), false, note);
+        }
+    }
 
     /**
      * PHASE-19: true when this source records block-change positions and can answer
@@ -61,6 +97,18 @@ public interface WorldStateSource {
      * "no block changes in the range" (chunk state changes are still checked separately).
      */
     default java.util.List<BlockChange> changesSince(long sinceEnvironmentVersion) { return null; }
+
+    /**
+     * PHASE-20: complete change information for the version range (sinceVersion, current].
+     * The default derives a range from {@link #changesSince(long)}; a null list becomes an
+     * incomplete range so callers can never mistake "unavailable" for "no changes".
+     */
+    default ChangeRange changesBetween(long sinceVersion) {
+        java.util.List<BlockChange> list = changesSince(sinceVersion);
+        long now = environmentVersion();
+        if (list == null) return ChangeRange.incomplete(sinceVersion, now, "change history unavailable");
+        return new ChangeRange(sinceVersion, now, java.util.List.copyOf(list), true, "");
+    }
 
     /** World vertical range (inclusive). */
     int minY();

@@ -84,7 +84,7 @@ public final class ClientPerfHarness {
                 int minZ = (pcz - radius) << 4, maxZ = ((pcz + radius) << 4) + 15;
                 int minY = (int) Math.floor(player.y()) - 8;
                 int maxY = (int) Math.floor(player.y()) + 8;
-                collection = service.startCollection(new FabricWorldStateSource(world, true),
+                collection = service.startCollection(new FabricWorldStateSource(world),
                         minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096, client.player);
                 e0 = System.nanoTime();
                 state = 1;

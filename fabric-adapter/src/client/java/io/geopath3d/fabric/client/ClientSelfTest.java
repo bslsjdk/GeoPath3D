@@ -62,7 +62,7 @@ public final class ClientSelfTest {
             // require the player's chunk to be fully loaded before starting
             if (!world.isChunkLoaded((int) Math.floor(client.player.getX()) >> 4,
                     (int) Math.floor(client.player.getZ()) >> 4)) return;
-            source = new FabricWorldStateSource(world, true);
+            source = new FabricWorldStateSource(world);
             service = new FabricNavigationService();
             player = FabricPlayerStateAdapter.capture(client.player);
             if (!player.groundNavigationEligible()) {

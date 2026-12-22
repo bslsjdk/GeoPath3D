@@ -4,6 +4,7 @@ import io.geopath3d.geometry.AABB;
 import io.geopath3d.geometry.BoxShape;
 import io.geopath3d.geometry.CompoundShape;
 import io.geopath3d.geometry.Shape3D;
+import io.geopath3d.runtime.WorldChangeLog;
 import io.geopath3d.runtime.WorldStateSource;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ShapeContext;
@@ -15,92 +16,123 @@ import net.minecraft.world.chunk.ChunkStatus;
 import net.minecraft.world.chunk.WorldChunk;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * PHASE-18: live ClientWorld -> GeoPath3D WorldStateSource.
+ * PHASE-18/20: live ClientWorld -> GeoPath3D WorldStateSource.
  *
  * Thread rule: ALL methods that touch the ClientWorld MUST be called on the client thread.
- * The snapshot collector does this; the planner only sees immutable snapshots.
  *
- * Chunk state:
- *  - LOADED  : ClientWorld.isChunkLoaded(cx,cz) and a WorldChunk with FULL status is present.
- *  - UPDATING: the chunk exists but is not FULL (client chunk still receiving/updating).
- *  - UNLOADED: no chunk at all.
- * We never call getChunk(..., create=true) or any API that could load/generate a chunk.
+ * Version model (PHASE-20):
+ *  - environmentVersion: monotonic world version, bumped exactly once per recorded change.
+ *  - chunkVersion: bumped when a block in the chunk (or a neighbor-dependent shape affected by
+ *    a change nearby) changes, and for chunk load/unload/refresh.
+ *  - chunkLifecycleVersion: bumped on chunk load/unload/replacement and on a FULL chunk-data
+ *    refresh (WorldChunk.loadFromPacket on an existing chunk), even when the content is equal.
+ *  - change history: bounded records of affected block regions, each stamped with the world
+ *    version it belongs to. A range (since, now] is only reported complete when the hooks are
+ *    complete and no record in that range was evicted or lost.
  *
- * Block updates: we do not (and cannot cheaply) observe every packet from here; instead the
- * adapter tracks a per-chunk version map that is bumped by the Fabric runtime event hooks
- * (block updates, chunk load/unload, world change). If the caller has not wired those hooks,
- * reliableChunkVersions() is false and the provider falls back to conservative global
- * invalidation. This adapter reports reliable versions ONLY when the update hooks are installed
- * and the world is bound.
+ * Reliability: reliableChunkVersions()/supportsChangeTracking() are true ONLY when every
+ * required client hook was really installed (network handler mixin, ClientWorld mixin, chunk
+ * lifecycle events and world-change event). A partial hook set is unreliable: callers must
+ * refuse automatic navigation instead of trusting a version that could miss changes.
  */
 public final class FabricWorldStateSource implements WorldStateSource {
     private final ClientWorld world;
-    private final boolean hooksInstalled;
-    // Weak registry so the event hooks can find the source for a world without a global leak.
-    private static final java.util.Map<ClientWorld, FabricWorldStateSource> SOURCES =
+    private final FabricWorldEventHooks.HookCapabilities capabilities;
+    private static final Map<ClientWorld, FabricWorldStateSource> SOURCES =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     public static FabricWorldStateSource forWorld(ClientWorld world) { return SOURCES.get(world); }
-    private final Map<Long, Long> chunkVersions = new HashMap<>();
-    private long nextChunkVersion = 1;
-    private long worldVersion = 1;
-    // PHASE-19: bounded history of block change positions with the environment version at which
-    // they happened, so execution can tell corridor changes from unrelated world churn.
+
     private static final int MAX_CHANGE_HISTORY = 4096;
-    private final java.util.ArrayDeque<ChangeRecord> changeHistory = new java.util.ArrayDeque<>();
-    private long earliestTrackedVersion = 1;
-    private boolean historyTruncated;
-    private record ChangeRecord(int x, int y, int z, long version) {}
+    private final WorldChangeLog changeLog;
 
-    /** Called by the runtime event hooks for a real block change (not chunk load/unload). */
-    public void recordBlockChange(int x, int y, int z) {
-        long v = worldVersion;
-        changeHistory.addLast(new ChangeRecord(x, y, z, v));
-        while (changeHistory.size() > MAX_CHANGE_HISTORY) {
-            changeHistory.removeFirst();
-            historyTruncated = true;
-        }
-        if (historyTruncated && !changeHistory.isEmpty())
-            earliestTrackedVersion = changeHistory.peekFirst().version();
+    /** Real client path: reliability is derived from the hooks that actually got installed. */
+    public FabricWorldStateSource(ClientWorld world) {
+        this(world, FabricWorldEventHooks.capabilities());
     }
 
-    @Override public boolean supportsChangeTracking() { return hooksInstalled; }
-
-    @Override public java.util.List<BlockChange> changesSince(long sinceEnvironmentVersion) {
-        if (!hooksInstalled) return null;
-        if (historyTruncated && sinceEnvironmentVersion < earliestTrackedVersion) return null;
-        java.util.List<BlockChange> out = new java.util.ArrayList<>();
-        for (ChangeRecord r : changeHistory)
-            if (r.version() > sinceEnvironmentVersion) out.add(new BlockChange(r.x(), r.y(), r.z(), r.version()));
-        return out;
-    }
-
-    public FabricWorldStateSource(ClientWorld world, boolean hooksInstalled) {
+    public FabricWorldStateSource(ClientWorld world, FabricWorldEventHooks.HookCapabilities capabilities) {
         if (world == null) throw new IllegalArgumentException("world required");
+        if (capabilities == null) throw new IllegalArgumentException("hook capabilities required");
         this.world = world;
-        this.hooksInstalled = hooksInstalled;
+        this.capabilities = capabilities;
+        this.changeLog = new WorldChangeLog(MAX_CHANGE_HISTORY,
+                world.getBottomY(), world.getBottomY() + world.getHeight() - 1);
         SOURCES.put(world, this);
     }
 
-    private static long ckey(int cx, int cz) { return ((long) cx << 32) | (cz & 0xFFFFFFFFL); }
-
-    /** Called by the runtime event hooks on the client thread after a block/chunk change. */
-    public void bumpChunk(int blockX, int blockZ) {
-        chunkVersions.put(ckey(blockX >> 4, blockZ >> 4), nextChunkVersion++);
-        worldVersion++;
+    /** Compatibility constructor: explicit reliability flag; the real client never uses this. */
+    public FabricWorldStateSource(ClientWorld world, boolean hooksInstalled) {
+        this(world, hooksInstalled ? FabricWorldEventHooks.HookCapabilities.allInstalled()
+                : FabricWorldEventHooks.HookCapabilities.none());
     }
 
-    public void bumpWorld() { worldVersion++; chunkVersions.clear(); }
+    public FabricWorldEventHooks.HookCapabilities hookCapabilities() { return capabilities; }
+
+    /**
+     * Records a real block change at (x,y,z). {@code neighborhood} is true when the change can
+     * affect a neighbor-dependent collision shape (fence, wall, stairs, door, pane, ...): then the
+     * affected region is the block plus its six face neighbors. One world version is assigned and
+     * the affected chunk versions are bumped; the record is stamped with that same version so the
+     * range (since, now] always contains it exactly once.
+     */
+    public void applyBlockChange(int x, int y, int z, boolean neighborhood) {
+        changeLog.recordBlockChange(x, y, z, neighborhood);
+    }
+
+    /**
+     * Records a chunk-level change: load, unload, replacement or a full chunk-data refresh.
+     * The affected region is the whole chunk column. Both the content version and the lifecycle
+     * version are bumped, so a refresh with identical content is still observable.
+     */
+    public void applyChunkChange(int cx, int cz, String kind) {
+        changeLog.recordChunkChange(cx, cz, kind);
+    }
+
+    /** PHASE-18 compatibility: block change with no neighborhood information (conservative). */
+    public void bumpChunk(int blockX, int blockZ) {
+        applyBlockChange(blockX, 0, blockZ, true);
+    }
+
+    /** World reset: invalidates every version and clears history. */
+    public void bumpWorld() {
+        changeLog.reset();
+    }
+
+    @Override public boolean supportsChangeTracking() { return hooksComplete(); }
+
+    private boolean hooksComplete() {
+        return capabilities.complete();
+    }
+
+    /**
+     * PHASE-19 compatibility: changes with version > since, or null when the range cannot be
+     * proven complete.
+     */
+    @Override public List<BlockChange> changesSince(long sinceEnvironmentVersion) {
+        ChangeRange range = changesBetween(sinceEnvironmentVersion);
+        return range.complete() ? range.changes() : null;
+    }
+
+    /**
+     * PHASE-20: complete change information for (sinceVersion, worldVersion]. Incomplete when
+     * hooks are missing, the requested version is in the future, the history was truncated past
+     * the requested version, or the records do not cover the live version (unrecorded advance).
+     */
+    @Override public ChangeRange changesBetween(long sinceVersion) {
+        long now = changeLog.worldVersion();
+        if (!hooksComplete())
+            return ChangeRange.incomplete(sinceVersion, now, "client hooks incomplete: " + capabilities.missing());
+        return changeLog.range(sinceVersion);
+    }
 
     @Override public ChunkState chunkState(int blockX, int blockZ) {
         int cx = blockX >> 4, cz = blockZ >> 4;
-        // isChunkLoaded is a pure client-side check; it never requests or loads a chunk.
         if (!world.isChunkLoaded(cx, cz)) return ChunkState.UNLOADED;
-        WorldChunk chunk = world.getChunk(cx, cz); // client map lookup, no loading
+        WorldChunk chunk = world.getChunk(cx, cz);
         if (chunk == null) return ChunkState.UNLOADED;
         return chunk.getStatus() == ChunkStatus.FULL ? ChunkState.LOADED : ChunkState.UPDATING;
     }
@@ -108,13 +140,11 @@ public final class FabricWorldStateSource implements WorldStateSource {
     @Override public Shape3D collisionShapeAt(int blockX, int blockY, int blockZ) {
         if (blockY < world.getBottomY() || blockY >= world.getBottomY() + world.getHeight()) return null;
         int cx = blockX >> 4, cz = blockZ >> 4;
-        if (!world.isChunkLoaded(cx, cz)) return null; // never read/load unknown chunk
+        if (!world.isChunkLoaded(cx, cz)) return null;
         WorldChunk chunk = world.getChunk(cx, cz);
         if (chunk == null || chunk.getStatus() != ChunkStatus.FULL) return null;
         BlockPos pos = new BlockPos(blockX, blockY, blockZ);
         BlockState state = chunk.getBlockState(pos);
-        // REAL player CollisionContext (set by the runtime service before collection);
-        // never CollisionContext.empty()/absent().
         ShapeContext ctx = currentContext;
         if (ctx == null) throw new IllegalStateException(
                 "FabricWorldStateSource requires a real player ShapeContext before reading shapes");
@@ -133,17 +163,20 @@ public final class FabricWorldStateSource implements WorldStateSource {
         return children.size() == 1 ? children.get(0) : new CompoundShape(children);
     }
 
-    // Player context is supplied by the runtime service on the client thread (never from a worker).
     private ShapeContext currentContext;
     public void setPlayerContext(ShapeContext ctx) { this.currentContext = ctx; }
 
-    @Override public long environmentVersion() { return worldVersion; }
+    @Override public long environmentVersion() { return changeLog.worldVersion(); }
 
     @Override public long chunkVersion(int blockX, int blockZ) {
-        return chunkVersions.getOrDefault(ckey(blockX >> 4, blockZ >> 4), 0L);
+        return changeLog.chunkVersion(blockX >> 4, blockZ >> 4);
     }
 
-    @Override public boolean reliableChunkVersions() { return hooksInstalled; }
+    @Override public long chunkLifecycleVersion(int blockX, int blockZ) {
+        return changeLog.chunkLifecycleVersion(blockX >> 4, blockZ >> 4);
+    }
+
+    @Override public boolean reliableChunkVersions() { return hooksComplete(); }
 
     @Override public Object worldIdentity() { return world; }
 

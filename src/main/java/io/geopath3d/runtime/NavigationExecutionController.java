@@ -57,12 +57,22 @@ public final class NavigationExecutionController {
                         RegionVersion regionVersion, boolean frontBlocked, boolean supported,
                         boolean coverageValid, boolean manualTakeover, long nowNanos,
                         java.util.List<WorldStateSource.BlockChange> changes,
-                        boolean changeTrackingComplete) {
+                        boolean changeTrackingComplete,
+                        WorldStateSource.ChangeRange changeRange) {
         public Input(PlayerState player, Object worldToken, String dimension,
                      RegionVersion regionVersion, boolean frontBlocked, boolean supported,
                      boolean coverageValid, boolean manualTakeover, long nowNanos) {
             this(player, worldToken, dimension, regionVersion, frontBlocked, supported,
-                    coverageValid, manualTakeover, nowNanos, null, false);
+                    coverageValid, manualTakeover, nowNanos, null, false, null);
+        }
+        /** PHASE-19 compatibility: a plain change list with an explicit completeness flag. */
+        public Input(PlayerState player, Object worldToken, String dimension,
+                     RegionVersion regionVersion, boolean frontBlocked, boolean supported,
+                     boolean coverageValid, boolean manualTakeover, long nowNanos,
+                     java.util.List<WorldStateSource.BlockChange> changes,
+                     boolean changeTrackingComplete) {
+            this(player, worldToken, dimension, regionVersion, frontBlocked, supported,
+                    coverageValid, manualTakeover, nowNanos, changes, changeTrackingComplete, null);
         }
     }
 
@@ -197,8 +207,30 @@ public final class NavigationExecutionController {
         }
         if (!handle.regionVersion().matches(in.regionVersion())) {
             // Path-scoped version differs: decide spatially whether it affects this path.
+            // PHASE-20: the change information must cover the WHOLE range (last accepted
+            // baseline, live version]; an explicit range that does not match those versions or
+            // is marked incomplete is conservative and stales.
+            java.util.List<WorldStateSource.BlockChange> changes = in.changes();
+            boolean complete = in.changeTrackingComplete();
+            WorldStateSource.ChangeRange range = in.changeRange();
+            if (range != null) {
+                long baseVersion = handle.regionVersion().environmentVersion();
+                long liveVersion = in.regionVersion().environmentVersion();
+                if (!range.complete()
+                        || range.fromVersion() != baseVersion
+                        || range.toVersion() != liveVersion
+                        || range.changes() == null) {
+                    fail(State.STALE, "change range does not cover the live version gap: "
+                            + range.fromVersion() + "->" + range.toVersion()
+                            + " expected " + baseVersion + "->" + liveVersion
+                            + (range.note().isEmpty() ? "" : " (" + range.note() + ")"));
+                    return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+                }
+                changes = range.changes();
+                complete = true;
+            }
             var decision = PathVersionGate.evaluate(handle.regionVersion(), in.regionVersion(),
-                    in.changes(), in.changeTrackingComplete(),
+                    changes, complete,
                     handle.path().waypoints(), corridorMargin, verticalMargin);
             if (decision.stale()) {
                 fail(State.STALE, decision.reason());

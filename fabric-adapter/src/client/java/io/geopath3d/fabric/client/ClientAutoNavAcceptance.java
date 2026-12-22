@@ -166,7 +166,7 @@ public final class ClientAutoNavAcceptance {
         }
         ineligibleTicks = 0;
         if (source == null) {
-            source = new FabricWorldStateSource(world, true);
+            source = new FabricWorldStateSource(world);
             service = new FabricNavigationService();
             execution = new FabricNavigationExecution();
         }

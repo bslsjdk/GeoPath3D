@@ -3,6 +3,7 @@ package io.geopath3d.fabric.client;
 import io.geopath3d.fabric.FabricNavigationExecution;
 import io.geopath3d.fabric.FabricNavigationService;
 import io.geopath3d.fabric.FabricPlayerStateAdapter;
+import io.geopath3d.fabric.FabricWorldEventHooks;
 import io.geopath3d.fabric.FabricWorldSnapshotService;
 import io.geopath3d.fabric.FabricWorldStateSource;
 import io.geopath3d.math.Vector3;
@@ -60,13 +61,15 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
+        // Hook capabilities: these listeners are installed here (registration itself proves the
+        // event is wired); the network-handler mixin marks itself from its static initializer.
+        FabricWorldEventHooks.markWorldEventsRegistered();
+        FabricWorldEventHooks.markChunkEventsRegistered();
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> onWorldChanged(world));
-        ClientChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
-            if (source != null) source.bumpChunk(chunk.getPos().x << 4, chunk.getPos().z << 4);
-        });
-        ClientChunkEvents.CHUNK_UNLOAD.register((world, chunk) -> {
-            if (source != null) source.bumpChunk(chunk.getPos().x << 4, chunk.getPos().z << 4);
-        });
+        ClientChunkEvents.CHUNK_LOAD.register((world, chunk) ->
+                FabricWorldEventHooks.onChunkLoad(world, chunk.getPos().x, chunk.getPos().z));
+        ClientChunkEvents.CHUNK_UNLOAD.register((world, chunk) ->
+                FabricWorldEventHooks.onChunkUnload(world, chunk.getPos().x, chunk.getPos().z));
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
             var root = ClientCommandManager.literal("geopath");
@@ -113,7 +116,12 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         collection = null;
         pendingGoal = null;
         pendingRequest = -1;
-        source = world == null ? null : new FabricWorldStateSource(world, true);
+        if (world != null) {
+            var caps = FabricWorldEventHooks.capabilities();
+            if (!caps.complete()) send(MinecraftClient.getInstance(), "world hooks incomplete (" + caps.missing()
+                    + "); auto navigation will refuse to start");
+        }
+        source = world == null ? null : new FabricWorldStateSource(world);
         PathRenderer.clear();
     }
 

@@ -120,11 +120,14 @@ public final class FabricNavigationExecution {
         RegionVersion live = livePathVersion();
         boolean covOk = coverage.covers(ps.box());
         boolean manual = input.pollManualTakeover();
-        long since = startVersion.environmentVersion();
-        var changes = source.changesSince(since);
+        // The change batch must cover the whole gap since the last accepted baseline
+        // (the controller adopts a new baseline after an unrelated change).
+        long since = controller.handle() == null ? startVersion.environmentVersion()
+                : controller.handle().regionVersion().environmentVersion();
+        var range = source.changesBetween(since);
         var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
                 live, frontBlocked, supported, covOk, manual, System.nanoTime(),
-                changes, source.supportsChangeTracking() && changes != null));
+                range.changes(), range.complete(), range));
         lastStatus = out.note();
         if (out.state() == NavigationExecutionController.State.STALE) {
             String diff = liveDiff();
@@ -222,7 +225,7 @@ public final class FabricNavigationExecution {
             var a = e.getValue();
             var b = live.chunks().get(e.getKey());
             if (b == null) { sb.append(e.getKey()).append(":missing "); continue; }
-            if (a.state() != b.state() || a.version() != b.version())
+            if (a.state() != b.state() || a.version() != b.version() || a.lifecycle() != b.lifecycle())
                 sb.append(e.getKey()).append(":").append(a.state()).append("/").append(a.version())
                         .append("->").append(b.state()).append("/").append(b.version()).append(" ");
         }

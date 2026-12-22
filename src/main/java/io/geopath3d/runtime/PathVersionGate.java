@@ -50,11 +50,13 @@ public final class PathVersionGate {
                 return Decision.stale("path chunk state changed: " + e.getKey());
         }
 
-        // Any version change must be explained by complete change records.
+        // Any version change must be explained by complete change records. A chunk lifecycle
+        // change (load/unload/replacement/full refresh) is a version change too.
         boolean versionChanged = false;
         for (var e : before.chunks().entrySet()) {
             var b = after.chunks().get(e.getKey());
-            if (b.version() != e.getValue().version()) { versionChanged = true; break; }
+            if (b.version() != e.getValue().version()
+                    || b.lifecycle() != e.getValue().lifecycle()) { versionChanged = true; break; }
         }
         if (!versionChanged) return Decision.ok();
         if (!changeTrackingComplete || changes == null)
@@ -63,11 +65,41 @@ public final class PathVersionGate {
         double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
         for (Vector3 p : waypoints) { minY = Math.min(minY, p.y()); maxY = Math.max(maxY, p.y()); }
         for (WorldStateSource.BlockChange c : changes) {
-            if (c.y() < minY - verticalMargin - 1 || c.y() > maxY + verticalMargin + 1) continue;
-            if (distanceToPath(waypoints, c.x() + 0.5, c.z() + 0.5) <= corridorMargin + 0.5)
-                return Decision.stale("block changed in path corridor at " + c.x() + "," + c.y() + "," + c.z());
+            // A chunk-level change covers the whole column; a neighbor-dependent change covers
+            // the block and its neighbors. Use the AFFECTED region, never only the original
+            // coordinate, so a fence/wall shape changing inside the corridor is not missed just
+            // because the block that triggered it sits outside the corridor.
+            if (c.maxY() + 1 < minY - verticalMargin || c.minY() > maxY + verticalMargin + 1) continue;
+            double dist = distanceToRegion(waypoints, c.minX(), c.minZ(),
+                    c.maxX() + 1, c.maxZ() + 1);
+            if (dist <= corridorMargin)
+                return Decision.stale("block changed in path corridor at " + c.x() + "," + c.y() + "," + c.z()
+                        + " affected=[" + c.minX() + ".." + c.maxX() + "," + c.minY() + ".." + c.maxY()
+                        + "," + c.minZ() + ".." + c.maxZ() + "] kind=" + c.kind());
         }
         return Decision.ok();
+    }
+
+    /** Horizontal distance between the path polyline and an axis-aligned x/z rectangle. */
+    public static double distanceToRegion(List<Vector3> pts, double minX, double minZ,
+                                          double maxX, double maxZ) {
+        double best = Double.MAX_VALUE;
+        for (int i = 0; i + 1 < pts.size(); i++) {
+            Vector3 a = pts.get(i), b = pts.get(i + 1);
+            // sample the segment densely enough: block cells are >= 1 wide, so 8 samples per block
+            double len = Math.hypot(b.x() - a.x(), b.z() - a.z());
+            int n = Math.max(1, (int) Math.ceil(len * 8));
+            for (int k = 0; k <= n; k++) {
+                double t = (double) k / n;
+                double x = a.x() + (b.x() - a.x()) * t;
+                double z = a.z() + (b.z() - a.z()) * t;
+                double dx = x < minX ? minX - x : (x > maxX ? x - maxX : 0);
+                double dz = z < minZ ? minZ - z : (z > maxZ ? z - maxZ : 0);
+                double d = Math.hypot(dx, dz);
+                if (d < best) best = d;
+            }
+        }
+        return best;
     }
 
     /** Horizontal distance from a point to the path polyline (x,z only). */

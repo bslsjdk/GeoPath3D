@@ -37,6 +37,7 @@ public final class IncrementalSnapshotCollector {
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final Map<ChunkKey, WorldStateSource.ChunkState> states = new LinkedHashMap<>();
     private final Map<ChunkKey, Long> chunkVersions = new LinkedHashMap<>();
+    private final Map<ChunkKey, Long> chunkLifecycles = new LinkedHashMap<>();
     private final Map<ChunkKey, Map<Long, Shape3D>> chunkShapes = new LinkedHashMap<>();
     private final int chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ;
     private final Object startWorldIdentity;
@@ -72,6 +73,7 @@ public final class IncrementalSnapshotCollector {
                 ChunkKey key = new ChunkKey(cx, cz);
                 states.put(key, source.chunkState(cx * 16, cz * 16));
                 chunkVersions.put(key, source.reliableChunkVersions() ? source.chunkVersion(cx * 16, cz * 16) : 0L);
+                chunkLifecycles.put(key, source.reliableChunkVersions() ? source.chunkLifecycleVersion(cx * 16, cz * 16) : 0L);
             }
         this.startVersion = captureVersion();
         this.baselineVersion = this.startVersion;

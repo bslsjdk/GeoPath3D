@@ -1,0 +1,234 @@
+package io.geopath3d.fabric;
+
+import io.geopath3d.math.Vector3;
+import io.geopath3d.path.Path;
+import io.geopath3d.runtime.ChunkCoverage;
+import io.geopath3d.runtime.NavigationExecutionController;
+import io.geopath3d.runtime.PlayerState;
+import io.geopath3d.runtime.RegionVersion;
+import io.geopath3d.runtime.WorldStateSource;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.util.math.BlockPos;
+
+/**
+ * PHASE-19: Fabric binding for the Minecraft-free {@link NavigationExecutionController}.
+ *
+ * Client thread only. Per tick it:
+ *  1. captures the REAL player state (feet, box, onGround, water/fly/swim/vehicle);
+ *  2. checks the live world identity, dimension, region version and chunk coverage;
+ *  3. checks front collision risk and ground support using the live world + player ShapeContext;
+ *  4. feeds all of that to the controller and applies the returned intent through
+ *     {@link PlayerInputAdapter} (normal vanilla movement, no coordinate writes);
+ *  5. releases the input on every non-RUNNING state (arrival, stale, failed, stopped, pause).
+ *
+ * The controller is pure core code; this class only adapts live Minecraft facts into it.
+ */
+public final class FabricNavigationExecution {
+    private final PlayerInputAdapter input = new PlayerInputAdapter();
+    private final NavigationExecutionController controller = new NavigationExecutionController();
+    private FabricWorldStateSource source;
+    private ClientWorld world;
+    private String dimension;
+    private RegionVersion startVersion;
+    private ChunkCoverage coverage;
+    private long requestId;
+    private boolean pausedNeedsRevalidate;
+    private String lastStatus = "idle";
+    private int ticks;
+
+    public NavigationExecutionController.State state() { return controller.state(); }
+    public String status() { return lastStatus; }
+    public int currentWaypointIndex() { return controller.currentWaypointIndex(); }
+    public Vector3 currentWaypoint() { return controller.currentWaypoint(); }
+    public NavigationExecutionController controller() { return controller; }
+    public int ticks() { return ticks; }
+
+    public boolean isActive() { return controller.isActive(); }
+
+    /**
+     * Client thread: starts execution of a validated path accepted for the current world.
+     * Returns false (and releases input) if any safety precondition fails.
+     */
+    public boolean start(ClientPlayerEntity player, Path path, long requestId,
+                         FabricWorldStateSource source, RegionVersion regionVersion,
+                         ChunkCoverage coverage, long snapshotRevision) {
+        if (player == null || path == null || source == null || regionVersion == null || coverage == null)
+            throw new IllegalArgumentException("player, path, source, version and coverage required");
+        release();
+        if (path.validationStatus() != Path.ValidationStatus.VALID) {
+            lastStatus = "rejected: path not validated";
+            return false;
+        }
+        if (!regionVersion.reliable()) {
+            lastStatus = "rejected: region version unreliable";
+            return false;
+        }
+        if (path.environmentRevision() != snapshotRevision) {
+            // The path was planned against a different snapshot content revision; do not start.
+            lastStatus = "rejected: path revision mismatch";
+            return false;
+        }
+        this.source = source;
+        this.world = source.world();
+        this.dimension = String.valueOf(world.getRegistryKey());
+        this.startVersion = regionVersion;
+        this.coverage = coverage;
+        this.requestId = requestId;
+        this.ticks = 0;
+        this.pausedNeedsRevalidate = false;
+        try {
+            controller.start(new NavigationExecutionController.ExecutionHandle(requestId, path,
+                    world, dimension, regionVersion, coverage));
+            input.begin(player);
+        } catch (RuntimeException e) {
+            lastStatus = "rejected: " + e.getMessage();
+            release();
+            return false;
+        }
+        lastStatus = "started";
+        return true;
+    }
+
+    /** Client thread: one control tick. Returns true while execution is active. */
+    public boolean tick(ClientPlayerEntity player, ClientWorld currentWorld) {
+        if (controller.state() == NavigationExecutionController.State.IDLE
+                || controller.state() == NavigationExecutionController.State.ARRIVED
+                || controller.state() == NavigationExecutionController.State.FAILED
+                || controller.state() == NavigationExecutionController.State.STALE
+                || controller.state() == NavigationExecutionController.State.STOPPED) {
+            input.release();
+            return false;
+        }
+        if (player == null || currentWorld == null || currentWorld != world) {
+            abort(NavigationExecutionController.State.STALE, "world gone or changed");
+            return false;
+        }
+        ticks++;
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        // live facts for the controller
+        boolean frontBlocked = isFrontBlocked(player, currentWorld);
+        boolean supported = hasGroundSupport(player, currentWorld);
+        RegionVersion live = RegionVersion.capture(source, world, dimension,
+                coverage.requestMinX(), coverage.requestMinZ(), coverage.requestMaxX(), coverage.requestMaxZ());
+        boolean covOk = coverage.covers(ps.box());
+        boolean manual = input.pollManualTakeover();
+        var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
+                live, frontBlocked, supported, covOk, manual, System.nanoTime()));
+        lastStatus = out.note();
+        if (out.state() == NavigationExecutionController.State.RUNNING && !out.releaseInput()) {
+            input.setYaw(player, out.yawDegrees());
+            input.apply(out.forward(), out.sideways());
+        } else {
+            input.release();
+            // PAUSED: the caller may revalidate and resume; other terminal states end here.
+            if (out.state() != NavigationExecutionController.State.PAUSED) {
+                // keep state for reporting; input already released
+            }
+        }
+        return controller.isActive();
+    }
+
+    /** Client thread: pause and release input. */
+    public void pause() {
+        if (controller.state() == NavigationExecutionController.State.RUNNING) {
+            controller.pause();
+            input.release();
+            pausedNeedsRevalidate = true;
+            lastStatus = "paused";
+        }
+    }
+
+    /** Client thread: revalidates against the live region version and resumes if still valid. */
+    public boolean resume(ClientPlayerEntity player, ClientWorld currentWorld) {
+        if (controller.state() != NavigationExecutionController.State.PAUSED) return false;
+        if (player == null || currentWorld == null || currentWorld != world) {
+            abort(NavigationExecutionController.State.STALE, "world changed before resume");
+            return false;
+        }
+        RegionVersion live = RegionVersion.capture(source, world, dimension,
+                coverage.requestMinX(), coverage.requestMinZ(), coverage.requestMaxX(), coverage.requestMaxZ());
+        boolean covOk = coverage.covers(FabricPlayerStateAdapter.capture(player).box());
+        try {
+            controller.resume(live, covOk);
+        } catch (RuntimeException e) {
+            lastStatus = "resume rejected: " + e.getMessage();
+            return false;
+        }
+        if (controller.state() == NavigationExecutionController.State.RUNNING) {
+            input.begin(player);
+            pausedNeedsRevalidate = false;
+            lastStatus = "resumed";
+            return true;
+        }
+        lastStatus = controller.note();
+        return false;
+    }
+
+    public void abort(NavigationExecutionController.State target, String note) {
+        controller.abort(target, note);
+        input.release();
+        lastStatus = note;
+    }
+
+    public void stop() {
+        if (controller.state() != NavigationExecutionController.State.IDLE) {
+            controller.stop();
+        }
+        input.release();
+        lastStatus = "stopped";
+    }
+
+    /** Must be called on world change / disconnect / death: releases input immediately. */
+    public void release() {
+        input.release();
+        if (controller.isActive()) controller.abort(NavigationExecutionController.State.STALE, "released");
+    }
+
+    public PlayerInputAdapter inputAdapter() { return input; }
+    public long requestId() { return requestId; }
+    public boolean pausedNeedsRevalidate() { return pausedNeedsRevalidate; }
+
+    /** Front collision check using the live world and the real player ShapeContext. */
+    private boolean isFrontBlocked(ClientPlayerEntity player, ClientWorld w) {
+        float yawRad = (float) Math.toRadians(player.getYaw());
+        double fx = -Math.sin(yawRad), fz = Math.cos(yawRad);
+        double step = 0.55; // player half-width + margin
+        var box = player.getBoundingBox();
+        double x = player.getX() + fx * step, z = player.getZ() + fz * step;
+        var probe = box.offset(fx * step, 0, fz * step);
+        // sample a few points in front: feet and head
+        for (double y : new double[]{player.getY() + 0.1, player.getY() + 0.9, player.getY() + 1.6}) {
+            BlockPos pos = new BlockPos((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+            if (!w.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)) return true; // unknown is a risk
+            var state = w.getBlockState(pos);
+            var shape = state.getCollisionShape(w, pos, net.minecraft.block.ShapeContext.of(player));
+            if (!shape.isEmpty()) {
+                var nb = shape.getBoundingBox().offset(pos);
+                if (nb.intersects(probe)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Ground support check: a collision surface just below the player's feet. */
+    private boolean hasGroundSupport(ClientPlayerEntity player, ClientWorld w) {
+        var box = player.getBoundingBox();
+        var below = new net.minecraft.util.math.Box(box.minX + 0.05, box.minY - 0.15, box.minZ + 0.05,
+                box.maxX - 0.05, box.minY + 0.01, box.maxZ - 0.05);
+        int x0 = (int) Math.floor(below.minX), x1 = (int) Math.floor(below.maxX);
+        int y0 = (int) Math.floor(below.minY), y1 = (int) Math.floor(below.maxY);
+        int z0 = (int) Math.floor(below.minZ), z1 = (int) Math.floor(below.maxZ);
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                for (int z = z0; z <= z1; z++) {
+                    if (!w.isChunkLoaded(x >> 4, z >> 4)) return false; // unknown is not support
+                    BlockPos pos = new BlockPos(x, y, z);
+                    var shape = w.getBlockState(pos).getCollisionShape(w, pos, net.minecraft.block.ShapeContext.of(player));
+                    if (shape.isEmpty()) continue;
+                    if (shape.getBoundingBox().offset(pos).intersects(below)) return true;
+                }
+        return false;
+    }
+}

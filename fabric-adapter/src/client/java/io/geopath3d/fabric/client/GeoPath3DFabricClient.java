@@ -1,11 +1,14 @@
 package io.geopath3d.fabric.client;
 
+import io.geopath3d.fabric.FabricNavigationExecution;
 import io.geopath3d.fabric.FabricNavigationService;
 import io.geopath3d.fabric.FabricPlayerStateAdapter;
 import io.geopath3d.fabric.FabricWorldSnapshotService;
 import io.geopath3d.fabric.FabricWorldStateSource;
 import io.geopath3d.math.Vector3;
+import io.geopath3d.runtime.NavigationExecutionController;
 import io.geopath3d.runtime.PlayerState;
+import io.geopath3d.runtime.RegionVersion;
 import io.geopath3d.planning.SearchBudget;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
@@ -41,6 +44,17 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private long lastWorldChange;
     private final ClientSelfTest selfTest = new ClientSelfTest();
     private final ClientPerfHarness perf = new ClientPerfHarness();
+    private final FabricNavigationExecution execution = new FabricNavigationExecution();
+    /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
+    private boolean autoWalkEnabled = false;
+    private long lastAcceptedRequest = -1;
+    private RegionVersion lastAcceptedVersion;
+    private io.geopath3d.runtime.ChunkCoverage lastAcceptedCoverage;
+    private String lastAcceptedRevisionNote = "";
+    private long lastAcceptedContentRevision = -1;
+    /** Visual perception stays an independent optional module; never required by navigation. */
+    public enum VisualMode { OFF, ON_DEMAND, CONTINUOUS }
+    private volatile VisualMode visualMode = VisualMode.OFF;
 
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
@@ -52,25 +66,47 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
             if (source != null) source.bumpChunk(chunk.getPos().x << 4, chunk.getPos().z << 4);
         });
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                dispatcher.register(ClientCommandManager.literal("geopath")
-                        .then(ClientCommandManager.literal("goto")
-                                .then(ClientCommandManager.argument("x", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg())
-                                        .then(ClientCommandManager.argument("y", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg())
-                                                .then(ClientCommandManager.argument("z", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg())
-                                                        .executes(ctx -> {
-                                                            double x = com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(ctx, "x");
-                                                            double y = com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(ctx, "y");
-                                                            double z = com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(ctx, "z");
-                                                            startPlan(ctx.getSource().getClient(), new Vector3(x, y, z));
-                                                            return 1;
-                                                        })))))));
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            var root = ClientCommandManager.literal("geopath");
+            root.then(ClientCommandManager.literal("goto")
+                    .then(ClientCommandManager.argument("x", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg())
+                            .then(ClientCommandManager.argument("y", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg())
+                                    .then(ClientCommandManager.argument("z", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg())
+                                            .executes(ctx -> {
+                                                double x = com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(ctx, "x");
+                                                double y = com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(ctx, "y");
+                                                double z = com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(ctx, "z");
+                                                startPlan(ctx.getSource().getClient(), new Vector3(x, y, z));
+                                                return 1;
+                                            })))));
+            root.then(ClientCommandManager.literal("stop")
+                    .executes(ctx -> { stopAuto(ctx.getSource().getClient()); return 1; }));
+            root.then(ClientCommandManager.literal("resume")
+                    .executes(ctx -> { resumeAuto(ctx.getSource().getClient()); return 1; }));
+            root.then(ClientCommandManager.literal("auto")
+                    .then(ClientCommandManager.literal("on")
+                            .executes(ctx -> { autoWalkEnabled = true; send(ctx.getSource().getClient(), "auto-walk ON (observation mode still available)"); return 1; }))
+                    .then(ClientCommandManager.literal("off")
+                            .executes(ctx -> { autoWalkEnabled = false; stopAuto(ctx.getSource().getClient()); return 1; })));
+            root.then(ClientCommandManager.literal("visual")
+                    .then(ClientCommandManager.literal("off")
+                            .executes(ctx -> { visualMode = VisualMode.OFF; send(ctx.getSource().getClient(), "visual OFF"); return 1; }))
+                    .then(ClientCommandManager.literal("on_demand")
+                            .executes(ctx -> { visualMode = VisualMode.ON_DEMAND; send(ctx.getSource().getClient(), "visual ON_DEMAND (optional; not required for navigation)"); return 1; }))
+                    .then(ClientCommandManager.literal("continuous")
+                            .executes(ctx -> { visualMode = VisualMode.CONTINUOUS; send(ctx.getSource().getClient(), "visual CONTINUOUS (optional; not required for navigation)"); return 1; })));
+            dispatcher.register(root);
+        });
         WorldRenderEvents.AFTER_TRANSLUCENT.register(PathRenderer::render);
         HudOverlay.register();
     }
 
     private void onWorldChanged(ClientWorld world) {
         lastWorldChange = System.nanoTime();
+        execution.release();
+        lastAcceptedRequest = -1;
+        lastAcceptedVersion = null;
+        lastAcceptedCoverage = null;
         if (service != null) service.cancelActive();
         collection = null;
         pendingGoal = null;
@@ -102,19 +138,57 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         PathRenderer.setStatus("collecting...");
     }
 
+    private void send(MinecraftClient client, String msg) {
+        if (client != null && client.player != null) client.player.sendMessage(Text.literal("[GeoPath3D] " + msg), false);
+    }
+
+    private void stopAuto(MinecraftClient client) {
+        execution.stop();
+        PathRenderer.setStatus("stopped");
+        send(client, "auto navigation stopped; input released");
+    }
+
+    private void resumeAuto(MinecraftClient client) {
+        if (client.world == null || client.player == null) return;
+        boolean ok = execution.resume(client.player, client.world);
+        send(client, ok ? "resumed" : "resume rejected: " + execution.status());
+    }
+
     private void onClientTick(MinecraftClient client) {
         selfTest.tick(client);
         if (ClientPerfHarness.enabled()) {
             perf.tick(client);
             if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }
         }
-        if (client.world == null || client.player == null || source == null) return;
-        if (source.world() != client.world) { onWorldChanged(client.world); return; }
+        // PHASE-19: death / leaving world / dimension change must stop and release input at once.
+        if (client.world == null || client.player == null) {
+            execution.release();
+            if (source != null) onWorldChanged(null);
+            return;
+        }
+        if (client.player.isDead()) {
+            execution.release();
+            send(client, "player died; auto navigation stopped");
+        }
+        if (source == null || source.world() != client.world) { onWorldChanged(client.world); return; }
+        // Execute the current path first (auto-walk is opt-in; observation mode stays default).
+        if (execution.state() == NavigationExecutionController.State.RUNNING) {
+            execution.tick(client.player, client.world);
+            PathRenderer.setStatus("exec " + execution.state() + ": " + execution.status());
+        } else if (execution.state() == NavigationExecutionController.State.PAUSED) {
+            PathRenderer.setStatus("exec PAUSED: " + execution.status());
+        }
         if (collection == null || pendingGoal == null) return;
         // client thread: bounded slice per tick (never a full-world scan in one tick)
         boolean done = collection.collectSlice(4096);
         pendingTicks++;
         if (collection.isCancelled()) { collection = null; pendingGoal = null; return; }
+        if (!collection.isConsistent()) {
+            send(client, "collection invalidated: " + collection.inconsistency() + "; restarting");
+            // restart from the current live region
+            startPlan(client, pendingGoal);
+            return;
+        }
         if (!done) { PathRenderer.setStatus("collecting " + collection.scannedBlocks() + " blocks"); return; }
         PlayerState player = FabricPlayerStateAdapter.capture(client.player);
         FabricWorldSnapshotService doneCollection = collection;
@@ -127,9 +201,26 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
             client.execute(() -> {
                 if (client.world == null || client.player == null) return;
                 PlayerState now = FabricPlayerStateAdapter.capture(client.player);
-                var accepted = service.acceptResult(res, client.world, now,
-                        service.currentRegionVersion(doneCollection), String.valueOf(client.world.getRegistryKey()));
+                RegionVersion live = service.currentRegionVersion(doneCollection);
+                var accepted = service.acceptResult(res, client.world, now, live,
+                        String.valueOf(client.world.getRegistryKey()));
                 PathRenderer.accept(accepted, now, doneCollection);
+                if (accepted != null && accepted.usable() && accepted.requestId() == reqId) {
+                    lastAcceptedRequest = accepted.requestId();
+                    lastAcceptedVersion = live;
+                    lastAcceptedCoverage = doneCollection.coverage();
+                    lastAcceptedContentRevision = doneCollection.contentRevision();
+                    send(client, "path USABLE; " + (autoWalkEnabled ? "starting auto-walk" : "observation only (use /geopath auto on to walk)"));
+                    if (autoWalkEnabled) {
+                        boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
+                                source, live, lastAcceptedCoverage, lastAcceptedContentRevision);
+                        if (!started) {
+                            send(client, "auto-walk rejected: " + execution.status());
+                        }
+                    }
+                } else if (accepted != null) {
+                    send(client, "path " + accepted.status() + ": " + accepted.note());
+                }
             });
         });
     }

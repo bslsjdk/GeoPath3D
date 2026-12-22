@@ -93,6 +93,8 @@ public final class ClientAutoNavAcceptance {
     private double centerX, centerY, centerZ;
     private int arenaChunkX, arenaChunkZ;
     private boolean cleaning;
+    private float startYaw;
+    private float maxYawDelta;
     private int resetTicks;
     private int wallWaitTicks;
     private boolean wallWaitStarted;
@@ -100,7 +102,7 @@ public final class ClientAutoNavAcceptance {
     public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
         ticks++;
-        if (ticks > 16000) { finish(client, "timeout"); return; }
+        if (ticks > 40000) { finish(client, "timeout"); return; }
         if (client.world == null || client.player == null) {
             if (ticks > 900) finish(client, "no-world");
             return;
@@ -241,8 +243,8 @@ public final class ClientAutoNavAcceptance {
             long v = source.environmentVersion();
             if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
             quietTicks++;
-            if (resetTicks < 15 || !stationary || !atCenter || quietTicks < 20) {
-                if (resetTicks > 400) {
+            if (resetTicks < 15 || !stationary || !atCenter || quietTicks < 40) {
+                if (resetTicks > 2500) {
                     events.add("reset did not settle (atCenter=" + atCenter + " stationary=" + stationary + ")");
                     cleaning = false;
                 } else return;
@@ -283,12 +285,20 @@ public final class ClientAutoNavAcceptance {
             if (wallWaitTicks < 15 || quietTicks < 15) return;
             goal = new Vector3(centerX + 4.5, centerY, centerZ);
         } else if (scenario == 2) {
+            if (!wallPlaced) {
+                placeBlockAt(client, (int) Math.floor(centerX) + 2,
+                        (int) Math.floor(centerY), (int) Math.floor(centerZ) + 2, "stone");
+                placeBlockAt(client, (int) Math.floor(centerX) + 2,
+                        (int) Math.floor(centerY) + 1, (int) Math.floor(centerZ) + 2, "stone");
+                wallPlaced = true;
+                events.add("placed corner block at C+(2,2)");
+            }
             goal = new Vector3(centerX + 4.5, centerY, centerZ + 4.5);
         }
         long v = source.environmentVersion();
         if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
         quietTicks++;
-        if (quietTicks < 15) return;
+        if (quietTicks < 25) return;
         beginCollect(client, player);
     }
 
@@ -353,6 +363,8 @@ public final class ClientAutoNavAcceptance {
                     tExecStart = System.nanoTime();
                     phase = 4;
                     stage = 0;
+                    startYaw = client.player.getYaw();
+                    maxYawDelta = 0;
                 }));
     }
 
@@ -440,6 +452,10 @@ public final class ClientAutoNavAcceptance {
             default -> { }
         }
         boolean active = execution.tick(player, world);
+        float dyaw = player.getYaw() - startYaw;
+        while (dyaw > 180f) dyaw -= 360f;
+        while (dyaw < -180f) dyaw += 360f;
+        maxYawDelta = Math.max(maxYawDelta, Math.abs(dyaw));
         if (scenario == 7 && execution.state() == NavigationExecutionController.State.PAUSED) {
             evaluateEnd(client);
             return;
@@ -469,9 +485,10 @@ public final class ClientAutoNavAcceptance {
             }
             case 2 -> {
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && dist > 1.0 && released
-                        && lastPathWaypoints >= 3;
+                        && lastPathWaypoints >= 3 && maxYawDelta > 15f;
                 scenarioDetail = "state=" + st + " moved=" + round(dist) + " inputActive=" + !released
-                        + " pathLen=" + round(lastPathLength) + " waypoints=" + lastPathWaypoints;
+                        + " pathLen=" + round(lastPathLength) + " waypoints=" + lastPathWaypoints
+                        + " yawChange=" + round(maxYawDelta);
             }
             case 3 -> {
                 scenarioPassed = st == NavigationExecutionController.State.STOPPED

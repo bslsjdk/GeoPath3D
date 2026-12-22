@@ -139,7 +139,7 @@ Fabric 新增：`PlayerInputAdapter`、`FabricNavigationExecution`、`ClientAuto
 ## 11. CI
 
 `.github/workflows/fabric-client-autonav.yml`：`autonav`、`acceptance`、`execperf` 三个真实客户端 job。
-最近一次 bootstrap 推送（77dbb0f）全部 success：build、benchmark、benchmark-phase2、mc-adapter、fabric-adapter、fabric-client-selftest、fabric-client-autonav（三 job）。
+代码提交 77dbb0f 与报告提交 53cfe88 的 bootstrap 推送均全部 success：build、benchmark、benchmark-phase2、mc-adapter、fabric-adapter、fabric-client-selftest、fabric-client-autonav（autonav / acceptance / execperf 三 job）。
 
 ## 12. 五类判断
 

@@ -759,40 +759,47 @@ public final class ClientPhase20Acceptance {
 
     private void doStairsSupport(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         if (setupTicks == 1) {
-            placeBlock(client, arenaX(3), arenaY() - 1, arenaZ(3), "stone_stairs");
+            // place the stair ON the floor (block y = arenaY) so its top face is at arenaY+1
+            placeBlock(client, arenaX(3), arenaY(), arenaZ(3), "stone_stairs");
             setupTicks = 2;
             return;
         }
         if (setupTicks < 20) { setupTicks++; return; }
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
         source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
-        Shape3D shape = source.collisionShapeAt(arenaX(3), arenaY() - 1, arenaZ(3));
+        Shape3D shape = source.collisionShapeAt(arenaX(3), arenaY(), arenaZ(3));
         boolean compound = shape instanceof io.geopath3d.geometry.CompoundShape;
         // the source returns world-space boxes; convert the real sub-shapes back to block space
-        double bx = arenaX(3), by = arenaY() - 1, bz = arenaZ(3);
+        double bx = arenaX(3), by = arenaY(), bz = arenaZ(3);
         double ux = 0.5, uz = 0.5;
+        double gx = 0.5, gz = 0.5;
         boolean found = false;
         if (shape instanceof io.geopath3d.geometry.CompoundShape c) {
             for (Shape3D child : c.children()) {
                 var b = child.localBounds();
                 if (b.maxY() - by > 0.75) {
-                    ux = ((b.minX() + b.maxX()) / 2.0) - bx;
-                    uz = ((b.minZ() + b.maxZ()) / 2.0) - bz;
+                    double lx0 = b.minX() - bx, lx1 = b.maxX() - bx;
+                    double lz0 = b.minZ() - bz, lz1 = b.maxZ() - bz;
+                    ux = (lx0 + lx1) / 2.0;
+                    uz = (lz0 + lz1) / 2.0;
+                    // gap probe: over the lower half, footprint (0.6 wide) must NOT overlap the upper step
+                    if (lx1 <= 0.5 + 1e-6) gx = 0.85; else if (lx0 >= 0.5 - 1e-6) gx = 0.15;
+                    if (lz1 <= 0.5 + 1e-6) gz = 0.85; else if (lz0 >= 0.5 - 1e-6) gz = 0.15;
                     found = true;
                 }
             }
         }
-        PlayerState a = PlayerState.ofMinecraftFeet(arenaX(3) + ux, arenaY(), arenaZ(3) + uz,
+        // feet at the stair top face (arenaY + 1)
+        PlayerState onStep = PlayerState.ofMinecraftFeet(arenaX(3) + ux, arenaY() + 1, arenaZ(3) + uz,
                 0.6, 1.8, true, false, false, false, false, false);
-        // mirrored point lies over the lower half (air at y = arenaY)
-        PlayerState b = PlayerState.ofMinecraftFeet(arenaX(3) + (1.0 - ux), arenaY(), arenaZ(3) + (1.0 - uz),
+        PlayerState overGap = PlayerState.ofMinecraftFeet(arenaX(3) + gx, arenaY() + 1, arenaZ(3) + gz,
                 0.6, 1.8, true, false, false, false, false, false);
-        boolean sa = LocalSupportQuery.isSupported(source, a);
-        boolean sb = LocalSupportQuery.isSupported(source, b);
-        boolean exactlyOne = sa != sb;
-        scenarioPassed = compound && found && exactlyOne;
+        boolean sa = LocalSupportQuery.isSupported(source, onStep);
+        boolean sb = LocalSupportQuery.isSupported(source, overGap);
+        scenarioPassed = compound && found && sa && !sb;
         scenarioDetail = "compound=" + compound + " upperStep=(" + round(ux) + "," + round(uz)
-                + ") supportOnStep=" + sa + " supportOverGap=" + sb
+                + ") gapProbe=(" + round(gx) + "," + round(gz) + ")"
+                + " supportOnStep=" + sa + " supportOverLowerHalf=" + sb
                 + " (enclosing box would cover both)";
         recordResult(client);
         nextScenario(client);

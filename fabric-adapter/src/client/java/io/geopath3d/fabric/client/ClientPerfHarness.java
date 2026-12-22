@@ -1,6 +1,8 @@
 package io.geopath3d.fabric.client;
 
-import io.geopath3d.environment.EnvironmentSnapshot;
+import io.geopath3d.collision.ContactPolicy;
+import io.geopath3d.collision.ContinuousCollisionDetector;
+import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.fabric.FabricNavigationService;
 import io.geopath3d.fabric.FabricPlayerStateAdapter;
 import io.geopath3d.fabric.FabricWorldSnapshotService;
@@ -8,9 +10,9 @@ import io.geopath3d.fabric.FabricWorldStateSource;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.movement.SupportModel;
 import io.geopath3d.planning.SearchBudget;
-import io.geopath3d.runtime.IncrementalSnapshotCollector;
-import io.geopath3d.runtime.MinecraftWorldSnapshotProvider;
+import io.geopath3d.runtime.MinecraftPlayerProfiles;
 import io.geopath3d.runtime.PlayerState;
+import io.geopath3d.validation.PathValidator;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.world.ClientWorld;
 
@@ -21,12 +23,13 @@ import java.util.List;
 
 /**
  * PHASE-18 real-client performance harness. Enabled with -Dgeopath3d.perf=1. Runs inside the
- * actual Minecraft 1.21.1 Fabric client on the client thread (collection) and the planner thread
- * (pure computation), measures the real pipeline at the configured render distance, and writes
- * P50/P95/P99, per-tick collection time, stage timings, and memory to a JSON file.
+ * actual Minecraft 1.21.1 Fabric client at the configured render distance:
+ *  - client thread: incremental snapshot collection in bounded per-tick slices;
+ *  - worker thread: planning and validation on the immutable snapshot;
+ *  - client thread: final accept gate (not timed here).
+ * Writes P50/P95/P99, per-slice collection time, stage timings and heap to a JSON file.
  *
- * Not a fixture and not an ARM64 synthetic benchmark: this only produces data when a real client
- * runs it. If the client cannot start (e.g. headless GL failure), no data is produced.
+ * Not a fixture and not an ARM64 synthetic benchmark: data only exists when a real client runs it.
  */
 public final class ClientPerfHarness {
     public static boolean enabled() { return System.getProperty("geopath3d.perf") != null; }
@@ -38,63 +41,71 @@ public final class ClientPerfHarness {
     private final List<Long> supportIndexNanos = new ArrayList<>();
     private final List<Long> validateNanos = new ArrayList<>();
     private int runs = 0;
-    private int targetRuns = 5;
-    private long worldSeed;
+    private final int targetRuns = 5;
+    private int state = 0; // 0=idle, 1=collecting, 2=planning
+    private long e0;
+    private FabricNavigationService service;
+    private FabricWorldSnapshotService collection;
+    private PlayerState player;
     private String status = "init";
+    private long peakUsed = 0;
 
     public void tick(MinecraftClient client) {
-        if (!enabled()) return;
+        if (!enabled() || state == 2) return;
         if (runs >= targetRuns) return;
         if (client.world == null || client.player == null) return;
         ClientWorld world = client.world;
         int cx = (int) Math.floor(client.player.getX()) >> 4;
         int cz = (int) Math.floor(client.player.getZ()) >> 4;
         if (!world.isChunkLoaded(cx, cz)) return;
-        // One measured run per invocation of this method, then sleep a few ticks between runs.
         try {
-            FabricWorldStateSource source = new FabricWorldStateSource(world, true);
-            source.setPlayerContext(net.minecraft.block.ShapeContext.of(client.player));
-            PlayerState player = FabricPlayerStateAdapter.capture(client.player);
-            if (!player.groundNavigationEligible()) { status = "player-ineligible"; return; }
-            // Region: render-distance-4 loaded area around the player (capped to loaded chunks).
-            int r = 4 * 16; // 64 blocks
-            int minX = (int) Math.floor(player.x()) - r, maxX = (int) Math.floor(player.x()) + r;
-            int minZ = (int) Math.floor(player.z()) - r, maxZ = (int) Math.floor(player.z()) + r;
-            int minY = (int) Math.floor(player.y()) - 8;
-            int maxY = (int) Math.floor(player.y()) + 8;
-            long e0 = System.nanoTime();
-            IncrementalSnapshotCollector c = new IncrementalSnapshotCollector(source, world,
-                    String.valueOf(world.getRegistryKey()), minX, minY, minZ, maxX, maxY, maxZ, 4096);
-            long s0;
-            do {
-                s0 = System.nanoTime();
-                c.collectSlice(4096);
+            if (state == 0) {
+                service = new FabricNavigationService();
+                player = FabricPlayerStateAdapter.capture(client.player);
+                if (!player.groundNavigationEligible()) { status = "player-ineligible"; return; }
+                int r = 4 * 16; // render distance 4 = 64 blocks around the player
+                int px = (int) Math.floor(player.x()), pz = (int) Math.floor(player.z());
+                int minX = px - r, maxX = px + r, minZ = pz - r, maxZ = pz + r;
+                int minY = (int) Math.floor(player.y()) - 8;
+                int maxY = (int) Math.floor(player.y()) + 8;
+                collection = service.startCollection(new FabricWorldStateSource(world, true),
+                        minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096, client.player);
+                e0 = System.nanoTime();
+                state = 1;
+                return;
+            }
+            if (state == 1) {
+                long s0 = System.nanoTime();
+                boolean done = collection.collectSlice(4096);
                 sliceNanos.add(System.nanoTime() - s0);
-            } while (!c.isComplete());
-            long snap0 = System.nanoTime();
-            IncrementalSnapshotCollector.SnapshotResult snap = c.build();
-            snapshotNanos.add(System.nanoTime() - snap0);
-            long sup0 = System.nanoTime();
-            SupportModel sm = new SupportModel(new io.geopath3d.environment.CollisionWorld(snap.snapshot()),
-                    io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
-            sm.isSupported(io.geopath3d.runtime.MinecraftPlayerProfiles.fromState(player), player.feet());
-            supportIndexNanos.add(System.nanoTime() - sup0);
-            Vector3 goal = new Vector3(player.x() + 8.5, player.y(), player.z() + 0.5);
-            long p0 = System.nanoTime();
-            var res = new FabricNavigationService()
-                    .submit(new FabricWorldSnapshotService(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096),
-                            player, goal, 0.5, SearchBudget.of(30_000_000_000L, 3_000_000, 50_000_000, 3_000_000, 3_000_000))
-                    .get();
-            planNanos.add(System.nanoTime() - p0);
-            e2eNanos.add(System.nanoTime() - e0);
-            runs++;
-            if (res != null && res.path() != null) {
-                long v0 = System.nanoTime();
-                new io.geopath3d.validation.PathValidator(
-                        new io.geopath3d.environment.CollisionWorld(snap.snapshot()),
-                        new io.geopath3d.collision.ContinuousCollisionDetector(),
-                        io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING).validate(res.path());
-                validateNanos.add(System.nanoTime() - v0);
+                if (!done) return;
+                long snap0 = System.nanoTime();
+                var built = collection.buildResult();
+                snapshotNanos.add(System.nanoTime() - snap0);
+                long sup0 = System.nanoTime();
+                SupportModel sm = new SupportModel(new CollisionWorld(built.snapshot()), ContactPolicy.ALLOW_TOUCHING);
+                sm.isSupported(MinecraftPlayerProfiles.fromState(player), player.feet());
+                supportIndexNanos.add(System.nanoTime() - sup0);
+                Vector3 goal = new Vector3(player.x() + 4.5, player.y(), player.z() + 0.5);
+                long p0 = System.nanoTime();
+                state = 2;
+                service.submit(collection, player, goal, 0.5,
+                        SearchBudget.of(30_000_000_000L, 3_000_000, 50_000_000, 3_000_000, 3_000_000))
+                        .thenAccept(res -> client.execute(() -> {
+                            planNanos.add(System.nanoTime() - p0);
+                            e2eNanos.add(System.nanoTime() - e0);
+                            if (res != null && res.path() != null) {
+                                long v0 = System.nanoTime();
+                                new PathValidator(new CollisionWorld(built.snapshot()),
+                                        new ContinuousCollisionDetector(), ContactPolicy.ALLOW_TOUCHING)
+                                        .validate(res.path());
+                                validateNanos.add(System.nanoTime() - v0);
+                            }
+                            runs++;
+                            peakUsed = Math.max(peakUsed, Runtime.getRuntime().totalMemory()
+                                    - Runtime.getRuntime().freeMemory());
+                            state = 0;
+                        }));
             }
         } catch (Throwable t) {
             status = "error: " + t;
@@ -121,7 +132,7 @@ public final class ClientPerfHarness {
             w.println("  \"e2eP50Ms\": " + pct(e2eNanos, 0.5) + ",");
             w.println("  \"e2eP95Ms\": " + pct(e2eNanos, 0.95) + ",");
             w.println("  \"e2eP99Ms\": " + pct(e2eNanos, 0.99) + ",");
-            w.println("  \"peakHeapUsedBytes\": " + Runtime.getRuntime().totalMemory() + ",");
+            w.println("  \"peakHeapUsedBytes\": " + peakUsed + ",");
             w.println("  \"maxHeapBytes\": " + Runtime.getRuntime().maxMemory());
             w.println("}");
         } catch (Exception ignored) { }

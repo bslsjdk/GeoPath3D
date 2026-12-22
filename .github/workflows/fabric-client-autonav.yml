@@ -136,6 +136,7 @@ jobs:
           name: fabric-client-acceptance
           path: |
             fabric-adapter/build/acceptance.json
+            fabric-adapter/build/acceptance.json.progress
             fabric-adapter/run/logs/latest.log
             /tmp/client-acceptance.log
             /tmp/server.log

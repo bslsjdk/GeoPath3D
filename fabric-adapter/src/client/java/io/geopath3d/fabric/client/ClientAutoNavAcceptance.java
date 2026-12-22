@@ -107,6 +107,7 @@ public final class ClientAutoNavAcceptance {
     private float startYaw;
     private float maxYawDelta;
     private int resetTicks;
+    private int quietWaits;
     private int wallWaitTicks;
     private boolean wallWaitStarted;
 
@@ -114,9 +115,12 @@ public final class ClientAutoNavAcceptance {
         if (!enabled() || finished) return;
         ticks++;
         if (ticks % 200 == 0) {
+            String msg = ticks + " phase=" + phase + " scenario=" + (scenario < NAMES.length ? NAMES[scenario] : "done")
+                    + " cleaning=" + cleaning + " resetTicks=" + resetTicks + " quiet=" + quietTicks
+                    + " ev=" + (source == null ? -1 : source.environmentVersion());
+            System.out.println("[GeoPath3D][acceptance] " + msg);
             try (FileWriter fw = new FileWriter(System.getProperty("geopath3d.acceptance.out", "acceptance.json") + ".progress", true)) {
-                fw.write(ticks + " phase=" + phase + " scenario=" + (scenario < NAMES.length ? NAMES[scenario] : "done")
-                        + " cleaning=" + cleaning + " resetTicks=" + resetTicks + " quiet=" + quietTicks + "\n");
+                fw.write(msg + "\n");
             } catch (Exception ignored) { }
         }
         if (ticks > 12000) { finish(client, "timeout"); return; }
@@ -230,6 +234,7 @@ public final class ClientAutoNavAcceptance {
         cleaning = true;
         resetTicks = 0;
         quietTicks = 0;
+        quietWaits = 0;
         quietSinceVersion = -1;
         wallWaitStarted = false;
         wallWaitTicks = 0;
@@ -314,9 +319,10 @@ public final class ClientAutoNavAcceptance {
             goal = new Vector3(centerX + 4.5, centerY, centerZ + 4.5);
         }
         long v = source.environmentVersion();
-        if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
+        if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; quietWaits = 0; }
         quietTicks++;
-        if (quietTicks < 25) return;
+        quietWaits++;
+        if (quietTicks < 25 && quietWaits < 400) return;
         beginCollect(client, player);
     }
 

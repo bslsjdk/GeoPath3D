@@ -291,10 +291,12 @@ public final class ContinuousCollisionDetector {
                 }
             }
             C -= radius*radius;
-            double[] ev = solveInterval(A, B, C, ta, tb);
-            if (ev == null) continue;
-            double tHit = ev[0];
-            boolean penetrating = ev[1] > 0.5;
+            IntervalSolve iv = solveInterval(A, B, C, ta, tb);
+            if (iv.status == IntervalSolveStatus.NO_ROOT) continue;
+            if (iv.status == IntervalSolveStatus.NUMERICALLY_UNCERTAIN)
+                return SweepResult.unsupported("sphere-box interval numerically uncertain: " + iv.reason);
+            double tHit = iv.t;
+            boolean penetrating = iv.penetrating;
             if (tHit < bestT || (tHit == bestT && penetrating && !bestPenetrating)) {
                 bestT = tHit; bestPenetrating = penetrating;
                 Vector3 cHit = center.add(translation.scale(tHit));
@@ -310,60 +312,109 @@ public final class ContinuousCollisionDetector {
         return SweepResult.hit(bestT, bestPenetrating ? bestT : Double.NaN, bestNormal);
     }
 
+    // ---- PHASE-14: explicit interval-solve status (no silent NO_ROOT on numerical ambiguity) ----
+    private enum IntervalSolveStatus { NO_ROOT, ROOT_FOUND, NUMERICALLY_UNCERTAIN }
+    private static final class IntervalSolve {
+        final IntervalSolveStatus status;
+        final double t;
+        final boolean penetrating;
+        final String reason;
+        final double residual;
+        IntervalSolve(IntervalSolveStatus s, double t, boolean p, String r, double res) {
+            status=s; this.t=t; penetrating=p; reason=r; residual=res;
+        }
+        static IntervalSolve uncertain(String why) {
+            return new IntervalSolve(IntervalSolveStatus.NUMERICALLY_UNCERTAIN, Double.NaN, false, why, Double.NaN);
+        }
+        static IntervalSolve noRoot() {
+            return new IntervalSolve(IntervalSolveStatus.NO_ROOT, Double.NaN, false, null, Double.NaN);
+        }
+    }
+
     /**
-     * Earliest t in [lo,hi] with A t^2 + B t + C <= 0 (A>=0). Returns {t, penetrationFlag}
-     * (flag=1 if F<0 somewhere in the interval) or null if F>0 throughout. Uses a stable
-     * quadratic (q-form) to avoid cancellation. Numerical ambiguity -> null (no false hit).
+     * Earliest t in [lo,hi] with F(t)=A t^2+B t+C <= 0 (A>=0), with EXPLICIT numeric status.
+     * NO_ROOT only when reliably proven F>0; ROOT_FOUND only after residual verification;
+     * NUMERICALLY_UNCERTAIN otherwise (caller must propagate as UNSUPPORTED, never NO_CONTACT).
      */
-    private double[] solveInterval(double A, double B, double C, double lo, double hi) {
-        double maxCoef = Math.max(1.0, Math.max(Math.abs(A), Math.max(Math.abs(B), Math.abs(C))));
-        double zero = 1e-13 * maxCoef;
+    private IntervalSolve solveInterval(double A, double B, double C, double lo, double hi) {
+        if (!Double.isFinite(A) || !Double.isFinite(B) || !Double.isFinite(C)
+                || !Double.isFinite(lo) || !Double.isFinite(hi))
+            return IntervalSolve.uncertain("non-finite coefficients/bounds");
+        double scale = Math.max(1.0, Math.max(Math.abs(A), Math.max(Math.abs(B), Math.abs(C))));
+        // scale-normalised coefficients: detect overflow in B^2 and 4AC
+        double aN=A/scale, bN=B/scale, cN=C/scale;
+        double zero = 1e-13; // on normalised coefficients
+        double normLo=lo/Math.max(1.0,Math.abs(hi)); // keep residual check scale-aware
         double[] roots = new double[2];
         int nr;
-        if (Math.abs(A) <= zero) {
-            // linear (or constant)
-            if (Math.abs(B) <= zero) {
-                // constant: F<=0 everywhere or nowhere
-                if (C <= zero) {
-                    boolean pen = C < -zero;
-                    return new double[]{lo, pen ? 1 : 0};
+        if (Math.abs(aN) <= zero) {
+            if (Math.abs(bN) <= zero) {
+                if (cN <= zero) {
+                    // F(t)=C<=0 throughout this interval (centre inside/on box on all axes):
+                    // this is a whole-interval overlap, NOT a root of a quadratic. No residual check.
+                    boolean pen = cN < -zero;
+                    return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, lo, pen, null, C);
                 }
-                return null;
+                return IntervalSolve.noRoot();
             }
             double r = -C / B;
+            if (!Double.isFinite(r)) return IntervalSolve.uncertain("linear root non-finite");
             nr = 1; roots[0] = r;
         } else {
-            double disc = B*B - 4*A*C;
-            if (disc < -zero * maxCoef) return null; // no real root, F>0 (A>0)
-            if (Math.abs(disc) <= zero * maxCoef) {
-                double r = -B / (2*A);  // double root: pure tangency
+            double disc = bN*bN - 4*aN*cN;
+            if (!Double.isFinite(disc)) return IntervalSolve.uncertain("discriminant overflow");
+            if (disc < -zero) return IntervalSolve.noRoot(); // reliably no real root, F>0 (A>0)
+            if (Math.abs(disc) <= zero) {
+                double r = -B / (2*A); // near-double root
+                if (!Double.isFinite(r)) return IntervalSolve.uncertain("double root non-finite");
                 nr = 2; roots[0] = roots[1] = r;
             } else {
                 double sq = Math.sqrt(disc);
-                double q = -0.5 * (B + (B >= 0 ? sq : -sq));
-                double r1 = q / A, r2 = C / q;
-                if (r1 > r2) { double tmp = r1; r1 = r2; r2 = tmp; }
-                roots[0] = r1; roots[1] = r2; nr = 2;
+                double q = -0.5 * (bN + (bN >= 0 ? sq : -sq));
+                if (q == 0 || !Double.isFinite(q)) return IntervalSolve.uncertain("degenerate q");
+                double r1 = (q) / aN, r2 = (cN) / q;
+                if (!Double.isFinite(r1) || !Double.isFinite(r2))
+                    return IntervalSolve.uncertain("quadratic root non-finite");
+                if (r1 > r2) { double tmp=r1; r1=r2; r2=tmp; }
+                roots[0]=r1; roots[1]=r2; nr=2;
             }
         }
+        double spanTol = 1e-12 * Math.max(1.0, Math.abs(hi-lo));
         if (nr == 1) {
-            // A~0 linear: F<=0 for t>=r if B>0, t<=r if B<0
-            boolean pen = false;
+            boolean pen;
             double tHit;
-            if (B > 0) { tHit = Math.max(lo, roots[0]); pen = hi > roots[0] + zero; }
-            else { tHit = Math.min(hi, roots[0]); pen = lo < roots[0] - zero; }
-            if (tHit < lo - 1e-12 || tHit > hi + 1e-12) return null;
-            if (!pen && Math.abs(tHit - roots[0]) > 1e-12) return null;
-            return new double[]{Math.max(lo, Math.min(hi, tHit)), pen ? 1 : 0};
+            if (B > 0) { tHit = Math.max(lo, roots[0]); pen = hi > roots[0] + spanTol; }
+            else { tHit = Math.min(hi, roots[0]); pen = lo < roots[0] - spanTol; }
+            if (tHit < lo - spanTol || tHit > hi + spanTol)
+                return IntervalSolve.noRoot(); // root outside interval
+            if (!pen && Math.abs(tHit - roots[0]) > spanTol)
+                return IntervalSolve.uncertain("linear root/interval mismatch");
+            return verify(Math.max(lo, Math.min(hi, tHit)), pen, A, B, C, scale, lo, hi, "linear");
         }
-        // double root / two roots: F<=0 on [r1,r2] (or just at r for double root)
-        double r1 = roots[0], r2 = roots[1];
+        double r1=roots[0], r2=roots[1];
         double enter = Math.max(lo, r1), exit = Math.min(hi, r2);
-        if (exit < enter - 1e-12 * maxCoef) return null;
-        boolean pen = exit - enter > 1e-12 * maxCoef;
+        if (exit < enter - spanTol) return IntervalSolve.noRoot();
+        boolean pen = exit - enter > spanTol;
         double tHit = Math.max(lo, Math.min(hi, r1));
-        if (tHit < lo - 1e-12 || tHit > hi + 1e-12) return null;
-        return new double[]{tHit, pen ? 1 : 0};
+        if (tHit < lo - spanTol || tHit > hi + spanTol)
+            return IntervalSolve.uncertain("quadratic root/interval mismatch");
+        return verify(tHit, pen, A, B, C, scale, lo, hi, "quadratic");
+    }
+
+    /** Residual check: R(t)=A t^2+B t+C must be within tolerance of 0 for a found root. */
+    private IntervalSolve verify(double t, boolean pen, double A, double B, double C,
+                                 double scale, double lo, double hi, String kind) {
+        double R = A*t*t + B*t + C;
+        if (!Double.isFinite(R)) return IntervalSolve.uncertain("residual non-finite (" + kind + ")");
+        // If t is the interval start and F<0 there, the interval began already overlapping;
+        // t is a boundary (not a quadratic root) so a nonzero residual is legal. The earliest
+        // true contact is reported by an earlier interval. Accept without residual check.
+        if (Math.abs(t - lo) <= 1e-12 * Math.max(1.0, Math.abs(lo)) && R < 0)
+            return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, t, true, null, R);
+        double tolerance = 1e-9 * scale * Math.max(1.0, t*t + Math.abs(t) + 1.0);
+        if (Math.abs(R) > tolerance)
+            return IntervalSolve.uncertain("residual too large: " + R + " tol=" + tolerance + " (" + kind + ")");
+        return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, t, pen, null, R);
     }
 
     private static boolean finiteV(Vector3 v) {

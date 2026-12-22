@@ -20,35 +20,39 @@ jobs:
           java-version: '21'
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Install Xvfb and Mesa software GL
+      - name: Install Xvfb, Mesa software GL and narrator native libs
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
       - name: Create a singleplayer world with the Fabric server
         run: |
           set -euo pipefail
           mkdir -p fabric-adapter/run
           echo "eula=true" > fabric-adapter/run/eula.txt
           (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/server.log 2>&1 &) || true
-          for i in $(seq 1 90); do
+          for i in $(seq 1 120); do
             if grep -q 'Done (' /tmp/server.log 2>/dev/null; then break; fi
             sleep 2
           done
           grep -q 'Done (' /tmp/server.log || { tail -50 /tmp/server.log; exit 1; }
           pkill -f 'fabric-adapter' || true
-          sleep 3
-          ls fabric-adapter/run/world || { echo "no world generated"; exit 1; }
+          sleep 5
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls fabric-adapter/run/saves/world/level.dat || { echo "no world generated"; exit 1; }
       - name: Run the client self-test under Xvfb
         run: |
           set -euo pipefail
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=4.5
-          timeout 900 xvfb-run -a -s "-screen 0 1280x720x24" \
+          timeout 700 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew -p fabric-adapter runClient --no-daemon \
               --args="--quickPlaySingleplayer world" \
-              -Dgeopath3d.selftest=1 \
-              -Dgeopath3d.selftest.out=fabric-adapter/build/selftest.json \
-            || { echo "runClient failed"; tail -100 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }
+              -Pselftest=1 \
+            || { echo "runClient failed"; tail -120 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }
           echo "=== selftest.json ==="
           cat fabric-adapter/build/selftest.json 2>/dev/null || cat fabric-adapter/run/selftest.json 2>/dev/null || { echo "no selftest output"; exit 1; }
       - name: Upload client test artifacts

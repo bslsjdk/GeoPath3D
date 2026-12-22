@@ -52,7 +52,15 @@ loom {
         client {
             client()
             ideConfigGenerated = false
-            vmArgs '-Dgeopath3d.selftest=1'
+            // Forward the opt-in self-test / perf switches to the launched client JVM.
+            if (project.findProperty('selftest') != null) {
+                property 'geopath3d.selftest', '1'
+                property 'geopath3d.selftest.out', "${projectDir}/build/selftest.json"
+            }
+            if (project.findProperty('perf') != null) {
+                property 'geopath3d.perf', '1'
+                property 'geopath3d.perf.out', "${projectDir}/build/perf.json"
+            }
         }
     }
 }

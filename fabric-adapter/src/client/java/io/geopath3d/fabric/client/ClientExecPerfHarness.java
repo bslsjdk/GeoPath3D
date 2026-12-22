@@ -189,7 +189,7 @@ public final class ClientExecPerfHarness {
                 arenaX - 8, arenaZ - 8, arenaX + 12, arenaZ + 8);
         versionCheckNanos.add(System.nanoTime() - v0);
         // Last run: place a block on the path corridor at tick 5 and measure detection latency.
-        if (runs == targetRuns && stage == 0 && execTicks >= 5) {
+        if (runs == targetRuns - 1 && stage == 0 && execTicks >= 5) {
             int bx = arenaX + 2, bz = arenaZ;
             placeBlock(client, bx, arenaY, bz, "stone");
             placeBlock(client, bx, arenaY + 1, bz, "stone");

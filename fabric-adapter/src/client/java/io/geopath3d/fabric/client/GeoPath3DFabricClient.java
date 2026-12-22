@@ -40,6 +40,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private int pendingTicks;
     private long lastWorldChange;
     private final ClientSelfTest selfTest = new ClientSelfTest();
+    private final ClientPerfHarness perf = new ClientPerfHarness();
 
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
@@ -103,6 +104,10 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
 
     private void onClientTick(MinecraftClient client) {
         selfTest.tick(client);
+        if (ClientPerfHarness.enabled()) {
+            perf.tick(client);
+            if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }
+        }
         if (client.world == null || client.player == null || source == null) return;
         if (source.world() != client.world) { onWorldChanged(client.world); return; }
         if (collection == null || pendingGoal == null) return;

@@ -1,4 +1,4 @@
-package io.geopath3d.mc;
+package io.geopath3d.runtime;
 
 /** Chunk coordinate key (16x16 columns). */
 public record ChunkKey(int x, int z) {

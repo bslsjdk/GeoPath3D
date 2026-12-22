@@ -1,4 +1,4 @@
-package io.geopath3d.mc;
+package io.geopath3d.runtime;
 
 import io.geopath3d.api.GeoPath3D;
 import io.geopath3d.api.PlannerRequest;

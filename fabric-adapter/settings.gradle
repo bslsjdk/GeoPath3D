@@ -1,0 +1,9 @@
+// fabric-adapter is its own Gradle build (run with -p fabric-adapter). It uses Fabric Loom
+// and is intentionally separate from the core build so the core stays Minecraft-free.
+pluginManagement {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        gradlePluginPortal()
+    }
+}
+rootProject.name = 'geopath3d-fabric-adapter'

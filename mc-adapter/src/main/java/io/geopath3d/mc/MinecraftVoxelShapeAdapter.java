@@ -1,4 +1,5 @@
 package io.geopath3d.mc;
+import io.geopath3d.runtime.MinecraftWorldSnapshotProvider;
 
 import io.geopath3d.geometry.AABB;
 import io.geopath3d.geometry.BoxShape;

@@ -1,4 +1,7 @@
 package io.geopath3d.mc;
+import io.geopath3d.runtime.MinecraftWorldSnapshotProvider;
+import io.geopath3d.runtime.ChunkCoverage;
+import io.geopath3d.runtime.WorldStateSource;
 
 import io.geopath3d.geometry.AABB;
 import net.minecraft.world.level.block.Blocks;

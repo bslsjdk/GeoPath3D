@@ -1,4 +1,4 @@
-package io.geopath3d.mc;
+package io.geopath3d.runtime;
 
 /**
  * Game-side world access used by the snapshot provider. Deliberately independent of concrete

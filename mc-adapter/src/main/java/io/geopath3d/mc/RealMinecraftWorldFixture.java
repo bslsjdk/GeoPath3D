@@ -1,4 +1,5 @@
 package io.geopath3d.mc;
+import io.geopath3d.runtime.WorldStateSource;
 
 import io.geopath3d.geometry.Shape3D;
 import net.minecraft.SharedConstants;

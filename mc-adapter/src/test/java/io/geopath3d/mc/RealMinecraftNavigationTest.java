@@ -1,4 +1,7 @@
 package io.geopath3d.mc;
+import io.geopath3d.runtime.MinecraftNavigationLoop;
+import io.geopath3d.runtime.PlayerState;
+import io.geopath3d.runtime.WorldStateSource;
 
 import io.geopath3d.collision.ContactPolicy;
 import io.geopath3d.math.Vector3;

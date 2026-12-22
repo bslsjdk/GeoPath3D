@@ -16,7 +16,6 @@ import io.geopath3d.planning.*;
 import io.geopath3d.runtime.*;
 import io.geopath3d.validation.PathValidator;
 import io.geopath3d.validation.ValidationResult;
-import net.minecraft.block.ShapeContext;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 
@@ -84,9 +83,10 @@ public final class FabricNavigationService {
         this.boundWorld = source.world();
         this.worldIdentity = System.identityHashCode(source.world());
         this.dimension = String.valueOf(source.world().getRegistryKey());
-        source.setPlayerContext(ShapeContext.of(player));
-        return new FabricWorldSnapshotService(source, minX, minY, minZ, maxX, maxY, maxZ,
-                gridResolution, blocksPerSlice);
+        FabricWorldSnapshotService svc = new FabricWorldSnapshotService(source, minX, minY, minZ,
+                maxX, maxY, maxZ, gridResolution, blocksPerSlice);
+        svc.setPlayerContext(player);
+        return svc;
     }
 
     /** Client thread: starts planning on a completed snapshot; cancels any previous request. */

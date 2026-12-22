@@ -1,0 +1,43 @@
+// GeoPath3D <-> Minecraft integration module (PHASE-16).
+// Separate from the core build: core source has ZERO Minecraft imports. This module compiles the
+// core sources together with the game-side adapter and depends on real Minecraft classes.
+// Provide the game jar and its libraries:
+//   ./gradlew -p mc-adapter test -PmcJar=/path/minecraft-mojmap.jar -PmcLibs=/path/libs
+plugins { id 'java' }
+
+def mcJar = project.findProperty('mcJar')
+def mcLibs = project.findProperty('mcLibs')
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['src/main/java', '../src/main/java']
+            exclude 'io/geopath3d/mc/**' if false
+        }
+    }
+    test {
+        java.srcDirs = ['src/test/java']
+    }
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    if (mcJar != null) implementation files(mcJar)
+    if (mcLibs != null) implementation fileTree(dir: mcLibs, include: '*.jar')
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.3'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    // Real Minecraft API tests are only meaningful when the game jar is present.
+    onlyIf { mcJar != null }
+}

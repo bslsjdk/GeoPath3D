@@ -75,15 +75,19 @@ public final class FabricNavigationExecution {
         this.source = source;
         this.world = source.world();
         this.dimension = String.valueOf(world.getRegistryKey());
-        this.startVersion = regionVersion;
         this.coverage = coverage;
         this.pathChunks = pathChunks(path, regionVersion);
+        // Scope the execution token to the path's chunks, matching the live per-tick check.
+        // (The acceptance gate also compares only these chunks; a whole-region token would
+        // never match the per-tick path-scoped capture and would stale on the first tick.)
+        RegionVersion scoped = regionVersion.subset(pathChunks);
+        this.startVersion = scoped;
         this.requestId = requestId;
         this.ticks = 0;
         this.pausedNeedsRevalidate = false;
         try {
             controller.start(new NavigationExecutionController.ExecutionHandle(requestId, path,
-                    world, dimension, regionVersion, coverage));
+                    world, dimension, scoped, coverage));
             input.begin(player);
         } catch (RuntimeException e) {
             lastStatus = "rejected: " + e.getMessage();

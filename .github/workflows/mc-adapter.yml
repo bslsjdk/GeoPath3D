@@ -64,6 +64,21 @@ jobs:
       - name: Run mc-adapter tests (real Minecraft API)
         run: |
           set -euo pipefail
-          ./gradlew -p mc-adapter test --no-daemon \
+          ./gradlew -p mc-adapter test --no-daemon --info \
             -PmcJar=/tmp/mc/server-1.21.1-mojmap.jar \
             -PmcLibs=/tmp/mc/libs
+      - name: Summarize MC test results
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = fail = err = skip = 0
+          for f in glob.glob('mc-adapter/build/test-results/test/TEST-*.xml'):
+              r = ET.parse(f).getroot()
+              total += int(r.get('tests', 0)); fail += int(r.get('failures', 0))
+              err += int(r.get('errors', 0)); skip += int(r.get('skipped', 0))
+          print(f"MC API tests: total={total} failures={fail} errors={err} skipped={skip}")
+          assert total > 0, "no MC tests executed"
+          assert fail == 0 and err == 0 and skip == 0, "MC tests had failures/errors/skips"
+          PY

@@ -44,6 +44,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private long lastWorldChange;
     private final ClientSelfTest selfTest = new ClientSelfTest();
     private final ClientPerfHarness perf = new ClientPerfHarness();
+    private final ClientAutoNavSelfTest autoNav = new ClientAutoNavSelfTest();
     private final FabricNavigationExecution execution = new FabricNavigationExecution();
     /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
     private boolean autoWalkEnabled = false;
@@ -156,6 +157,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
 
     private void onClientTick(MinecraftClient client) {
         selfTest.tick(client);
+        autoNav.tick(client);
         if (ClientPerfHarness.enabled()) {
             perf.tick(client);
             if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }

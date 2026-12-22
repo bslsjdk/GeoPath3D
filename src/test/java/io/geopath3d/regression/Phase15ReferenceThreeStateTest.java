@@ -107,6 +107,7 @@ class Phase15ReferenceThreeStateTest {
         assertEquals(0,fp,"FP must be 0");
         assertEquals(0,uns,"benign scenes must not be UNSUPPORTED");
         assertEquals(0,refOvf,"reference stack overflow must be 0");
+        assertEquals(0,refUnc,"reference must prove every benign scene (no REFERENCE_UNCERTAIN)");
     }
 
     @Test void fiveThousandBoxAgentVsSphereRoleSwapRealApi() {
@@ -136,6 +137,7 @@ class Phase15ReferenceThreeStateTest {
         assertEquals(0,fp,"role-swap FP must be 0");
         assertEquals(0,uns,"benign role-swap must not be UNSUPPORTED");
         assertEquals(0,refOvf,"reference stack overflow must be 0");
+        assertEquals(0,refUnc,"reference must prove every benign role-swap scene");
     }
 
     @Test void roleSwapSymmetryCompareAllFields() {

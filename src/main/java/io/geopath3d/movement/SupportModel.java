@@ -50,16 +50,32 @@ public final class SupportModel {
         this.minContactArea = minContactArea;
     }
 
-    /** Default provider: every environment object's world AABB contributes a horizontal top face. */
+    /**
+     * Default provider: every environment object's world AABB contributes a horizontal top face.
+     * PHASE-16 fix: a CompoundShape is a UNION of child boxes (stairs, fences, walls, slabs). Its
+     * worldBounds() is the enclosing AABB, which invents top surfaces over empty space. We must
+     * expand a compound into its child boxes and contribute each child's top face separately.
+     */
     private static SurfaceProvider defaultSurfaceProvider() {
         return snapshot -> {
             List<SupportSurface> out = new ArrayList<>();
             for (CollisionObject o : snapshot.objects()) {
-                AABB b = o.worldBounds();
-                if (b.sizeX() > 0 && b.sizeZ() > 0) out.add(new BoxTopSurface(b));
+                collectSurfaces(o.shape(), o.transform(), out);
             }
             return out;
         };
+    }
+
+    private static void collectSurfaces(io.geopath3d.geometry.Shape3D shape,
+                                        Transform3D transform, List<SupportSurface> out) {
+        if (shape instanceof io.geopath3d.geometry.CompoundShape compound) {
+            for (io.geopath3d.geometry.Shape3D child : compound.children()) {
+                collectSurfaces(child, transform, out);
+            }
+            return;
+        }
+        AABB b = shape.worldBounds(transform);
+        if (b.sizeX() > 0 && b.sizeZ() > 0) out.add(new BoxTopSurface(b));
     }
 
     /** Footprint horizontal extents of the collision shape in the agent local frame. */

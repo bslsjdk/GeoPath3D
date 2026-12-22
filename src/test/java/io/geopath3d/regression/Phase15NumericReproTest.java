@@ -15,7 +15,7 @@ class Phase15NumericReproTest {
     /** Case A: initial tangency, extreme velocity toward box. */
     @Test void caseAExtremeVelocityApproaching() {
         var r = ccd.sweepSphereBox(new Vector3(-1.5,0,0), 0.5, new Vector3(1e200,0,0), BOX);
-        if (!r.supported()) return; // explicit UNSUPPORTED is acceptable
+        assertTrue(r.supported(), "case A must give a definite result, not UNSUPPORTED: " + r.reason());
         assertTrue(r.hit());
         assertEquals(0.0, r.tContact(), 1e-12);
         assertTrue(Double.isFinite(r.tPenetration()),
@@ -27,7 +27,7 @@ class Phase15NumericReproTest {
     @Test void caseAScaleConsistency() {
         for (double s : new double[]{1e-200, 1e-150, 1, 1e150, 1e200}) {
             var r = ccd.sweepSphereBox(new Vector3(-1.5,0,0), 0.5, new Vector3(s,0,0), BOX);
-            if (!r.supported()) continue; // explicit UNSUPPORTED allowed
+            assertTrue(r.supported(), "scale "+s+" must give a definite result: " + r.reason());
             assertTrue(r.hit(), "scale "+s+" must hit");
             assertTrue(Double.isFinite(r.tPenetration()),
                     "scale "+s+" approaching must be penetration, not tangency");
@@ -38,7 +38,7 @@ class Phase15NumericReproTest {
     @Test void caseBSeparatedNearZeroDiscriminant() {
         for (ContactPolicy p : ContactPolicy.values()) {
             var r = ccd.sweepSphereBox(new Vector3(-3,0,-3), 0.5, new Vector3(2e7,0,-2e7), BOX);
-            if (!r.supported()) continue; // explicit UNSUPPORTED allowed
+            assertTrue(r.supported(), "case B must give a definite result: " + r.reason());
             assertFalse(r.collides(p), "case B is separated; must not collide under "+p);
         }
     }
@@ -46,7 +46,7 @@ class Phase15NumericReproTest {
     /** Case C: very narrow partition; contact 1.25e-13, penetration until 8.75e-13. */
     @Test void caseCNarrowPartition() {
         var r = ccd.sweepSphereBox(new Vector3(-2,0,0), 0.5, new Vector3(4e12,0,0), BOX);
-        if (!r.supported()) return;
+        assertTrue(r.supported(), "case C must give a definite result: " + r.reason());
         assertTrue(r.hit(), "case C must hit");
         assertEquals(1.25e-13, r.tContact(), 1e-20, "first contact t");
         assertTrue(Double.isFinite(r.tPenetration()), "real penetration must have finite tPenetration");

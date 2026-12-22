@@ -11,7 +11,7 @@ on:
 jobs:
   client-selftest:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -48,13 +48,21 @@ jobs:
           set -euo pipefail
           export LIBGL_ALWAYS_SOFTWARE=1
           export MESA_GL_VERSION_OVERRIDE=4.5
-          timeout 700 xvfb-run -a -s "-screen 0 1280x720x24" \
+          mkdir -p fabric-adapter/run
+          cat > fabric-adapter/run/options.txt <<'OPT'
+renderDistance:2
+simulationDistance:4
+narrator:false
+soundCategory_master:0.0
+OPT
+          timeout 900 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew -p fabric-adapter runClient --no-daemon \
-              --args="--quickPlaySingleplayer world" \
               -Pselftest=1 \
-            || { echo "runClient failed"; tail -120 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }
+            || { echo "runClient failed"; tail -150 fabric-adapter/run/logs/latest.log 2>/dev/null || true; exit 1; }
           echo "=== selftest.json ==="
           cat fabric-adapter/build/selftest.json 2>/dev/null || cat fabric-adapter/run/selftest.json 2>/dev/null || { echo "no selftest output"; exit 1; }
+          echo "=== progress ==="
+          cat fabric-adapter/build/selftest.json.progress 2>/dev/null || true
       - name: Upload client test artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -62,7 +70,9 @@ jobs:
           name: fabric-client-selftest
           path: |
             fabric-adapter/build/selftest.json
+            fabric-adapter/build/selftest.json.progress
             fabric-adapter/run/selftest.json
+            fabric-adapter/run/selftest.json.progress
             fabric-adapter/run/logs/latest.log
             /tmp/server.log
           if-no-files-found: ignore

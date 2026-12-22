@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * the local unit tests.
  */
 public final class ClientSelfTest {
-    private static final int MAX_TICKS = 400;
+    private static final int MAX_TICKS = 3000; // ~150s at 20tps; world load under software GL is slow
     private int ticks;
     private int phase; // 0=wait world, 1=collect, 2=wait plan, 3=done
     private FabricWorldStateSource source;
@@ -59,6 +59,7 @@ public final class ClientSelfTest {
                     phase = 3;
                 }
             }
+            if (ticks % 100 == 0) progress("waiting-world ticks=" + ticks);
             return;
         }
         waitWorldTicks = 0;
@@ -99,6 +100,11 @@ public final class ClientSelfTest {
             return;
         }
         // phase 2: waiting for the async planner
+    }
+
+    private void progress(String msg) {
+        String out = System.getProperty("geopath3d.selftest.out", "selftest.json");
+        try (FileWriter fw = new FileWriter(out + ".progress", true)) { fw.write(msg + "\n"); } catch (Exception ignored) { }
     }
 
     private void write(String kind, MinecraftClient client, Object payload) {

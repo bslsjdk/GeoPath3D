@@ -19,10 +19,15 @@ class RealMinecraftSnapshotTest {
         assertEquals(256, r.loadedColumns());
         assertEquals(256, r.unknownColumns());
         assertFalse(r.fullyLoaded(), "unloaded chunk must be reported as unknown, not air");
-        // bounds are clipped to loaded columns: x only 0..15
+        // PHASE-17: bounds is the requested region; topology is in coverage, not an enclosing AABB.
         assertEquals(0, r.loadedBounds().minX(), 1e-12);
-        assertEquals(16, r.loadedBounds().maxX(), 1e-12);
+        assertEquals(32, r.loadedBounds().maxX(), 1e-12);
         assertTrue(r.snapshot().objectCount() == 0, "air has no collision objects");
+        // unknown columns are inside the bounds but NOT covered
+        assertFalse(r.coverage().covers(io.geopath3d.geometry.AABB.of(20, 0, 0, 21, 2, 1)),
+                "a box over an unloaded chunk must not be covered");
+        assertTrue(r.coverage().covers(io.geopath3d.geometry.AABB.of(1, 0, 1, 2, 2, 2)),
+                "a box over a loaded chunk is covered");
     }
 
     @Test void blockChangeIncrementalUpdate() {

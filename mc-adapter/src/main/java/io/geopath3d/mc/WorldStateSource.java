@@ -6,6 +6,11 @@ package io.geopath3d.mc;
  * The game adapter (Fabric) implements this over ClientLevel/BlockGetter.
  *
  * Load state is explicit: an unloaded chunk is NEVER reported as air/empty.
+ *
+ * PHASE-17: per-chunk versions are the primary cache-invalidation mechanism. A source that cannot
+ * provide reliable per-chunk versions must return {@link #reliableChunkVersions()} = false, in
+ * which case the provider falls back to conservative global-version invalidation (rescan every
+ * cached chunk when the global version changes). Never silently keep stale cache.
  */
 public interface WorldStateSource {
     enum ChunkState { LOADED, UNLOADED, UPDATING }
@@ -18,6 +23,16 @@ public interface WorldStateSource {
 
     /** Monotonic environment version; bumped on any block/state/chunk change observed. */
     long environmentVersion();
+
+    /**
+     * Monotonic per-chunk version. MUST change whenever any block in the chunk (or any block whose
+     * state affects a shape in this chunk, e.g. a fence neighbor across a chunk border) changes.
+     * The provider compares this to decide which chunks to rescan.
+     */
+    long chunkVersion(int blockX, int blockZ);
+
+    /** True if {@link #chunkVersion} is reliable; false forces conservative global invalidation. */
+    default boolean reliableChunkVersions() { return false; }
 
     /** World vertical range (inclusive). */
     int minY();

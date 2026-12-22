@@ -33,7 +33,8 @@ public final class RealMinecraftWorldFixture implements WorldStateSource {
     private final Map<Long, ChunkState> chunkStates = new HashMap<>();
     private final Map<Long, Shape3D> shapeCache = new HashMap<>();
     private long version = 1;
-    private int scans = 0;
+    private final Map<Long, Long> chunkVersions = new HashMap<>();
+    private long nextChunkVersion = 1;
 
     public RealMinecraftWorldFixture() { bootstrap(); }
 
@@ -46,8 +47,14 @@ public final class RealMinecraftWorldFixture implements WorldStateSource {
         blocks.put(key(x, y, z), state);
         shapeCache.remove(key(x, y, z));
         version++;
+        bumpChunk(x >> 4, z >> 4);
+        // A state change can affect neighbors (fences/walls connect, doors, etc.), so bump the
+        // 3x3 chunk neighborhood conservatively; never miss a dependent shape change.
+        for (int cx = (x >> 4) - 1; cx <= (x >> 4) + 1; cx++)
+            for (int cz = (z >> 4) - 1; cz <= (z >> 4) + 1; cz++) bumpChunk(cx, cz);
         return this;
     }
+    private void bumpChunk(int cx, int cz) { chunkVersions.put(ckey(cx, cz), nextChunkVersion++); }
     public RealMinecraftWorldFixture setLoaded(int blockX, int blockZ) {
         chunkStates.put(ckey(blockX >> 4, blockZ >> 4), ChunkState.LOADED);
         return this;
@@ -55,6 +62,7 @@ public final class RealMinecraftWorldFixture implements WorldStateSource {
     public RealMinecraftWorldFixture setChunkState(int blockX, int blockZ, ChunkState s) {
         chunkStates.put(ckey(blockX >> 4, blockZ >> 4), s);
         version++;
+        bumpChunk(blockX >> 4, blockZ >> 4);
         return this;
     }
     public RealMinecraftWorldFixture loadRegion(int minX, int minZ, int maxX, int maxZ) {
@@ -79,6 +87,10 @@ public final class RealMinecraftWorldFixture implements WorldStateSource {
     }
 
     @Override public long environmentVersion() { return version; }
+    @Override public long chunkVersion(int blockX, int blockZ) {
+        return chunkVersions.getOrDefault(ckey(blockX >> 4, blockZ >> 4), 0L);
+    }
+    @Override public boolean reliableChunkVersions() { return true; }
     @Override public int minY() { return -64; }
     @Override public int maxY() { return 319; }
 

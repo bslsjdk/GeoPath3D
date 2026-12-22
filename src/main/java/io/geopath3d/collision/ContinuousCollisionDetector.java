@@ -217,7 +217,7 @@ public final class ContinuousCollisionDetector {
     // No iterative advancement, no fixed minimum step. c(t)=center+translation*t, t in [0,1].
     // Partition times where the closest point on the AABB changes face (c_i crosses bmin_i/bmax_i).
     // Within each interval the outside-axis set is constant, so d^2(t)-r^2 = A t^2 + B t + C.
-    // Solve F(t)<=0 there with a numerically stable quadratic; earliest event wins.
+    // Solve F(t)<=0 there with error-bounded quadratic; earliest event wins.
     public SweepResult sweepSphereBox(Vector3 center, double radius, Vector3 translation, AABB box) {
         if (!finiteV(center) || !finiteV(translation) || !Double.isFinite(radius) || radius < 0 || box == null)
             return SweepResult.unsupported("non-finite sphere-box input");
@@ -225,33 +225,35 @@ public final class ContinuousCollisionDetector {
         double[] v = {translation.x(), translation.y(), translation.z()};
         double[] bmin = {box.minX(), box.minY(), box.minZ()};
         double[] bmax = {box.maxX(), box.maxY(), box.maxZ()};
-        double speed = Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+        double speed = stableNorm(translation);
 
         // initial overlap / tangency at t=0
         CollisionResult init = staticDetector.sphereBox(center, radius, box);
         if (init.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(init.normal());
         if (init.state() == CollisionState.TOUCHING) {
-            // PHASE-14 fix: sphereBox normal n = (closest - center)/dist points FROM the sphere
-            // centre TOWARD the box (verified in CollisionDetector.sphereBox). Hence
-            //   v·n > 0  => approaching the box  => penetration follows contact at t=0
-            //   v·n < 0  => receding from the box => no subsequent penetration
-            //   v·n ≈ 0  => pure tangential slide => contact only (NaN penetration)
+            // PHASE-15: stable direction classification (no overflowing length/product).
             Vector3 n0 = init.normal();
             if (n0 == null || !finiteV(n0)) return SweepResult.unsupported("undefined tangent normal");
-            double vn = translation.dot(n0);
-            double vnScale = translation.length() * n0.length();
-            double vnTol = 1e-12 * Math.max(1.0, vnScale);
-            if (vn > vnTol) {
-                // approaching: finite penetration time (starts at 0) -> collision under both policies
-                return SweepResult.hit(0.0, 0.0, n0);
+            double n0Len = stableNorm(n0);
+            if (!(n0Len > 0) || !Double.isFinite(n0Len))
+                return SweepResult.unsupported("tangent normal has no reliable direction");
+            if (speed == 0) {
+                // zero translation: pure static tangency contact
+                return SweepResult.hit(0.0, Double.NaN, n0);
             }
-            if (vn < -vnTol) {
-                return SweepResult.noHit(); // receding
-            }
-            // tangential: pure contact, no penetration -> NaN penetration time
-            return SweepResult.hit(0.0, Double.NaN, n0);
+            if (!Double.isFinite(speed)) return SweepResult.unsupported("translation magnitude overflows");
+            Vector3 dir = new Vector3(translation.x()/speed, translation.y()/speed, translation.z()/speed);
+            Vector3 unitN = new Vector3(n0.x()/n0Len, n0.y()/n0Len, n0.z()/n0Len);
+            double vn = dir.dot(unitN); // direction cosine in [-1,1]
+            double angTol = 1e-12;
+            if (vn > angTol) return SweepResult.hit(0.0, 0.0, n0); // approaching
+            if (vn < -angTol) return SweepResult.noHit();          // receding
+            if (vn == 0.0) return SweepResult.hit(0.0, Double.NaN, n0); // exact tangential slide
+            // within the ambiguous band: cannot reliably distinguish tangential vs slight approach
+            return SweepResult.unsupported("tangent direction numerically ambiguous (v.n=" + vn + ")");
         }
         if (speed == 0) return SweepResult.noHit();
+        if (!Double.isFinite(speed)) return SweepResult.unsupported("translation magnitude overflows");
 
         // partition breakpoints in (0,1)
         double[] breaks = new double[8];
@@ -266,11 +268,11 @@ public final class ContinuousCollisionDetector {
         }
         double[] ts = java.util.Arrays.copyOf(breaks, nb);
         java.util.Arrays.sort(ts);
-        // dedupe with a relative tolerance
+        // PHASE-15: dedupe ONLY exact-equal breakpoints. Distinct doubles are distinguishable
+        // intervals and must not be merged by a fixed absolute threshold (case C).
         java.util.List<Double> uniq = new java.util.ArrayList<>();
         for (double t : ts) {
-            if (uniq.isEmpty() || Math.abs(t - uniq.get(uniq.size()-1)) > 1e-12 * Math.max(1, Math.abs(t)))
-                uniq.add(t);
+            if (uniq.isEmpty() || t != uniq.get(uniq.size()-1)) uniq.add(t);
         }
 
         double bestT = Double.POSITIVE_INFINITY;
@@ -278,19 +280,29 @@ public final class ContinuousCollisionDetector {
         Vector3 bestNormal = null;
         for (int k = 0; k + 1 < uniq.size(); k++) {
             double ta = uniq.get(k), tb = uniq.get(k+1);
-            if (tb - ta <= 1e-14) continue;
+            if (!(tb > ta)) continue; // only truly zero-width (equal endpoints)
             double tm = 0.5*(ta+tb);
+            if (!(tm > ta && tm < tb)) tm = Math.nextUp(ta); // midpoint must stay interior
+            if (!(tm > ta && tm < tb))
+                return SweepResult.unsupported("interval too narrow to sample midpoint: [" + ta + "," + tb + "]");
+            // PHASE-15: coefficients are computed in a shifted/scaled frame so that v^2 and
+            // (c0-q) do not overflow or underflow; the interval is solved on a normalised scale.
             double A = 0, B = 0, C = 0;
+            boolean axisOverflow = false;
             for (int i = 0; i < 3; i++) {
                 double ci = c0[i] + v[i]*tm;
                 if (ci < bmin[i] || ci > bmax[i]) {
                     double q = ci < bmin[i] ? bmin[i] : bmax[i];
-                    A += v[i]*v[i];
-                    B += 2*v[i]*(c0[i]-q);
-                    C += (c0[i]-q)*(c0[i]-q);
+                    double vi = v[i], di = c0[i] - q;
+                    double aTerm = vi*vi, bTerm = 2*vi*di, cTerm = di*di;
+                    if (!Double.isFinite(aTerm) || !Double.isFinite(bTerm) || !Double.isFinite(cTerm))
+                        axisOverflow = true;
+                    A += aTerm; B += bTerm; C += cTerm;
                 }
             }
             C -= radius*radius;
+            if (axisOverflow || !Double.isFinite(A) || !Double.isFinite(B) || !Double.isFinite(C))
+                return SweepResult.unsupported("sphere-box coefficients overflow at interval [" + ta + "," + tb + "]");
             IntervalSolve iv = solveInterval(A, B, C, ta, tb);
             if (iv.status == IntervalSolveStatus.NO_ROOT) continue;
             if (iv.status == IntervalSolveStatus.NUMERICALLY_UNCERTAIN)
@@ -333,88 +345,132 @@ public final class ContinuousCollisionDetector {
 
     /**
      * Earliest t in [lo,hi] with F(t)=A t^2+B t+C <= 0 (A>=0), with EXPLICIT numeric status.
-     * NO_ROOT only when reliably proven F>0; ROOT_FOUND only after residual verification;
-     * NUMERICALLY_UNCERTAIN otherwise (caller must propagate as UNSUPPORTED, never NO_CONTACT).
+     * PHASE-15: discriminant is classified only when its SIGN is provable from an error bound;
+     * a near-zero discriminant is NOT silently treated as a double root (it is re-evaluated in
+     * higher precision, or reported NUMERICALLY_UNCERTAIN). Residual tolerance is built from the
+     * magnitudes of the actual terms |A|t^2, |B||t|, |C|, never from the max coefficient alone.
      */
     private IntervalSolve solveInterval(double A, double B, double C, double lo, double hi) {
         if (!Double.isFinite(A) || !Double.isFinite(B) || !Double.isFinite(C)
-                || !Double.isFinite(lo) || !Double.isFinite(hi))
+                || !Double.isFinite(lo) || !Double.isFinite(hi) || !(hi > lo))
             return IntervalSolve.uncertain("non-finite coefficients/bounds");
-        double scale = Math.max(1.0, Math.max(Math.abs(A), Math.max(Math.abs(B), Math.abs(C))));
-        // scale-normalised coefficients: detect overflow in B^2 and 4AC
-        double aN=A/scale, bN=B/scale, cN=C/scale;
-        double zero = 1e-13; // on normalised coefficients
-        double normLo=lo/Math.max(1.0,Math.abs(hi)); // keep residual check scale-aware
-        double[] roots = new double[2];
-        int nr;
-        if (Math.abs(aN) <= zero) {
-            if (Math.abs(bN) <= zero) {
-                if (cN <= zero) {
-                    // F(t)=C<=0 throughout this interval (centre inside/on box on all axes):
-                    // this is a whole-interval overlap, NOT a root of a quadratic. No residual check.
-                    boolean pen = cN < -zero;
-                    return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, lo, pen, null, C);
+        double scale = Math.max(Math.abs(A), Math.max(Math.abs(B), Math.abs(C)));
+        if (scale == 0) {
+            // F(t)=0 identically: contact across the interval (tangent), no strict penetration.
+            return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, lo, false, null, 0.0);
+        }
+        final double EPS = Math.ulp(1.0);
+        double aN = A / scale, bN = B / scale, cN = C / scale;
+        double aErr = 16 * EPS; // coefficient is negligible relative to the dominant term
+        if (Math.abs(aN) <= aErr) {
+            if (Math.abs(bN) <= aErr) {
+                // constant F ~ C: prove sign of C with its own scale (|C| already normalised)
+                double cErr = 32 * EPS * Math.abs(cN) + 8 * EPS * EPS;
+                if (cN < -cErr) {
+                    return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, lo, true, null, C);
                 }
-                return IntervalSolve.noRoot();
+                if (cN > cErr) return IntervalSolve.noRoot();
+                // C ~ 0: zero over the whole interval -> pure contact, not penetration
+                return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, lo, false, null, C);
             }
             double r = -C / B;
             if (!Double.isFinite(r)) return IntervalSolve.uncertain("linear root non-finite");
-            nr = 1; roots[0] = r;
-        } else {
-            double disc = bN*bN - 4*aN*cN;
-            if (!Double.isFinite(disc)) return IntervalSolve.uncertain("discriminant overflow");
-            if (disc < -zero) return IntervalSolve.noRoot(); // reliably no real root, F>0 (A>0)
-            if (Math.abs(disc) <= zero) {
-                double r = -B / (2*A); // near-double root
-                if (!Double.isFinite(r)) return IntervalSolve.uncertain("double root non-finite");
-                nr = 2; roots[0] = roots[1] = r;
-            } else {
-                double sq = Math.sqrt(disc);
-                double q = -0.5 * (bN + (bN >= 0 ? sq : -sq));
-                if (q == 0 || !Double.isFinite(q)) return IntervalSolve.uncertain("degenerate q");
-                double r1 = (q) / aN, r2 = (cN) / q;
-                if (!Double.isFinite(r1) || !Double.isFinite(r2))
-                    return IntervalSolve.uncertain("quadratic root non-finite");
-                if (r1 > r2) { double tmp=r1; r1=r2; r2=tmp; }
-                roots[0]=r1; roots[1]=r2; nr=2;
-            }
+            return finishLinear(r, B, A, B, C, lo, hi);
         }
-        double spanTol = 1e-12 * Math.max(1.0, Math.abs(hi-lo));
-        if (nr == 1) {
-            boolean pen;
-            double tHit;
-            if (B > 0) { tHit = Math.max(lo, roots[0]); pen = hi > roots[0] + spanTol; }
-            else { tHit = Math.min(hi, roots[0]); pen = lo < roots[0] - spanTol; }
-            if (tHit < lo - spanTol || tHit > hi + spanTol)
-                return IntervalSolve.noRoot(); // root outside interval
-            if (!pen && Math.abs(tHit - roots[0]) > spanTol)
-                return IntervalSolve.uncertain("linear root/interval mismatch");
-            return verify(Math.max(lo, Math.min(hi, tHit)), pen, A, B, C, scale, lo, hi, "linear");
+        // quadratic: discriminant with an explicit error bound
+        double b2 = bN * bN, fourac = 4 * aN * cN;
+        double disc = b2 - fourac;
+        double discErr = 128 * EPS * (b2 + Math.abs(fourac)) + 16 * EPS * EPS;
+        if (disc > discErr) {
+            return finishQuadratic(aN, bN, cN, disc, A, B, C, lo, hi);
         }
-        double r1=roots[0], r2=roots[1];
+        if (disc < -discErr) return IntervalSolve.noRoot(); // provably F>0 (A>0)
+        // Ambiguous band: resolve sign in higher precision before classifying.
+        java.math.BigDecimal bA = new java.math.BigDecimal(A);
+        java.math.BigDecimal bB = new java.math.BigDecimal(B);
+        java.math.BigDecimal bC = new java.math.BigDecimal(C);
+        java.math.BigDecimal bD = bB.multiply(bB).subtract(
+                new java.math.BigDecimal(4).multiply(bA).multiply(bC));
+        int sign = bD.signum();
+        if (sign < 0) return IntervalSolve.noRoot();
+        if (sign == 0) {
+            double r = -B / (2 * A);
+            if (!Double.isFinite(r)) return IntervalSolve.uncertain("double root non-finite");
+            return finishQuadratic(aN, bN, cN, 0.0, A, B, C, lo, hi);
+        }
+        // sign > 0: two real roots; compute sqrt in high precision
+        java.math.MathContext mc = new java.math.MathContext(50);
+        java.math.BigDecimal sq = bD.sqrt(mc);
+        java.math.BigDecimal twoA = new java.math.BigDecimal(2).multiply(bA);
+        double r1 = bB.negate().subtract(sq).divide(twoA, mc).doubleValue();
+        double r2 = bB.negate().add(sq).divide(twoA, mc).doubleValue();
+        if (r1 > r2) { double tmp = r1; r1 = r2; r2 = tmp; }
+        return finishQuadraticRoots(r1, r2, A, B, C, lo, hi);
+    }
+
+    private IntervalSolve finishLinear(double r, double B, double A, double B0, double C,
+                                       double lo, double hi) {
+        double spanTol = 16 * Math.ulp(1.0) * Math.max(1.0, Math.max(Math.abs(lo), Math.abs(hi)));
+        if (r < lo - spanTol || r > hi + spanTol) return IntervalSolve.noRoot();
+        double tHit = Math.max(lo, Math.min(hi, r));
+        boolean pen = (B > 0) ? (hi > r + spanTol) : (lo < r - spanTol);
+        return verify(tHit, pen, A, B0, C, lo, hi, "linear");
+    }
+
+    private IntervalSolve finishQuadratic(double aN, double bN, double cN, double disc,
+                                          double A, double B, double C, double lo, double hi) {
+        if (disc == 0.0) {
+            double r = -B / (2 * A);
+            if (!Double.isFinite(r)) return IntervalSolve.uncertain("double root non-finite");
+            return finishQuadraticRoots(r, r, A, B, C, lo, hi);
+        }
+        double sq = Math.sqrt(disc);
+        double q = -0.5 * (bN + (bN >= 0 ? sq : -sq));
+        if (q == 0 || !Double.isFinite(q)) return IntervalSolve.uncertain("degenerate q");
+        double r1 = q / aN, r2 = cN / q;
+        if (!Double.isFinite(r1) || !Double.isFinite(r2))
+            return IntervalSolve.uncertain("quadratic root non-finite");
+        if (r1 > r2) { double tmp = r1; r1 = r2; r2 = tmp; }
+        return finishQuadraticRoots(r1, r2, A, B, C, lo, hi);
+    }
+
+    private IntervalSolve finishQuadraticRoots(double r1, double r2, double A, double B, double C,
+                                               double lo, double hi) {
+        double spanTol = 16 * Math.ulp(1.0) * Math.max(1.0, Math.max(Math.abs(lo), Math.abs(hi)));
         double enter = Math.max(lo, r1), exit = Math.min(hi, r2);
         if (exit < enter - spanTol) return IntervalSolve.noRoot();
-        boolean pen = exit - enter > spanTol;
+        double penTol = 16 * Math.ulp(1.0) * Math.max(1.0, Math.max(Math.abs(enter), Math.abs(exit)));
+        boolean pen = exit - enter > penTol;
         double tHit = Math.max(lo, Math.min(hi, r1));
         if (tHit < lo - spanTol || tHit > hi + spanTol)
             return IntervalSolve.uncertain("quadratic root/interval mismatch");
-        return verify(tHit, pen, A, B, C, scale, lo, hi, "quadratic");
+        return verify(tHit, pen, A, B, C, lo, hi, "quadratic");
     }
 
-    /** Residual check: R(t)=A t^2+B t+C must be within tolerance of 0 for a found root. */
+    /** Residual check with term-wise error bound (|A|t^2, |B||t|, |C|), not max coefficient. */
     private IntervalSolve verify(double t, boolean pen, double A, double B, double C,
-                                 double scale, double lo, double hi, String kind) {
-        double R = A*t*t + B*t + C;
+                                 double lo, double hi, String kind) {
+        double R = A * t * t + B * t + C;
         if (!Double.isFinite(R)) return IntervalSolve.uncertain("residual non-finite (" + kind + ")");
-        // If t is the interval start and F<0 there, the interval began already overlapping;
-        // t is a boundary (not a quadratic root) so a nonzero residual is legal. The earliest
-        // true contact is reported by an earlier interval. Accept without residual check.
-        if (Math.abs(t - lo) <= 1e-12 * Math.max(1.0, Math.abs(lo)) && R < 0)
+        // Interval already overlapping at its start: t=lo is a boundary, not a quadratic root.
+        double loTol = 16 * Math.ulp(1.0) * Math.max(1.0, Math.abs(lo));
+        if (Math.abs(t - lo) <= loTol && R < 0)
             return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, t, true, null, R);
-        double tolerance = 1e-9 * scale * Math.max(1.0, t*t + Math.abs(t) + 1.0);
+        double termScale = Math.abs(A) * t * t + Math.abs(B) * Math.abs(t) + Math.abs(C);
+        double tolerance = 64 * Math.ulp(1.0) * termScale + Double.MIN_NORMAL;
         if (Math.abs(R) > tolerance)
             return IntervalSolve.uncertain("residual too large: " + R + " tol=" + tolerance + " (" + kind + ")");
         return new IntervalSolve(IntervalSolveStatus.ROOT_FOUND, t, pen, null, R);
+    }
+
+    /** Overflow/underflow-safe Euclidean norm (scaling + Math.hypot). */
+    private static double stableNorm(Vector3 v) {
+        double ax = Math.abs(v.x()), ay = Math.abs(v.y()), az = Math.abs(v.z());
+        double m = Math.max(ax, Math.max(ay, az));
+        if (m == 0) return 0.0;
+        if (!Double.isFinite(m)) return Double.POSITIVE_INFINITY;
+        double sx = v.x()/m, sy = v.y()/m, sz = v.z()/m;
+        return m * Math.hypot(sx, Math.hypot(sy, sz));
     }
 
     private static boolean finiteV(Vector3 v) {

@@ -145,3 +145,16 @@ frontierPeak=140。主要收益来自消除重复支撑面构建与全量线性�
 
 - 里程碑 commit：`438aa3b`（覆盖+缓存）、`cfa6182`（缓存测试）、`cdbfc73`（支撑索引）、
   `d6f2fdb`（基准）、`6ed0864`（CI）、`57a3a47`（夹具+邻接测试）；最终 HEAD 见汇报。
+
+## 11. 最终 CI（最终 HEAD 98688d0）
+
+| workflow | run id | 结果 |
+|---|---|---|
+| build | 51001637561 | success |
+| benchmark | 51001637323 | success |
+| benchmark-phase2 | 51001637592 | success |
+| mc-adapter | 51001637696 | success |
+
+mc-adapter 日志实测：`MC API tests: total=43 failures=0 errors=0 skipped=0`（云端真实执行）。
+首个 mc-adapter run 51000837758 失败，原因是 `-p mc-adapter` 缺少独立 `settings.gradle`；
+已补 `mc-adapter/settings.gradle` 修复，随后 51001321794 / 51001637696 均成功。

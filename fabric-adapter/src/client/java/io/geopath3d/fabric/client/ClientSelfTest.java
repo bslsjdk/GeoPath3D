@@ -46,7 +46,7 @@ public final class ClientSelfTest {
     public void tick(MinecraftClient client) {
         if (!enabled() || phase == 3) return;
         ticks++;
-        if (ticks > MAX_TICKS) { write("timeout", client, null); phase = 3; return; }
+        if (ticks > MAX_TICKS) { write("timeout", client, null); phase = 3; client.scheduleStop(); return; }
         if (client.world == null || client.player == null) {
             // The client is launched with quickPlaySingleplayer; it joins the world on its own.
             if (ticks % 100 == 0) progress("waiting-world ticks=" + ticks);
@@ -62,7 +62,15 @@ public final class ClientSelfTest {
             source = new FabricWorldStateSource(world, true);
             service = new FabricNavigationService();
             player = FabricPlayerStateAdapter.capture(client.player);
-            if (!player.groundNavigationEligible()) { write("player-ineligible", client, player); phase = 3; return; }
+            if (!player.groundNavigationEligible()) {
+                // The player is still falling in after joining; wait a bit for solid ground.
+                waitWorldTicks++;
+                if (waitWorldTicks < 200) return;
+                write("player-ineligible", client, player);
+                phase = 3;
+                client.scheduleStop();
+                return;
+            }
             int px = (int) Math.floor(player.x()), pz = (int) Math.floor(player.z());
             int minX = px - 8, maxX = px + 8, minZ = pz - 8, maxZ = pz + 8;
             int minY = (int) Math.floor(player.y()) - 3, maxY = (int) Math.floor(player.y()) + 4;

@@ -54,4 +54,7 @@ public final class FabricWorldSnapshotService {
     }
 
     public long contentRevision() { return collector.contentRevision(); }
+
+    /** Package-private bridge for the coordinator (same adapter). */
+    io.geopath3d.runtime.IncrementalSnapshotCollector collectorForSubmit() { return collector; }
 }

@@ -100,13 +100,8 @@ public final class TrajectoryGenerator {
             }
         }
 
-        // motion states via resolver (explicit, may reject)
-        for (TrajectorySegment s : segs) {
-            MotionState st = stateResolver.resolve(s.p0(), s.v0(), s.t0());
-            if (st == null) return new GenResult(null, "UNSUPPORTED", "motion state unresolved at t=" + s.t0());
-        }
-
-        // Persist resolver results for every segment start + final endpoint (phase-12 defect 5).
+        // Persist resolver results: each unique node resolved exactly once (phase-13 §6).
+        // Segment starts are unique; the final endpoint is resolved once. No double resolution.
         java.util.List<MotionState> states = new java.util.ArrayList<>();
         for (TrajectorySegment s : segs) {
             MotionState st = stateResolver.resolve(s.p0(), s.v0(), s.t0());

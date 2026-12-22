@@ -213,67 +213,150 @@ public final class ContinuousCollisionDetector {
         return SweepResult.hit(tContact, tPen, n);
     }
 
-    // ---- Sphere / Box (conservative advancement with exact sphere-box distance) ----
+    // ---- Sphere / Box: ANALYTIC time-partition CCD (PHASE-13) ----
+    // No iterative advancement, no fixed minimum step. c(t)=center+translation*t, t in [0,1].
+    // Partition times where the closest point on the AABB changes face (c_i crosses bmin_i/bmax_i).
+    // Within each interval the outside-axis set is constant, so d^2(t)-r^2 = A t^2 + B t + C.
+    // Solve F(t)<=0 there with a numerically stable quadratic; earliest event wins.
     public SweepResult sweepSphereBox(Vector3 center, double radius, Vector3 translation, AABB box) {
-        double speed = translation.length();
-        if (speed == 0) {
-            CollisionResult r = staticDetector.sphereBox(center, radius, box);
-            if (r.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(r.normal());
-            if (r.state() == CollisionState.TOUCHING) return SweepResult.hit(0.0, Double.NaN, r.normal());
-            return SweepResult.noHit();
+        if (!finiteV(center) || !finiteV(translation) || !Double.isFinite(radius) || radius < 0 || box == null)
+            return SweepResult.unsupported("non-finite sphere-box input");
+        double[] c0 = {center.x(), center.y(), center.z()};
+        double[] v = {translation.x(), translation.y(), translation.z()};
+        double[] bmin = {box.minX(), box.minY(), box.minZ()};
+        double[] bmax = {box.maxX(), box.maxY(), box.maxZ()};
+        double speed = Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+
+        // initial overlap / tangency at t=0
+        CollisionResult init = staticDetector.sphereBox(center, radius, box);
+        if (init.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(init.normal());
+        if (init.state() == CollisionState.TOUCHING) {
+            // Tangent at t=0: classify by radial velocity (approaching into the box => collision).
+            Vector3 n0 = init.normal();
+            if (n0 != null && translation.dot(n0) > 0) {
+                // moving outward -> separating, no penetration
+                return SweepResult.noHit();
+            }
+            // approaching at tangency -> touching contact at 0 (penetration follows)
+            return SweepResult.hit(0.0, 0.0, n0);
         }
-        double eps = tol.lengthEpsilon(Math.max(radius, box.size().length()));
-        Vector3 unit = translation.divide(speed);
-        double t = 0.0;
-        double tContact = Double.NaN;
+        if (speed == 0) return SweepResult.noHit();
 
-        // PHASE-12 fix: the old 256-step cap could stop before traversing a long translation,
-        // missing a mid-window penetration (false negative). Advance conservatively by gap/speed
-        // (Lipschitz distance-to-box) and only terminate on t>1; the hard cap is a safety net.
-        int iterations = 0;
-        while (t <= 1.0 && iterations < 1_000_000) {
-            iterations++;
-            Vector3 c = center.add(translation.scale(t));
-            Vector3 closest = box.closestPoint(c);
-            double dist = c.distance(closest);
-            double gap = dist - radius;
+        // partition breakpoints in (0,1)
+        double[] breaks = new double[8];
+        int nb = 0;
+        breaks[nb++] = 0.0; breaks[nb++] = 1.0;
+        for (int i = 0; i < 3; i++) {
+            if (v[i] == 0) continue;
+            double tMin = (bmin[i]-c0[i])/v[i];
+            double tMax = (bmax[i]-c0[i])/v[i];
+            if (tMin > 0 && tMin < 1) breaks[nb++] = tMin;
+            if (tMax > 0 && tMax < 1) breaks[nb++] = tMax;
+        }
+        double[] ts = java.util.Arrays.copyOf(breaks, nb);
+        java.util.Arrays.sort(ts);
+        // dedupe with a relative tolerance
+        java.util.List<Double> uniq = new java.util.ArrayList<>();
+        for (double t : ts) {
+            if (uniq.isEmpty() || Math.abs(t - uniq.get(uniq.size()-1)) > 1e-12 * Math.max(1, Math.abs(t)))
+                uniq.add(t);
+        }
 
-            if (gap <= 0) {
-                if (Double.isNaN(tContact)) tContact = t;
-                CollisionResult sr = staticDetector.sphereBox(c, radius, box);
-                if (sr.state() == CollisionState.PENETRATING) {
-                    return SweepResult.hit(tContact, t, sr.normal() != null ? sr.normal() : closest.subtract(c).normalize(tol));
+        double bestT = Double.POSITIVE_INFINITY;
+        boolean bestPenetrating = false;
+        Vector3 bestNormal = null;
+        for (int k = 0; k + 1 < uniq.size(); k++) {
+            double ta = uniq.get(k), tb = uniq.get(k+1);
+            if (tb - ta <= 1e-14) continue;
+            double tm = 0.5*(ta+tb);
+            double A = 0, B = 0, C = 0;
+            for (int i = 0; i < 3; i++) {
+                double ci = c0[i] + v[i]*tm;
+                if (ci < bmin[i] || ci > bmax[i]) {
+                    double q = ci < bmin[i] ? bmin[i] : bmax[i];
+                    A += v[i]*v[i];
+                    B += 2*v[i]*(c0[i]-q);
+                    C += (c0[i]-q)*(c0[i]-q);
                 }
-                Vector3 n = dist > 1e-12 ? closest.subtract(c).divide(dist) : sr.normal();
-                if (n == null) n = closest.subtract(c).normalize(tol);
-                if (n == null || unit.dot(n) <= 1e-12) {
-                    return SweepResult.noHit(); // tangential / moving away
-                }
-                // Moving INTO the box at tangency: penetration is immediate. No tiny-step loop
-                // needed - jump a small conservative fraction of the remaining interval.
-                double step = Math.max(1e-7, eps / speed);
-                t += step;
-                if (t > 1.0) break;
-                Vector3 c2 = center.add(translation.scale(t));
-                CollisionResult sr2 = staticDetector.sphereBox(c2, radius, box);
-                if (sr2.state() == CollisionState.PENETRATING) {
-                    return SweepResult.hit(tContact, t, sr2.normal() != null ? sr2.normal() : n);
-                }
-            } else {
-                t += gap / speed;
+            }
+            C -= radius*radius;
+            double[] ev = solveInterval(A, B, C, ta, tb);
+            if (ev == null) continue;
+            double tHit = ev[0];
+            boolean penetrating = ev[1] > 0.5;
+            if (tHit < bestT || (tHit == bestT && penetrating && !bestPenetrating)) {
+                bestT = tHit; bestPenetrating = penetrating;
+                Vector3 cHit = center.add(translation.scale(tHit));
+                Vector3 closest = box.closestPoint(cHit);
+                Vector3 nrm = cHit.subtract(closest);
+                if (nrm.length() > 1e-12) nrm = nrm.normalize(tol);
+                else nrm = init.normal() != null ? init.normal() : translation.scale(-1).normalize(tol);
+                bestNormal = nrm;
             }
         }
+        if (Double.isInfinite(bestT)) return SweepResult.noHit();
+        // PENETRATING -> finite tPenetration; TOUCHING -> NaN (ContactPolicy semantics preserved).
+        return SweepResult.hit(bestT, bestPenetrating ? bestT : Double.NaN, bestNormal);
+    }
 
-        // final position check (covers the case where contact occurs exactly at t=1)
-        Vector3 cf = center.add(translation);
-        CollisionResult rf = staticDetector.sphereBox(cf, radius, box);
-        if (rf.state() == CollisionState.PENETRATING) {
-            return SweepResult.hit(Double.isNaN(tContact) ? 1.0 : tContact, 1.0, rf.normal());
+    /**
+     * Earliest t in [lo,hi] with A t^2 + B t + C <= 0 (A>=0). Returns {t, penetrationFlag}
+     * (flag=1 if F<0 somewhere in the interval) or null if F>0 throughout. Uses a stable
+     * quadratic (q-form) to avoid cancellation. Numerical ambiguity -> null (no false hit).
+     */
+    private double[] solveInterval(double A, double B, double C, double lo, double hi) {
+        double maxCoef = Math.max(1.0, Math.max(Math.abs(A), Math.max(Math.abs(B), Math.abs(C))));
+        double zero = 1e-13 * maxCoef;
+        double[] roots = new double[2];
+        int nr;
+        if (Math.abs(A) <= zero) {
+            // linear (or constant)
+            if (Math.abs(B) <= zero) {
+                // constant: F<=0 everywhere or nowhere
+                if (C <= zero) {
+                    boolean pen = C < -zero;
+                    return new double[]{lo, pen ? 1 : 0};
+                }
+                return null;
+            }
+            double r = -C / B;
+            nr = 1; roots[0] = r;
+        } else {
+            double disc = B*B - 4*A*C;
+            if (disc < -zero * maxCoef) return null; // no real root, F>0 (A>0)
+            if (Math.abs(disc) <= zero * maxCoef) {
+                double r = -B / (2*A);  // double root: pure tangency
+                nr = 2; roots[0] = roots[1] = r;
+            } else {
+                double sq = Math.sqrt(disc);
+                double q = -0.5 * (B + (B >= 0 ? sq : -sq));
+                double r1 = q / A, r2 = C / q;
+                if (r1 > r2) { double tmp = r1; r1 = r2; r2 = tmp; }
+                roots[0] = r1; roots[1] = r2; nr = 2;
+            }
         }
-        if (rf.state() == CollisionState.TOUCHING) {
-            return SweepResult.hit(Double.isNaN(tContact) ? 1.0 : tContact, Double.NaN, rf.normal());
+        if (nr == 1) {
+            // A~0 linear: F<=0 for t>=r if B>0, t<=r if B<0
+            boolean pen = false;
+            double tHit;
+            if (B > 0) { tHit = Math.max(lo, roots[0]); pen = hi > roots[0] + zero; }
+            else { tHit = Math.min(hi, roots[0]); pen = lo < roots[0] - zero; }
+            if (tHit < lo - 1e-12 || tHit > hi + 1e-12) return null;
+            if (!pen && Math.abs(tHit - roots[0]) > 1e-12) return null;
+            return new double[]{Math.max(lo, Math.min(hi, tHit)), pen ? 1 : 0};
         }
-        return SweepResult.noHit();
+        // double root / two roots: F<=0 on [r1,r2] (or just at r for double root)
+        double r1 = roots[0], r2 = roots[1];
+        double enter = Math.max(lo, r1), exit = Math.min(hi, r2);
+        if (exit < enter - 1e-12 * maxCoef) return null;
+        boolean pen = exit - enter > 1e-12 * maxCoef;
+        double tHit = Math.max(lo, Math.min(hi, r1));
+        if (tHit < lo - 1e-12 || tHit > hi + 1e-12) return null;
+        return new double[]{tHit, pen ? 1 : 0};
+    }
+
+    private static boolean finiteV(Vector3 v) {
+        return Double.isFinite(v.x()) && Double.isFinite(v.y()) && Double.isFinite(v.z());
     }
 
     // ---- OBB / OBB swept SAT ----

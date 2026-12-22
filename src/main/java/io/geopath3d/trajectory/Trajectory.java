@@ -56,6 +56,11 @@ public final class Trajectory {
      */
     public static Trajectory ofSegments(List<TrajectorySegment> segments, Path source, boolean validated,
                                         String reason, List<io.geopath3d.motion.MotionState> states) {
+        int supportedCount = 0;
+        for (TrajectorySegment s : segments) if (s.supported()) supportedCount++;
+        int expected = supportedCount == 0 ? 0 : supportedCount + 1; // starts + final endpoint
+        if (states != null && states.size() != expected)
+            throw new IllegalArgumentException("states size " + states.size() + " != expected " + expected);
         List<TrajectoryPoint> pts = new ArrayList<>();
         int idx = 0;
         for (TrajectorySegment s : segments) {

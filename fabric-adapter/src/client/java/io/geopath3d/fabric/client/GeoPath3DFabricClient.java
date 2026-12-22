@@ -128,7 +128,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
                 if (client.world == null || client.player == null) return;
                 PlayerState now = FabricPlayerStateAdapter.capture(client.player);
                 var accepted = service.acceptResult(res, client.world, now,
-                        doneCollection.buildResult().snapshot().revision(), String.valueOf(client.world.getRegistryKey()));
+                        service.currentRegionVersion(doneCollection), String.valueOf(client.world.getRegistryKey()));
                 PathRenderer.accept(accepted, now, doneCollection);
             });
         });

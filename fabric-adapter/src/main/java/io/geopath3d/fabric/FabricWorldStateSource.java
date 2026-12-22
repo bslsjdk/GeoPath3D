@@ -115,6 +115,10 @@ public final class FabricWorldStateSource implements WorldStateSource {
 
     @Override public boolean reliableChunkVersions() { return hooksInstalled; }
 
+    @Override public Object worldIdentity() { return world; }
+
+    @Override public String worldDimension() { return String.valueOf(world.getRegistryKey()); }
+
     @Override public int minY() { return world.getBottomY(); }
     @Override public int maxY() { return world.getBottomY() + world.getHeight() - 1; }
 

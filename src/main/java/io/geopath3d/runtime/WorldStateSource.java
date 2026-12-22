@@ -34,6 +34,17 @@ public interface WorldStateSource {
     /** True if {@link #chunkVersion} is reliable; false forces conservative global invalidation. */
     default boolean reliableChunkVersions() { return false; }
 
+    /**
+     * PHASE-19: identity of the world/dimension currently served. The collector compares it on
+     * every slice so a world switch cannot mix data from two worlds. Returning null means the
+     * source cannot report its identity; callers must cancel on world changes themselves and
+     * the acceptance gate still requires reliable chunk versions.
+     */
+    default Object worldIdentity() { return null; }
+
+    /** PHASE-19: dimension identifier of the world currently served, or null if unknown. */
+    default String worldDimension() { return null; }
+
     /** World vertical range (inclusive). */
     int minY();
     int maxY();

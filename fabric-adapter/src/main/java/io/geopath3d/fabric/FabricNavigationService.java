@@ -22,7 +22,8 @@ import java.util.concurrent.Executors;
 public final class FabricNavigationService {
     public record Result(long requestId, NavigationCoordinator.Status status, io.geopath3d.path.Path path,
                          String note, long snapshotRevision, long expandedNodes, long elapsedNanos,
-                         boolean geometryValid, boolean coverageComplete) {
+                         boolean geometryValid, boolean coverageComplete,
+                         io.geopath3d.runtime.RegionVersion regionVersion) {
         public boolean usable() { return status == NavigationCoordinator.Status.USABLE; }
     }
 
@@ -64,34 +65,59 @@ public final class FabricNavigationService {
             throw new IllegalArgumentException("collected snapshot, player and goal required");
         if (!collected.isComplete())
             return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.INCOMPLETE,
-                    null, "snapshot collection incomplete; not planning", 0, 0, 0, false, false));
+                    null, "snapshot collection incomplete; not planning", 0, 0, 0, false, false, null));
+        if (!collected.isConsistent())
+            return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.INCOMPLETE,
+                    null, "snapshot inconsistent (" + collected.inconsistency() + "); not planning",
+                    0, 0, 0, false, false, null));
         if (!player.groundNavigationEligible())
             return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
-                    null, "player state not eligible for ground navigation", 0, 0, 0, false, false));
+                    null, "player state not eligible for ground navigation", 0, 0, 0, false, false, null));
         lastSnapshotRevision = collected.contentRevision();
         return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget)
                 .thenApply(r -> new Result(r.requestId(), r.status(), r.path(), r.note(),
                         r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),
-                        r.geometryValid(), r.coverageComplete()));
+                        r.geometryValid(), r.coverageComplete(), r.regionVersion()));
     }
 
     /** Client thread: final consistency gate before a result may be shown/used. */
+    /** Client thread: captures the CURRENT live region version for the final gate. */
+    public io.geopath3d.runtime.RegionVersion currentRegionVersion(FabricWorldSnapshotService collected) {
+        if (collected == null) return null;
+        return collected.currentRegionVersion();
+    }
+
+    /** Client thread: final gate using a CURRENT RegionVersion (not the old snapshot revision). */
+    public Result acceptResult(Result res, ClientWorld currentWorld, PlayerState currentPlayer,
+                               io.geopath3d.runtime.RegionVersion currentRegionVersion,
+                               String currentDimension) {
+        if (res == null) return null;
+        var r = coordinator.acceptResult(new NavigationCoordinator.Result(res.requestId(), res.status(),
+                        res.path(), res.note(), res.snapshotRevision(), res.expandedNodes(),
+                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), res.regionVersion()),
+                currentWorld, currentPlayer, currentRegionVersion, currentDimension);
+        return new Result(r.requestId(), r.status(), r.path(), r.note(), r.snapshotRevision(),
+                r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion());
+    }
+
+    /** Legacy overload: passes the result's own token as "current" only when explicitly asked. */
     public Result acceptResult(Result res, ClientWorld currentWorld, PlayerState currentPlayer,
                                long currentSnapshotRevision, String currentDimension) {
         if (res == null) return null;
         var r = coordinator.acceptResult(new NavigationCoordinator.Result(res.requestId(), res.status(),
                         res.path(), res.note(), res.snapshotRevision(), res.expandedNodes(),
-                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete()),
+                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), res.regionVersion()),
                 currentWorld, currentPlayer, currentSnapshotRevision, currentDimension);
         return new Result(r.requestId(), r.status(), r.path(), r.note(), r.snapshotRevision(),
-                r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete());
+                r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion());
     }
 
     public void cancelActive() { coordinator.cancelActive(); }
     public Result lastResult() {
         var r = coordinator.lastResult();
         return r == null ? null : new Result(r.requestId(), r.status(), r.path(), r.note(),
-                r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete());
+                r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(), r.geometryValid(),
+                r.coverageComplete(), r.regionVersion());
     }
     public long lastSnapshotRevision() { return lastSnapshotRevision; }
     public ClientWorld boundWorld() { return boundWorld; }

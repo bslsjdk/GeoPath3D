@@ -46,7 +46,14 @@ public final class NavigationCoordinator {
 
     public record Result(long requestId, Status status, Path path, String note,
                          long snapshotRevision, long expandedNodes, long elapsedNanos,
-                         boolean geometryValid, boolean coverageComplete) {
+                         boolean geometryValid, boolean coverageComplete,
+                         RegionVersion regionVersion) {
+        public Result(long requestId, Status status, Path path, String note,
+                      long snapshotRevision, long expandedNodes, long elapsedNanos,
+                      boolean geometryValid, boolean coverageComplete) {
+            this(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
+                    geometryValid, coverageComplete, null);
+        }
         public boolean usable() { return status == Status.USABLE; }
     }
 
@@ -83,6 +90,13 @@ public final class NavigationCoordinator {
         if (!collected.isComplete())
             return CompletableFuture.completedFuture(new Result(0, Status.INCOMPLETE, null,
                     "snapshot collection incomplete; not planning", 0, 0, 0, false, false));
+        if (!collected.isConsistent())
+            return CompletableFuture.completedFuture(new Result(0, Status.INCOMPLETE, null,
+                    "snapshot inconsistent (" + collected.inconsistency() + "); not planning",
+                    0, 0, 0, false, false));
+        if (collected.completedVersion() == null)
+            return CompletableFuture.completedFuture(new Result(0, Status.INCOMPLETE, null,
+                    "snapshot version not confirmed; not planning", 0, 0, 0, false, false));
         if (!player.groundNavigationEligible())
             return CompletableFuture.completedFuture(new Result(0, Status.REJECTED, null,
                     "player state not eligible for ground navigation", 0, 0, 0, false, false));
@@ -94,6 +108,7 @@ public final class NavigationCoordinator {
         CancellationToken token = new CancellationToken();
         active = req;
         activeCancel = token;
+        RegionVersion versionToken = collected.completedVersion();
         IncrementalSnapshotCollector.SnapshotResult snap = collected.build();
         EnvironmentSnapshot env = withUnknownBlockers(snap.snapshot(), snap.coverage());
         MovementProfile profile = MinecraftPlayerProfiles.fromState(player);
@@ -102,7 +117,7 @@ public final class NavigationCoordinator {
         long revision = snap.revision();
 
         return CompletableFuture.supplyAsync(() -> {
-            if (token.isCancelled()) return new Result(id, Status.CANCELLED, null, "cancelled", revision, 0, 0, false, false);
+            if (token.isCancelled()) return new Result(id, Status.CANCELLED, null, "cancelled", revision, 0, 0, false, false, versionToken);
             long t0 = System.nanoTime();
             GeoPath3D engine = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);
             var grid = GridSpec.uniform(new Vector3(req.minX(), req.minY(), req.minZ()), gridResolution, snap.result().loadedBounds());
@@ -114,10 +129,10 @@ public final class NavigationCoordinator {
             long elapsed = System.nanoTime() - t0;
             long expanded = plan.statistics() == null ? 0 : plan.statistics().expandedNodes();
             if (token.isCancelled() || active == null || active.id() != id)
-                return new Result(id, Status.CANCELLED, null, "superseded/cancelled", revision, expanded, elapsed, false, false);
+                return new Result(id, Status.CANCELLED, null, "superseded/cancelled", revision, expanded, elapsed, false, false, versionToken);
             if (!plan.success())
                 return new Result(id, Status.REJECTED, null, "planning failed: " + plan.status(),
-                        revision, expanded, elapsed, false, false);
+                        revision, expanded, elapsed, false, false, versionToken);
             Path path = plan.path();
             PathValidator validator = new PathValidator(new io.geopath3d.environment.CollisionWorld(env),
                     new io.geopath3d.collision.ContinuousCollisionDetector(), ContactPolicy.ALLOW_TOUCHING);
@@ -126,7 +141,7 @@ public final class NavigationCoordinator {
             boolean ok = vr.valid() && plan.solutionValidated() && cov;
             return new Result(id, ok ? Status.USABLE : Status.REJECTED, path,
                     "validator.valid=" + vr.valid() + " coverage=" + cov,
-                    revision, expanded, elapsed, vr.valid(), cov);
+                    revision, expanded, elapsed, vr.valid(), cov, versionToken);
         }, executor).thenApply(res -> {
             if (res.requestId() == id && active != null && active.id() == id) lastResult = res;
             return res;
@@ -137,29 +152,69 @@ public final class NavigationCoordinator {
      * Final client-side consistency gate. Must be called with the CURRENT world token, dimension,
      * player state and latest snapshot revision.
      */
+    /**
+     * PHASE-19: Result carries the RegionVersion token captured when its snapshot completed.
+     * The final gate must be called with the CURRENT world token, dimension, player state and
+     * a CURRENT RegionVersion captured from the live world (not the old snapshot revision).
+     * When versions are unreliable or the current token is missing, the result is rejected as
+     * STALE: we never assume the world did not change.
+     */
     public Result acceptResult(Result res, Object currentWorldToken, PlayerState currentPlayer,
-                               long currentSnapshotRevision, String currentDimension) {
+                               RegionVersion currentRegionVersion, String currentDimension) {
         if (res == null) return null;
         Request req = active;
         if (req == null || req.id() != res.requestId())
-            return new Result(res.requestId(), Status.STALE, null, "a newer request replaced this result",
-                    res.snapshotRevision(), res.expandedNodes(), res.elapsedNanos(), false, false);
+            return stale(res, "a newer request replaced this result");
         if (currentWorldToken == null || currentWorldToken != boundWorldToken)
-            return new Result(res.requestId(), Status.STALE, null, "world changed during planning",
-                    res.snapshotRevision(), res.expandedNodes(), res.elapsedNanos(), false, false);
+            return stale(res, "world changed during planning");
         if (boundDimension == null || !boundDimension.equals(currentDimension))
-            return new Result(res.requestId(), Status.STALE, null, "dimension changed during planning",
-                    res.snapshotRevision(), res.expandedNodes(), res.elapsedNanos(), false, false);
+            return stale(res, "dimension changed during planning");
         if (currentPlayer == null || !currentPlayer.groundNavigationEligible())
-            return new Result(res.requestId(), Status.STALE, null, "player state changed",
-                    res.snapshotRevision(), res.expandedNodes(), res.elapsedNanos(), false, false);
+            return stale(res, "player state changed");
         if (currentPlayer.feet().distance(req.start()) > 0.5)
-            return new Result(res.requestId(), Status.STALE, null, "player moved during planning",
-                    res.snapshotRevision(), res.expandedNodes(), res.elapsedNanos(), false, false);
-        if (currentSnapshotRevision != res.snapshotRevision())
-            return new Result(res.requestId(), Status.STALE, null, "snapshot changed during planning",
-                    res.snapshotRevision(), res.expandedNodes(), res.elapsedNanos(), false, false);
+            return stale(res, "player moved during planning");
+        if (currentRegionVersion == null)
+            return stale(res, "current region version unavailable; cannot prove consistency");
+        RegionVersion snapshotVersion = res.regionVersion();
+        if (snapshotVersion == null)
+            return stale(res, "result has no region version token");
+        if (!snapshotVersion.reliable() || !currentRegionVersion.reliable())
+            return stale(res, "chunk versions unreliable; cannot prove consistency");
+        if (!snapshotVersion.matches(currentRegionVersion))
+            return stale(res, "live region version changed during planning");
         return res;
+    }
+
+    /** Backward-compatible overload used by older callers/tests: requires snapshot revision match. */
+    public Result acceptResult(Result res, Object currentWorldToken, PlayerState currentPlayer,
+                               long currentSnapshotRevision, String currentDimension) {
+        if (res == null) return null;
+        if (res.regionVersion() != null) {
+            Result versioned = acceptResult(res, currentWorldToken, currentPlayer, res.regionVersion(), currentDimension);
+            if (!versioned.usable()) return versioned;
+            if (currentSnapshotRevision != res.snapshotRevision())
+                return stale(res, "snapshot changed during planning");
+            return versioned;
+        }
+        Request req = active;
+        if (req == null || req.id() != res.requestId())
+            return stale(res, "a newer request replaced this result");
+        if (currentWorldToken == null || currentWorldToken != boundWorldToken)
+            return stale(res, "world changed during planning");
+        if (boundDimension == null || !boundDimension.equals(currentDimension))
+            return stale(res, "dimension changed during planning");
+        if (currentPlayer == null || !currentPlayer.groundNavigationEligible())
+            return stale(res, "player state changed");
+        if (currentPlayer.feet().distance(req.start()) > 0.5)
+            return stale(res, "player moved during planning");
+        if (currentSnapshotRevision != res.snapshotRevision())
+            return stale(res, "snapshot changed during planning");
+        return res;
+    }
+
+    private static Result stale(Result res, String note) {
+        return new Result(res.requestId(), Status.STALE, null, note, res.snapshotRevision(),
+                res.expandedNodes(), res.elapsedNanos(), false, false, res.regionVersion());
     }
 
     public void cancelActive() {

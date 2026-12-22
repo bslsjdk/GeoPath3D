@@ -54,6 +54,13 @@ public final class FabricWorldSnapshotService {
     }
 
     public long contentRevision() { return collector.contentRevision(); }
+    public String inconsistency() { return collector.inconsistency(); }
+    public boolean isConsistent() { return collector.isConsistent(); }
+    public io.geopath3d.runtime.RegionVersion currentRegionVersion() {
+        return io.geopath3d.runtime.RegionVersion.capture(source, source.world(),
+                String.valueOf(source.world().getRegistryKey()),
+                collector.minX(), collector.minZ(), collector.maxX(), collector.maxZ());
+    }
 
     /** Package-private bridge for the coordinator (same adapter). */
     io.geopath3d.runtime.IncrementalSnapshotCollector collectorForSubmit() { return collector; }

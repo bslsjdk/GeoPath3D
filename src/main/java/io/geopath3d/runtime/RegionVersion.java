@@ -1,0 +1,102 @@
+package io.geopath3d.runtime;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * PHASE-19 immutable version token for a rectangular block region.
+ *
+ * It records, for every chunk column in the region:
+ *  - the chunk load state (LOADED / UNLOADED / UPDATING);
+ *  - the per-chunk version;
+ * and the world identity and dimension. Two tokens match only when the world identity,
+ * dimension, reliability flag and every chunk record match. A token captured with unreliable
+ * chunk versions can never prove consistency and is rejected by the acceptance gate.
+ *
+ * This is deliberately NOT the snapshot content revision: the revision describes collected
+ * content, while this token describes the live world's version state at a point in time.
+ */
+public final class RegionVersion {
+    public record ChunkRecord(ChunkKey key, WorldStateSource.ChunkState state, long version) {}
+
+    private final Object worldToken;
+    private final String dimension;
+    private final boolean reliable;
+    private final Map<ChunkKey, ChunkRecord> chunks;
+    private final long environmentVersion;
+
+    private RegionVersion(Object worldToken, String dimension, boolean reliable,
+                          Map<ChunkKey, ChunkRecord> chunks, long environmentVersion) {
+        this.worldToken = worldToken;
+        this.dimension = dimension;
+        this.reliable = reliable;
+        this.chunks = Collections.unmodifiableMap(new LinkedHashMap<>(chunks));
+        this.environmentVersion = environmentVersion;
+    }
+
+    public static RegionVersion capture(WorldStateSource source, Object worldToken, String dimension,
+                                        int minX, int minZ, int maxX, int maxZ) {
+        if (source == null || worldToken == null || dimension == null)
+            throw new IllegalArgumentException("source, worldToken and dimension required");
+        boolean reliable = source.reliableChunkVersions();
+        Map<ChunkKey, ChunkRecord> chunks = new LinkedHashMap<>();
+        for (int cx = minX >> 4; cx <= maxX >> 4; cx++)
+            for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
+                ChunkKey key = new ChunkKey(cx, cz);
+                WorldStateSource.ChunkState st = source.chunkState(cx * 16, cz * 16);
+                long v = reliable ? source.chunkVersion(cx * 16, cz * 16) : 0L;
+                chunks.put(key, new ChunkRecord(key, st, v));
+            }
+        return new RegionVersion(worldToken, dimension, reliable, chunks, source.environmentVersion());
+    }
+
+    public Object worldToken() { return worldToken; }
+    public String dimension() { return dimension; }
+    public boolean reliable() { return reliable; }
+    public long environmentVersion() { return environmentVersion; }
+    public Map<ChunkKey, ChunkRecord> chunks() { return chunks; }
+    public int chunkCount() { return chunks.size(); }
+
+    public WorldStateSource.ChunkState stateOf(int blockX, int blockZ) {
+        ChunkRecord r = chunks.get(ChunkKey.ofBlock(blockX, blockZ));
+        return r == null ? null : r.state();
+    }
+
+    /** True only when world, dimension, reliability and every chunk record are identical. */
+    public boolean matches(RegionVersion other) {
+        if (other == null) return false;
+        if (!reliable || !other.reliable) return false;
+        if (!Objects.equals(worldToken, other.worldToken)) return false;
+        if (!Objects.equals(dimension, other.dimension)) return false;
+        if (!chunks.keySet().equals(other.chunks.keySet())) return false;
+        for (Map.Entry<ChunkKey, ChunkRecord> e : chunks.entrySet()) {
+            ChunkRecord a = e.getValue();
+            ChunkRecord b = other.chunks.get(e.getKey());
+            if (a == null || b == null) return false;
+            if (a.state() != b.state() || a.version() != b.version()) return false;
+        }
+        return true;
+    }
+
+    @Override public boolean equals(Object o) {
+        return o instanceof RegionVersion v && matches(v);
+    }
+
+    @Override public int hashCode() {
+        int h = Objects.hashCode(worldToken);
+        h = 31 * h + Objects.hashCode(dimension);
+        for (ChunkRecord r : chunks.values()) {
+            h = 31 * h + r.key().hashCode();
+            h = 31 * h + r.state().ordinal();
+            h = 31 * h + Long.hashCode(r.version());
+        }
+        return h;
+    }
+
+    @Override public String toString() {
+        return "RegionVersion[world=" + worldToken + ",dim=" + dimension + ",reliable=" + reliable
+                + ",chunks=" + chunks.size() + "]";
+    }
+}

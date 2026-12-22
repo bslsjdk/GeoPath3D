@@ -100,7 +100,7 @@ public final class ClientSelfTest {
                         planEnd = System.nanoTime();
                         PlayerState now = FabricPlayerStateAdapter.capture(client.player);
                         var accepted = service.acceptResult(res, client.world, now,
-                                collection.contentRevision(), String.valueOf(client.world.getRegistryKey()));
+                                service.currentRegionVersion(collection), String.valueOf(client.world.getRegistryKey()));
                         if (!accepted.usable() && candidateIndex + 1 < candidates.size()) {
                             // Try the next candidate goal; report the last attempt.
                             candidateIndex++;

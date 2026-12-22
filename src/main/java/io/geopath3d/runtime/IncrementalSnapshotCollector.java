@@ -36,12 +36,19 @@ public final class IncrementalSnapshotCollector {
     private final int blocksPerSlice;
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final Map<ChunkKey, WorldStateSource.ChunkState> states = new LinkedHashMap<>();
+    private final Map<ChunkKey, Long> chunkVersions = new LinkedHashMap<>();
     private final Map<ChunkKey, Map<Long, Shape3D>> chunkShapes = new LinkedHashMap<>();
     private final int chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ;
+    private final Object startWorldIdentity;
 
     private int cursorX, cursorY, cursorZ;
     private boolean complete;
     private long scannedBlocks, sliceCount, totalNanos;
+    /** PHASE-19: non-null when the region changed during collection; such data must not be used. */
+    private String inconsistency;
+    private RegionVersion startVersion;
+    private RegionVersion baselineVersion;
+    private RegionVersion completedVersion;
 
     public IncrementalSnapshotCollector(WorldStateSource source, Object worldToken, String dimension,
                                         int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
@@ -59,14 +66,36 @@ public final class IncrementalSnapshotCollector {
         this.chunkMinX = minX >> 4; this.chunkMinZ = minZ >> 4;
         this.chunkMaxX = maxX >> 4; this.chunkMaxZ = maxZ >> 4;
         this.cursorX = minX; this.cursorY = minY; this.cursorZ = minZ;
+        this.startWorldIdentity = source.worldIdentity();
         for (int cx = chunkMinX; cx <= chunkMaxX; cx++)
-            for (int cz = chunkMinZ; cz <= chunkMaxZ; cz++)
-                states.put(new ChunkKey(cx, cz), source.chunkState(cx * 16, cz * 16));
+            for (int cz = chunkMinZ; cz <= chunkMaxZ; cz++) {
+                ChunkKey key = new ChunkKey(cx, cz);
+                states.put(key, source.chunkState(cx * 16, cz * 16));
+                chunkVersions.put(key, source.reliableChunkVersions() ? source.chunkVersion(cx * 16, cz * 16) : 0L);
+            }
+        this.startVersion = captureVersion();
+        this.baselineVersion = this.startVersion;
     }
 
     public void cancel() { cancelled.set(true); }
     public boolean isCancelled() { return cancelled.get(); }
     public boolean isComplete() { return complete; }
+    /** PHASE-19: non-null when the collected data is mixed-timepoint and must not be planned. */
+    public String inconsistency() { return inconsistency; }
+    public boolean isConsistent() { return inconsistency == null && complete; }
+    public RegionVersion startVersion() { return startVersion; }
+    public RegionVersion completedVersion() { return completedVersion; }
+    public RegionVersion currentVersion() { return captureVersion(); }
+
+    private RegionVersion captureVersion() {
+        return RegionVersion.capture(source, worldToken, dimension, minX, minZ, maxX, maxZ);
+    }
+
+    /** True if the live region still matches the version captured when this snapshot completed. */
+    public boolean versionStillMatches() {
+        if (completedVersion == null) return false;
+        return completedVersion.matches(captureVersion());
+    }
     public Object worldToken() { return worldToken; }
     public String dimension() { return dimension; }
     public int minX() { return minX; } public int minY() { return minY; } public int minZ() { return minZ; }
@@ -83,6 +112,8 @@ public final class IncrementalSnapshotCollector {
         for (Map.Entry<ChunkKey, WorldStateSource.ChunkState> e : states.entrySet()) {
             h = mix(h, e.getKey().x()); h = mix(h, e.getKey().z());
             h = mix(h, e.getValue().ordinal());
+            Long v = chunkVersions.get(e.getKey());
+            h = mix(h, v == null ? 0L : v);
         }
         for (Map.Entry<ChunkKey, Map<Long, Shape3D>> e : chunkShapes.entrySet()) {
             for (Map.Entry<Long, Shape3D> se : e.getValue().entrySet()) {
@@ -106,25 +137,51 @@ public final class IncrementalSnapshotCollector {
         return h;
     }
 
-    /** Collects up to maxBlocksThisSlice positions. Returns true when the region is complete. */
+    /**
+     * Collects up to maxBlocksThisSlice positions. Returns true when the region is complete.
+     *
+     * PHASE-19 consistency: before every slice the region's world identity, dimension, chunk
+     * states AND chunk versions are compared with the baseline captured when the current scan
+     * pass began. Any difference invalidates the data collected so far: the scan restarts from
+     * scratch (or the collector becomes inconsistent if the world/dimension changed, or if the
+     * source cannot report versions at all). Data from two timepoints is never combined into one
+     * snapshot. When the last slice completes, the version is checked again (V_before == V_after);
+     * a mismatch restarts collection instead of completing.
+     */
     public boolean collectSlice(int maxBlocksThisSlice) {
-        if (complete || cancelled.get()) return complete;
+        if (cancelled.get()) return false;
+        if (inconsistency != null) return false;
         long t0 = System.nanoTime();
-        // Re-check chunk load states at every slice. If any chunk changed (loaded/unloaded/
-        // updating) the previously collected data for the region is no longer trustworthy:
-        // restart collection from scratch. This keeps the "unknown is never air" invariant even
-        // when a chunk unloads or loads mid-collection.
-        boolean stateChanged = false;
-        for (ChunkKey ck : new ArrayList<>(states.keySet())) {
-            WorldStateSource.ChunkState now = source.chunkState(ck.x() * 16, ck.z() * 16);
-            if (now != states.get(ck)) { states.put(ck, now); stateChanged = true; }
+
+        // World identity and dimension must never change during a collection.
+        Object nowWorld = source.worldIdentity();
+        if (startWorldIdentity != null && nowWorld != null && !startWorldIdentity.equals(nowWorld)) {
+            inconsistency = "world identity changed during collection";
+            return false;
         }
-        if (stateChanged) {
-            chunkShapes.clear();
-            cursorX = minX; cursorY = minY; cursorZ = minZ;
+        String nowDim = source.worldDimension();
+        if (nowDim != null && !dimension.equals(nowDim)) {
+            inconsistency = "dimension changed during collection";
+            return false;
+        }
+
+        // Version check against the baseline of the current scan pass.
+        RegionVersion current = captureVersion();
+        if (!current.reliable()) {
+            // We cannot prove the data is from one timepoint. Keep scanning is pointless for
+            // planning; mark inconsistent so build()/submit refuse it.
+            inconsistency = "chunk versions are not reliable; cannot prove consistent snapshot";
+            return false;
+        }
+        if (baselineVersion == null || !baselineVersion.matches(current)) {
+            // Region state/version changed: discard everything and restart from the current version.
+            restart(current);
+        }
+        if (complete) {
+            // A previous pass completed but the version changed; the restart above cleared it.
             complete = false;
-            scannedBlocks = 0;
         }
+
         int budget = Math.max(1, Math.min(maxBlocksThisSlice, blocksPerSlice));
         int done = 0;
         while (done < budget && !complete) {
@@ -150,14 +207,49 @@ public final class IncrementalSnapshotCollector {
                 if (cursorY > maxY) { cursorY = minY; cursorZ++; if (cursorZ > maxZ) { complete = true; break; } }
             }
         }
+
+        if (complete) {
+            // Full post-completion version check: V_before == V_after. If anything changed while
+            // the last slice was reading, the data is mixed-timepoint: restart.
+            RegionVersion after = captureVersion();
+            if (!after.reliable()) {
+                inconsistency = "chunk versions became unreliable during collection";
+                return false;
+            }
+            if (!baselineVersion.matches(after)) {
+                restart(after);
+                complete = false;
+            } else {
+                completedVersion = after;
+            }
+        }
         sliceCount++;
         totalNanos += System.nanoTime() - t0;
         return complete;
     }
 
+    private void restart(RegionVersion current) {
+        chunkShapes.clear();
+        states.clear();
+        chunkVersions.clear();
+        for (RegionVersion.ChunkRecord r : current.chunks().values()) {
+            states.put(r.key(), r.state());
+            chunkVersions.put(r.key(), r.version());
+        }
+        cursorX = minX; cursorY = minY; cursorZ = minZ;
+        complete = false;
+        scannedBlocks = 0;
+        completedVersion = null;
+        baselineVersion = current;
+    }
+
     /** Builds the immutable snapshot. Only valid when complete. */
     public SnapshotResult build() {
         if (!complete) throw new IllegalStateException("snapshot collection incomplete");
+        if (inconsistency != null) throw new IllegalStateException("snapshot inconsistent: " + inconsistency);
+        if (completedVersion == null) throw new IllegalStateException("snapshot version was never confirmed");
+        if (!completedVersion.matches(baselineVersion))
+            throw new IllegalStateException("snapshot version changed after completion");
         List<CollisionObject> objects = new ArrayList<>();
         long id = 1;
         for (Map.Entry<ChunkKey, Map<Long, Shape3D>> e : chunkShapes.entrySet())

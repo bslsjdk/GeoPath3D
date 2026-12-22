@@ -1,0 +1,9 @@
+id,name,obstacles,shape,clearance,accel,seed
+1,static_only,0,sphere,0,false,20261222
+2,single,1,sphere,0,false,20261222
+3,ten,10,sphere,0,false,20261222
+4,hundred,100,sphere,0,false,20261222
+5,fivehundred,500,sphere,0,false,20261222
+6,hundred_box,100,box,0,false,20261222
+7,hundred_box_clearance,100,box,1.0,false,20261222
+8,hundred_sphere_clearance,100,sphere,1.0,false,20261222

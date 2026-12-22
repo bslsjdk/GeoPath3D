@@ -227,7 +227,12 @@ public final class ContinuousCollisionDetector {
         double t = 0.0;
         double tContact = Double.NaN;
 
-        for (int i = 0; i < 256; i++) {
+        // PHASE-12 fix: the old 256-step cap could stop before traversing a long translation,
+        // missing a mid-window penetration (false negative). Advance conservatively by gap/speed
+        // (Lipschitz distance-to-box) and only terminate on t>1; the hard cap is a safety net.
+        int iterations = 0;
+        while (t <= 1.0 && iterations < 1_000_000) {
+            iterations++;
             Vector3 c = center.add(translation.scale(t));
             Vector3 closest = box.closestPoint(c);
             double dist = c.distance(closest);
@@ -237,24 +242,26 @@ public final class ContinuousCollisionDetector {
                 if (Double.isNaN(tContact)) tContact = t;
                 CollisionResult sr = staticDetector.sphereBox(c, radius, box);
                 if (sr.state() == CollisionState.PENETRATING) {
-                    // True penetration: finite tPenetration so ALLOW_TOUCHING counts it as a collision.
                     return SweepResult.hit(tContact, t, sr.normal() != null ? sr.normal() : closest.subtract(c).normalize(tol));
                 }
-                // TOUCHING only: decide whether motion goes into the box or merely skims it.
                 Vector3 n = dist > 1e-12 ? closest.subtract(c).divide(dist) : sr.normal();
                 if (n == null) n = closest.subtract(c).normalize(tol);
                 if (n == null || unit.dot(n) <= 1e-12) {
-                    // tangential or moving away: contact never becomes penetration
-                    return SweepResult.noHit();
+                    return SweepResult.noHit(); // tangential / moving away
                 }
-                // moving into the box: a tiny step makes dist < radius -> PENETRATING next iteration
-                t += Math.max(1e-6, eps / speed);
+                // Moving INTO the box at tangency: penetration is immediate. No tiny-step loop
+                // needed - jump a small conservative fraction of the remaining interval.
+                double step = Math.max(1e-7, eps / speed);
+                t += step;
+                if (t > 1.0) break;
+                Vector3 c2 = center.add(translation.scale(t));
+                CollisionResult sr2 = staticDetector.sphereBox(c2, radius, box);
+                if (sr2.state() == CollisionState.PENETRATING) {
+                    return SweepResult.hit(tContact, t, sr2.normal() != null ? sr2.normal() : n);
+                }
             } else {
-                // Distance-to-box has Lipschitz constant 1 w.r.t. position, so |d/dt| <= speed.
-                // Advancing gap/speed is conservative: it cannot jump over a penetration interval.
                 t += gap / speed;
             }
-            if (t > 1.0) break;
         }
 
         // final position check (covers the case where contact occurs exactly at t=1)

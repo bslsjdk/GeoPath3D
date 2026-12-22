@@ -81,13 +81,19 @@ public final class DynamicCollisionDetector {
             SweepResult r = sweepAgainstInflatedAabb(agent, agentStart, translation, inflated, policy);
             return fromStatic(r, t0, dt, policy);
         }
-        // (6) Box agent vs Sphere obstacle: reuse static sphere-box sweep with relative motion,
-        // inflating the sphere radius by prediction error. Conservative and exact for translation.
+        // (6) Box agent vs Sphere obstacle: use a CONSERVATIVE bounding sphere around the box
+        // (encloses the box + its offset from the reference point), then the analytic sphere-sphere
+        // branch. This can false-positive but cannot miss; the previous sweepSphereBox role-swap
+        // path had a false-negative bug (verified by an independent Box-Sphere reference).
         if (agent instanceof BoxShape && obstacle.shape() instanceof Sphere sb) {
             AABB agentBox = agent.worldBounds(agentStart);
-            SweepResult r = ccd.sweepSphereBox(sb.center(seg.start()), sb.radius() + err,
-                    translation.negate(), agentBox);
-            return flipDynamic(fromStatic(r, t0, dt, policy));
+            Vector3 mn = new Vector3(agentBox.minX(), agentBox.minY(), agentBox.minZ());
+            Vector3 mx = new Vector3(agentBox.maxX(), agentBox.maxY(), agentBox.maxZ());
+            Vector3 centre = mn.add(mx).scale(0.5);
+            double rBox = mx.subtract(mn).length() * 0.5;
+            Transform3D boxPose = Transform3D.translation(centre);
+            return analyticSphereSphere(new Sphere(rBox), sb, centre, seg.start().translation(),
+                    relativeVelocity, t0, t1, err, policy);
         }
         // Unsupported geometry: explicit, never a silent "safe".
         return DynamicSweepResult.unsupported("dynamic CCD unsupported for "

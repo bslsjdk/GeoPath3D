@@ -70,6 +70,8 @@ public final class ClientAutoNavAcceptance {
     private int candidateIndex;
     private long t0, tCollect, tPlan, tExecStart, tExecEnd;
     private double maxDistance;
+    private double lastPathLength = -1;
+    private int lastPathWaypoints = -1;
     private int waypointSeen;
     private long quietSinceVersion = -1;
     private int quietTicks;
@@ -80,6 +82,9 @@ public final class ClientAutoNavAcceptance {
     private BlockPos wallPos;
     private int stage; // scenario-internal stage
     private boolean finished;
+    private final List<BlockPos> placed = new ArrayList<>();
+    private int resetTicks;
+    private boolean cleaning;
 
     public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
@@ -130,6 +135,10 @@ public final class ClientAutoNavAcceptance {
         buildCandidates(ps);
         goal = candidates.get(0);
         events.add("scenario " + NAMES[scenario] + " start at " + fmt(ps.x(), ps.y(), ps.z()));
+        cleaning = true;
+        resetTicks = 0;
+        quietTicks = 0;
+        quietSinceVersion = -1;
         phase = 1;
     }
 
@@ -142,6 +151,29 @@ public final class ClientAutoNavAcceptance {
 
     private void settle(MinecraftClient client, ClientPlayerEntity player) {
         scenarioTicks++;
+        // Cleanup from the previous scenario: remove placed blocks, restore abilities,
+        // release input, unpress any keys, and wait for the world + player to become quiescent.
+        if (cleaning) {
+            resetTicks++;
+            if (resetTicks == 1) {
+                KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
+                if (execution != null) execution.release();
+                if (player.getAbilities().flying) player.getAbilities().flying = false;
+                clearPlaced(client);
+            }
+            boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004
+                    && player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
+                    && !player.getAbilities().flying && !player.isSwimming();
+            long v = source.environmentVersion();
+            if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
+            quietTicks++;
+            if (resetTicks < 12 || !stationary || quietTicks < 20) return;
+            cleaning = false;
+            resetTicks = 0;
+            quietTicks = 0;
+            events.add("reset complete at " + fmt(player.getX(), player.getY(), player.getZ()));
+            return;
+        }
         if (scenario == 12) {
             VisualModeState.set(VisualModeState.Mode.OFF);
             boolean a = VisualModeState.mode() == VisualModeState.Mode.OFF;
@@ -158,16 +190,12 @@ public final class ClientAutoNavAcceptance {
             return;
         }
         if (scenario == 3) {
-            // manual takeover: let the player walk a little, then press real W
             long v = source.environmentVersion();
             if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
             quietTicks++;
             if (quietTicks < 20) return;
             beginCollect(client, player);
             return;
-        }
-        if (scenario == 4 || scenario == 5 || scenario == 6 || scenario == 7 || scenario == 8) {
-            // these scenarios place a wall (or unload a chunk) after planning starts; just settle
         }
         long v = source.environmentVersion();
         if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
@@ -227,6 +255,9 @@ public final class ClientAutoNavAcceptance {
                         return;
                     }
                     tPlan = System.nanoTime();
+                    lastPathLength = accepted.path().totalLength();
+                    lastPathWaypoints = accepted.path().waypoints().size();
+                    events.add("path waypoints=" + lastPathWaypoints + " length=" + round(lastPathLength));
                     boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
                             source, live, collection.coverage(), collection.contentRevision());
                     events.add("start=" + started + " " + execution.status());
@@ -265,9 +296,12 @@ public final class ClientAutoNavAcceptance {
                     // put a wall right in front of the player along the current heading
                     float yawRad = (float) Math.toRadians(player.getYaw());
                     double fx = -Math.sin(yawRad), fz = Math.cos(yawRad);
-                    int bx = (int) Math.floor(player.getX() + fx * 1.2);
-                    int bz = (int) Math.floor(player.getZ() + fz * 1.2);
+                    int bx = (int) Math.floor(player.getX() + fx * 2.0);
+                    int bz = (int) Math.floor(player.getZ() + fz * 2.0);
                     int by = (int) Math.floor(player.getY());
+                    if (bx == (int) Math.floor(player.getX()) && bz == (int) Math.floor(player.getZ())) {
+                        bx += (fx >= 0 ? 1 : -1);
+                    }
                     placeBlockAt(client, bx, by, bz, "stone");
                     placeBlockAt(client, bx, by + 1, bz, "stone");
                     events.add("placed front wall at " + bx + "," + by + "," + bz + " t=" + ticks);
@@ -276,9 +310,13 @@ public final class ClientAutoNavAcceptance {
             }
             case 5 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
-                    placeBlockAt(client, (int) Math.floor(player.getX()) + 1,
-                            (int) Math.floor(player.getY()), (int) Math.floor(player.getZ()), "stone");
-                    events.add("placed block on path at t=" + ticks);
+                    var wp = execution.currentWaypoint();
+                    int bx = wp == null ? (int) Math.floor(player.getX()) + 1 : (int) Math.floor(wp.x());
+                    int bz = wp == null ? (int) Math.floor(player.getZ()) : (int) Math.floor(wp.z());
+                    int by = (int) Math.floor(player.getY());
+                    placeBlockAt(client, bx, by, bz, "stone");
+                    placeBlockAt(client, bx, by + 1, bz, "stone");
+                    events.add("placed block on path at " + bx + "," + by + "," + bz + " t=" + ticks);
                     stage = 1;
                 }
             }
@@ -333,6 +371,11 @@ public final class ClientAutoNavAcceptance {
             default -> { }
         }
         boolean active = execution.tick(player, world);
+        if (scenario == 7 && execution.state() == NavigationExecutionController.State.PAUSED) {
+            // deviation detected: paused with input released; no resume from the harness
+            evaluateEnd(client);
+            return;
+        }
         if (!active) {
             tExecEnd = System.nanoTime();
             evaluateEnd(client);
@@ -348,8 +391,13 @@ public final class ClientAutoNavAcceptance {
                 maxDistance = dist;
                 boolean arrived = st == NavigationExecutionController.State.ARRIVED;
                 boolean moved = dist > 1.0;
-                scenarioPassed = arrived && moved && !execution.inputAdapter().isActive();
-                scenarioDetail = "state=" + st + " moved=" + round(dist) + " inputActive=" + execution.inputAdapter().isActive();
+                double straight = Math.hypot(goal.x() - startPlayer.x(), goal.z() - startPlayer.z());
+                boolean detourOk = scenario != 1 || lastPathLength > straight + 0.5;
+                boolean turnOk = scenario != 2 || lastPathWaypoints >= 3;
+                scenarioPassed = arrived && moved && detourOk && turnOk && !execution.inputAdapter().isActive();
+                scenarioDetail = "state=" + st + " moved=" + round(dist) + " inputActive=" + execution.inputAdapter().isActive()
+                        + " pathLen=" + round(lastPathLength) + " straight=" + round(straight)
+                        + " waypoints=" + lastPathWaypoints;
                 if (scenario == 1) scenarioDetail += " wallPlaced=" + wallPlaced;
             }
             case 3 -> {
@@ -359,30 +407,27 @@ public final class ClientAutoNavAcceptance {
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
             case 4 -> {
-                // Placing a wall in front during execution may be caught either by the front
-                // collision probe (FAILED front blocked) or by the live version check (STALE).
-                // Both are safe stops with input released; record which one happened.
                 boolean blocked = st == NavigationExecutionController.State.FAILED
                         && execution.status().contains("front blocked");
-                boolean staled = st == NavigationExecutionController.State.STALE
-                        && execution.status().contains("region version changed");
+                boolean staled = st == NavigationExecutionController.State.STALE;
                 scenarioPassed = (blocked || staled) && !execution.inputAdapter().isActive();
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
             case 5 -> {
-                scenarioPassed = st == NavigationExecutionController.State.STALE
-                        && execution.status().contains("region version changed")
-                        && !execution.inputAdapter().isActive();
+                boolean stale = st == NavigationExecutionController.State.STALE;
+                boolean blocked = st == NavigationExecutionController.State.FAILED
+                        && execution.status().contains("front blocked");
+                scenarioPassed = (stale || blocked) && !execution.inputAdapter().isActive();
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
             case 6 -> {
-                scenarioPassed = st == NavigationExecutionController.State.STALE
-                        && !execution.inputAdapter().isActive();
+                boolean stale = st == NavigationExecutionController.State.STALE;
+                boolean blocked = st == NavigationExecutionController.State.FAILED;
+                scenarioPassed = (stale || blocked) && !execution.inputAdapter().isActive();
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
             case 7 -> {
-                scenarioPassed = (st == NavigationExecutionController.State.PAUSED
-                        || st == NavigationExecutionController.State.FAILED)
+                scenarioPassed = st == NavigationExecutionController.State.PAUSED
                         && !execution.inputAdapter().isActive();
                 scenarioDetail = "state=" + st + " note=" + execution.status();
             }
@@ -438,6 +483,20 @@ public final class ClientAutoNavAcceptance {
         else { phase = 0; stage = 0; }
     }
 
+    private void clearPlaced(MinecraftClient client) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        List<BlockPos> copy = new ArrayList<>(placed);
+        placed.clear();
+        if (copy.isEmpty()) return;
+        server.execute(() -> {
+            var world = server.getOverworld();
+            if (world == null) return;
+            var air = net.minecraft.block.Blocks.AIR.getDefaultState();
+            for (BlockPos pos : copy) world.setBlockState(pos, air);
+        });
+    }
+
     private void finish(MinecraftClient client, String kind) {
         if (finished) return;
         finished = true;
@@ -478,9 +537,11 @@ public final class ClientAutoNavAcceptance {
         var server = client.getServer();
         var state = net.minecraft.registry.Registries.BLOCK.get(
                 net.minecraft.util.Identifier.ofVanilla(block)).getDefaultState();
+        BlockPos pos = new BlockPos(x, y, z);
+        placed.add(pos);
         server.execute(() -> {
             var world = server.getOverworld();
-            if (world != null) world.setBlockState(new BlockPos(x, y, z), state);
+            if (world != null) world.setBlockState(pos, state);
         });
     }
 

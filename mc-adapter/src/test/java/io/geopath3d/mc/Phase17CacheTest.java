@@ -103,3 +103,93 @@ class Phase17CacheTest {
                 "revision must change when geometry changes (slab -> stair)");
     }
 }
+
+/** PHASE-18 regression: dirty invalidation must not keep stale shapes when chunkVersion is unchanged. */
+class Phase18DirtyInvalidationTest {
+    /** A source whose chunkVersion never changes (simulates a source that cannot observe edits). */
+    private static final class StaleVersionSource implements WorldStateSource {
+        final RealMinecraftWorldFixture f;
+        StaleVersionSource(RealMinecraftWorldFixture f) { this.f = f; }
+        @Override public ChunkState chunkState(int x, int z) { return f.chunkState(x, z); }
+        @Override public io.geopath3d.geometry.Shape3D collisionShapeAt(int x, int y, int z) { return f.collisionShapeAt(x, y, z); }
+        @Override public long environmentVersion() { return 1; }
+        @Override public long chunkVersion(int x, int z) { return 1; } // constant
+        @Override public boolean reliableChunkVersions() { return true; }
+        @Override public int minY() { return f.minY(); }
+        @Override public int maxY() { return f.maxY(); }
+    }
+
+    @Test void removedBlockDisappearsEvenWhenChunkVersionUnchanged() {
+        RealMinecraftWorldFixture f = new RealMinecraftWorldFixture();
+        f.loadRegion(0, 0, 15, 15);
+        f.set(5, 1, 5, Blocks.STONE.defaultBlockState());
+        MinecraftWorldSnapshotProvider p = new MinecraftWorldSnapshotProvider(new StaleVersionSource(f));
+        var first = p.build(0, 0, 0, 15, 5, 15);
+        assertEquals(1, first.snapshot().objectCount(), "stone present initially");
+        // caller removes the stone, source still reports the same chunkVersion
+        f.set(5, 1, 5, Blocks.AIR.defaultBlockState());
+        p.markDirty(5, 5);
+        var second = p.build(0, 0, 0, 15, 5, 15);
+        assertEquals(0, second.snapshot().objectCount(),
+                "removed block must disappear after markDirty even with unchanged chunkVersion");
+    }
+
+    @Test void markAllDirtyInvalidatesAcrossWorldSwapWithSameCoordinatesAndVersion() {
+        RealMinecraftWorldFixture worldA = new RealMinecraftWorldFixture();
+        worldA.loadRegion(0, 0, 15, 15);
+        worldA.set(5, 1, 5, Blocks.STONE.defaultBlockState());
+        MinecraftWorldSnapshotProvider p = new MinecraftWorldSnapshotProvider(new StaleVersionSource(worldA));
+        var a = p.build(0, 0, 0, 15, 5, 15);
+        assertEquals(1, a.snapshot().objectCount());
+
+        // New world, same coordinates, same constant version, different content (no stone)
+        RealMinecraftWorldFixture worldB = new RealMinecraftWorldFixture();
+        worldB.loadRegion(0, 0, 15, 15);
+        WorldStateSource sourceB = new StaleVersionSource(worldB);
+        // switch the provider's source via a delegating wrapper so the same provider instance is used
+        java.util.concurrent.atomic.AtomicReference<WorldStateSource> current =
+                new java.util.concurrent.atomic.AtomicReference<>(new StaleVersionSource(worldA));
+        MinecraftWorldSnapshotProvider q = new MinecraftWorldSnapshotProvider(new WorldStateSource() {
+            @Override public ChunkState chunkState(int x, int z) { return current.get().chunkState(x, z); }
+            @Override public io.geopath3d.geometry.Shape3D collisionShapeAt(int x, int y, int z) { return current.get().collisionShapeAt(x, y, z); }
+            @Override public long environmentVersion() { return current.get().environmentVersion(); }
+            @Override public long chunkVersion(int x, int z) { return current.get().chunkVersion(x, z); }
+            @Override public boolean reliableChunkVersions() { return current.get().reliableChunkVersions(); }
+            @Override public int minY() { return current.get().minY(); }
+            @Override public int maxY() { return current.get().maxY(); }
+        });
+        var qa = q.build(0, 0, 0, 15, 5, 15);
+        assertEquals(1, qa.snapshot().objectCount(), "world A stone visible");
+        current.set(sourceB);
+        q.markAllDirty();
+        var qb = q.build(0, 0, 0, 15, 5, 15);
+        assertEquals(0, qb.snapshot().objectCount(),
+                "after markAllDirty, new world with same coords/version must not reuse old shapes");
+    }
+
+    @Test void markAllDirtyForcesRescanOfEveryCachedChunk() {
+        RealMinecraftWorldFixture f = new RealMinecraftWorldFixture();
+        f.loadRegion(0, 0, 31, 15);
+        f.set(5, 1, 5, Blocks.STONE.defaultBlockState());
+        MinecraftWorldSnapshotProvider p = new MinecraftWorldSnapshotProvider(f);
+        p.build(0, 0, 0, 31, 5, 15);
+        f.set(5, 1, 5, Blocks.AIR.defaultBlockState());
+        p.resetCounters();
+        p.markAllDirty();
+        var r = p.build(0, 0, 0, 31, 5, 15);
+        assertEquals(0, r.snapshot().objectCount());
+        assertEquals(2, p.chunkScanCount(), "both cached chunks rescanned after markAllDirty");
+    }
+
+    @Test void heightExtensionStillKeepsValidOldEntriesWhenContentUnchanged() {
+        RealMinecraftWorldFixture f = new RealMinecraftWorldFixture();
+        f.loadRegion(0, 0, 15, 15);
+        f.set(5, 1, 5, Blocks.STONE.defaultBlockState());
+        f.set(6, 10, 6, Blocks.STONE.defaultBlockState());
+        MinecraftWorldSnapshotProvider p = new MinecraftWorldSnapshotProvider(f);
+        var narrow = p.build(0, 0, 0, 15, 5, 15);
+        assertEquals(1, narrow.snapshot().objectCount());
+        var wide = p.build(0, 0, 0, 15, 20, 15);
+        assertEquals(2, wide.snapshot().objectCount(), "old valid entry kept + new slice scanned");
+    }
+}

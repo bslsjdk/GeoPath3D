@@ -56,11 +56,25 @@ public final class MinecraftWorldSnapshotProvider {
         this.source = source;
     }
 
-    /** Marks a chunk dirty after a block/state change; the next build rebuilds only that chunk. */
+    /**
+     * Marks a chunk dirty after a block/state change; the next build rebuilds only that chunk.
+     * The dirty marker is authoritative even if the source does not bump its chunk version:
+     * a dirty chunk is rebuilt from scratch (stale shapes must not survive).
+     */
     public void markDirty(int blockX, int blockZ) { dirtyChunks.add(ChunkKey.ofBlock(blockX, blockZ)); }
 
-    /** Marks all cached chunks dirty (chunk unload/reload, dimension change). */
-    public void markAllDirty() { dirtyChunks.addAll(chunkCache.keySet()); }
+    /**
+     * Marks all cached chunks dirty (chunk unload/reload, dimension change, world switch).
+     * This MUST truly invalidate everything: dirty markers are set for every cached chunk, the
+     * cache is dropped, and the remembered global version is reset so a new world with the same
+     * version numbers cannot reuse old shapes. Call this when the world/dimension changes.
+     */
+    public void markAllDirty() {
+        dirtyChunks.addAll(chunkCache.keySet());
+        chunkCache.clear();
+        lastGlobalVersion = Long.MIN_VALUE;
+        lastContentHash = 0;
+    }
 
     public int cachedChunkCount() { return chunkCache.size(); }
     public int buildCount() { return buildCount; }
@@ -102,24 +116,30 @@ public final class MinecraftWorldSnapshotProvider {
                     || state != WorldStateSource.ChunkState.LOADED
                     || cached.minY > y0 || cached.maxY < y1;
             if (need) {
-                dirtyChunks.remove(ck);
+                // Consume the dirty flag AFTER capturing it: the old code removed the flag and then
+                // tested it again, which kept stale shapes when the version did not change.
+                boolean wasDirty = dirtyChunks.remove(ck);
                 if (state == WorldStateSource.ChunkState.LOADED) {
+                    long currentVersion = reliable ? source.chunkVersion(ck.x() * 16, ck.z() * 16) : 0L;
+                    boolean contentChanged = cached == null || wasDirty
+                            || (reliable ? cached.version != currentVersion : globalChanged);
                     int scanLo = cached == null ? y0 : Math.min(cached.minY, y0);
                     int scanHi = cached == null ? y1 : Math.max(cached.maxY, y1);
                     Map<Long, Shape3D> shapes = new HashMap<>();
-                    // keep the cached entries that are still valid (only when range extends and
-                    // the chunk content is unchanged; a version/dirty change forces a full rescan)
-                    boolean contentChanged = cached == null || dirtyChunks.contains(ck)
-                            || (reliable ? cached.version != source.chunkVersion(ck.x() * 16, ck.z() * 16) : globalChanged);
-                    if (!contentChanged) {
+                    if (!contentChanged && cached != null) {
+                        // Content unchanged, only the requested Y range grew (or stayed the same):
+                        // keep the valid old entries and scan only the newly added slices.
                         for (Map.Entry<Long, Shape3D> e : cached.shapes.entrySet()) {
                             int ey = unpackY(e.getKey());
                             if (ey >= scanLo && ey <= scanHi) shapes.put(e.getKey(), e.getValue());
                         }
+                        if (y0 < cached.minY) scanChunkYRange(ck, y0, cached.minY - 1, shapes);
+                        if (y1 > cached.maxY) scanChunkYRange(ck, cached.maxY + 1, y1, shapes);
+                    } else {
+                        // Full rebuild: never keep stale entries (removed blocks must disappear).
+                        scanChunkInto(ck, scanLo, scanHi, shapes);
                     }
-                    scanChunkInto(ck, scanLo, scanHi, shapes);
-                    chunkCache.put(ck, new ChunkEntry(shapes, scanLo, scanHi,
-                            reliable ? source.chunkVersion(ck.x() * 16, ck.z() * 16) : 0L));
+                    chunkCache.put(ck, new ChunkEntry(shapes, scanLo, scanHi, currentVersion));
                     chunkScans++;
                     if (cached != null) chunkRebuilds++;
                 } else {
@@ -193,6 +213,11 @@ public final class MinecraftWorldSnapshotProvider {
     }
 
     private void scanChunkInto(ChunkKey ck, int y0, int y1, Map<Long, Shape3D> out) {
+        scanChunkYRange(ck, y0, y1, out);
+    }
+
+    private void scanChunkYRange(ChunkKey ck, int y0, int y1, Map<Long, Shape3D> out) {
+        if (y0 > y1) return;
         int baseX = ck.x() * 16, baseZ = ck.z() * 16;
         for (int x = baseX; x < baseX + 16; x++) {
             for (int z = baseZ; z < baseZ + 16; z++) {

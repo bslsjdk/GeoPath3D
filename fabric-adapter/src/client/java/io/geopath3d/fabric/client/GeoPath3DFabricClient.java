@@ -65,6 +65,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
                                                             return 1;
                                                         })))))));
         WorldRenderEvents.AFTER_TRANSLUCENT.register(PathRenderer::render);
+        HudOverlay.register();
     }
 
     private void onWorldChanged(ClientWorld world) {

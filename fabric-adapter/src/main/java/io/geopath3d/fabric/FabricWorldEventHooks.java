@@ -30,15 +30,13 @@ public final class FabricWorldEventHooks {
         if (world == null || pos == null) return;
         FabricWorldStateSource src = FabricWorldStateSource.forWorld(world);
         if (src == null) return;
-        boolean neighborDependent = isNeighborDependent(oldState) || isNeighborDependent(newState)
-                || atChunkBorder(pos) || adjacentToNeighborDependent(world, pos);
-        if (neighborDependent) {
-            int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
-            for (int dx = -1; dx <= 1; dx++)
-                for (int dz = -1; dz <= 1; dz++)
-                    src.bumpChunk((cx + dx) << 4, (cz + dz) << 4);
-        } else {
-            src.bumpChunk(pos.getX(), pos.getZ());
+        boolean neighborhood = io.geopath3d.runtime.ChunkInvalidationRules.needsNeighborhoodInvalidation(
+                pos.getX(), pos.getY(), pos.getZ(),
+                isNeighborDependent(oldState), isNeighborDependent(newState),
+                p -> adjacentToNeighborDependent(world, new BlockPos(p.x(), p.y(), p.z())));
+        for (int[] c : io.geopath3d.runtime.ChunkInvalidationRules.affectedChunks(
+                pos.getX(), pos.getZ(), neighborhood)) {
+            src.bumpChunk(c[0] << 4, c[1] << 4);
         }
     }
 

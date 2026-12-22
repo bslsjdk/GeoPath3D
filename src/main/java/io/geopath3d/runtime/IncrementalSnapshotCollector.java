@@ -110,6 +110,21 @@ public final class IncrementalSnapshotCollector {
     public boolean collectSlice(int maxBlocksThisSlice) {
         if (complete || cancelled.get()) return complete;
         long t0 = System.nanoTime();
+        // Re-check chunk load states at every slice. If any chunk changed (loaded/unloaded/
+        // updating) the previously collected data for the region is no longer trustworthy:
+        // restart collection from scratch. This keeps the "unknown is never air" invariant even
+        // when a chunk unloads or loads mid-collection.
+        boolean stateChanged = false;
+        for (ChunkKey ck : new ArrayList<>(states.keySet())) {
+            WorldStateSource.ChunkState now = source.chunkState(ck.x() * 16, ck.z() * 16);
+            if (now != states.get(ck)) { states.put(ck, now); stateChanged = true; }
+        }
+        if (stateChanged) {
+            chunkShapes.clear();
+            cursorX = minX; cursorY = minY; cursorZ = minZ;
+            complete = false;
+            scannedBlocks = 0;
+        }
         int budget = Math.max(1, Math.min(maxBlocksThisSlice, blocksPerSlice));
         int done = 0;
         while (done < budget && !complete) {

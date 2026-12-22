@@ -1,0 +1,76 @@
+name: fabric-client-autonav
+
+# PHASE-19: real Minecraft 1.21.1 Fabric client auto-navigation test.
+# Launches the client under Xvfb + Mesa software GL, loads a generated singleplayer world,
+# plans a path, and lets the real player walk to it via the input adapter (no teleport).
+on:
+  workflow_dispatch:
+  push:
+    branches: [bootstrap]
+
+jobs:
+  autonav:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb, Mesa software GL and narrator native libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Create a singleplayer world with the Fabric server
+        run: |
+          set -euo pipefail
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/server.log 2>&1 &) || true
+          for i in $(seq 1 120); do
+            if grep -q 'Done (' /tmp/server.log 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep -q 'Done (' /tmp/server.log || { tail -50 /tmp/server.log; exit 1; }
+          pkill -f 'fabric-adapter' || true
+          sleep 5
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls fabric-adapter/run/saves/world/level.dat
+      - name: Run the auto-navigation test under Xvfb
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          ./gradlew -p fabric-adapter runClient --no-daemon \
+            -Pautonav=1 -PquickPlayWorld=world > /tmp/client-run.log 2>&1 &
+          GRADLE_PID=$!
+          for i in $(seq 1 300); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "runClient timed out"; tail -100 /tmp/client-run.log; kill $GRADLE_PID || true; exit 1
+          fi
+          wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-run.log; exit 1; }
+          echo "=== autonav.json ==="
+          cat fabric-adapter/build/autonav.json 2>/dev/null || { echo "no autonav output"; exit 1; }
+      - name: Upload auto-navigation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-client-autonav
+          path: |
+            fabric-adapter/build/autonav.json
+            fabric-adapter/run/logs/latest.log
+            /tmp/client-run.log
+            /tmp/server.log
+          if-no-files-found: ignore

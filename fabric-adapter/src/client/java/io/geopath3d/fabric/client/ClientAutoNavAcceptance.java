@@ -83,6 +83,9 @@ public final class ClientAutoNavAcceptance {
     private int stage; // scenario-internal stage
     private boolean finished;
     private final List<BlockPos> placed = new ArrayList<>();
+    private boolean arenaBuilt;
+    private int arenaTicks;
+    private int arenaBaseX, arenaBaseY, arenaBaseZ;
     private int resetTicks;
     private boolean cleaning;
 
@@ -103,6 +106,7 @@ public final class ClientAutoNavAcceptance {
                 case 2 -> collect(client, player);
                 case 3 -> waitingPlan(client);
                 case 4 -> executing(client, world, player);
+                case 6 -> arenaWait(client, world, player);
                 default -> { }
             }
         } catch (Throwable t) {
@@ -135,6 +139,15 @@ public final class ClientAutoNavAcceptance {
         buildCandidates(ps);
         goal = candidates.get(0);
         events.add("scenario " + NAMES[scenario] + " start at " + fmt(ps.x(), ps.y(), ps.z()));
+        if (!arenaBuilt) {
+            arenaBaseX = (int) Math.floor(ps.x());
+            arenaBaseY = (int) Math.floor(ps.y());
+            arenaBaseZ = (int) Math.floor(ps.z());
+            buildArena(client);
+            arenaTicks = 0;
+            phase = 6;
+            return;
+        }
         cleaning = true;
         resetTicks = 0;
         quietTicks = 0;
@@ -147,6 +160,53 @@ public final class ClientAutoNavAcceptance {
         candidates.clear();
         int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3},{6,0},{0,6}};
         for (int[] d : dirs) candidates.add(new Vector3(px + d[0] + 0.5, ps.y(), pz + d[1] + 0.5));
+    }
+
+    /**
+     * Builds a deterministic 13x13 stone platform at the spawn height with clear air above it,
+     * then teleports the player to its centre. This is a test fixture in the singleplayer
+     * integrated server; it makes the scenarios independent of the random world spawn biome.
+     */
+    private void buildArena(MinecraftClient client) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        server.execute(() -> {
+            var world = server.getOverworld();
+            if (world == null) return;
+            var stone = net.minecraft.block.Blocks.STONE.getDefaultState();
+            var air = net.minecraft.block.Blocks.AIR.getDefaultState();
+            for (int dx = -6; dx <= 6; dx++)
+                for (int dz = -6; dz <= 6; dz++) {
+                    for (int dy = 1; dy <= 5; dy++)
+                        world.setBlockState(new BlockPos(arenaBaseX + dx, arenaBaseY + dy, arenaBaseZ + dz), air);
+                    world.setBlockState(new BlockPos(arenaBaseX + dx, arenaBaseY - 1, arenaBaseZ + dz), stone);
+                }
+            ServerPlayerEntity sp = server.getPlayerManager().getPlayer(client.player.getUuid());
+            if (sp != null) sp.requestTeleport(arenaBaseX + 0.5, arenaBaseY, arenaBaseZ + 0.5);
+        });
+    }
+
+    private void arenaWait(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+        arenaTicks++;
+        if (arenaTicks < 30) return;
+        boolean atCenter = Math.hypot(player.getX() - (arenaBaseX + 0.5), player.getZ() - (arenaBaseZ + 0.5)) < 0.6;
+        boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
+        if (!atCenter || !stationary) {
+            if (arenaTicks > 200) {
+                events.add("arena teleport did not settle; continuing anyway");
+            } else return;
+        }
+        arenaBuilt = true;
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        startPlayer = ps;
+        buildCandidates(ps);
+        goal = candidates.get(0);
+        events.add("arena ready at " + fmt(ps.x(), ps.y(), ps.z()));
+        cleaning = true;
+        resetTicks = 0;
+        quietTicks = 0;
+        quietSinceVersion = -1;
+        phase = 1;
     }
 
     private void settle(MinecraftClient client, ClientPlayerEntity player) {

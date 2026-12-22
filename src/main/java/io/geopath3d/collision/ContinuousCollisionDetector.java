@@ -151,26 +151,74 @@ public final class ContinuousCollisionDetector {
         if (tExit < 0.0 || tEnter > 1.0) return SweepResult.noHit();
         if (tEnter < 0.0) tEnter = 0.0;
         if (tEnter > 1.0) return SweepResult.noHit();
+        // PHASE-16: distinguish genuine penetration (positive overlap volume on all axes at some
+        // t in [0,1]) from a grazing/tangent contact (zero thickness on some axis). A player box
+        // resting on the floor has exactly zero y-overlap with the floor block; walking along it
+        // is a tangential slide, not a collision. Only report penetration if an open interval
+        // with positive overlap on EVERY axis exists inside [0,1].
+        double penLo = 0.0, penHi = 1.0;
+        boolean penPossible = true;
+        for (int i = 0; i < 3; i++) {
+            double lo, hi;
+            if (Math.abs(d[i]) < 1e-300) {
+                double ov = Math.min(amax[i], bmax[i]) - Math.max(amin[i], bmin[i]);
+                if (ov <= eps) { penPossible = false; break; }
+                lo = 0.0; hi = 1.0;
+            } else {
+                double u1 = (bmin[i] - amax[i]) / d[i];
+                double u2 = (bmax[i] - amin[i]) / d[i];
+                lo = Math.min(u1, u2); hi = Math.max(u1, u2);
+            }
+            penLo = Math.max(penLo, lo);
+            penHi = Math.min(penHi, hi);
+        }
+        if (!penPossible || penLo >= penHi) {
+            // grazing/tangent contact only: no penetration anywhere in [0,1]
+            return SweepResult.hit(tEnter, Double.NaN, contactNormal(enterAxis, enterSign));
+        }
         // initial state: if already overlapping at t=0 with depth > eps, report initial overlap
         CollisionResult at0 = staticDetector.boxBox(a, b);
         if (at0.state() == CollisionState.PENETRATING) return SweepResult.initialOverlap(at0.normal());
-        Vector3 normal = enterAxis < 0 ? new Vector3(0, 0, 0) : switch (enterAxis) {
+        if (at0.state() == CollisionState.TOUCHING) {
+            // PHASE-16: a body resting on a surface (start tangency) and moving tangentially or
+            // away must NOT be reported as penetration. Classify by the direction cosine against
+            // the contact normal, same contract as sphere-box (PHASE-15). A body standing on the
+            // floor and walking horizontally is the everyday Minecraft case.
+            Vector3 n0 = at0.normal();
+            if (n0 == null || !finiteV(n0)) return SweepResult.unsupported("undefined tangent normal");
+            double n0Len = stableNorm(n0);
+            if (!(n0Len > 0) || !Double.isFinite(n0Len))
+                return SweepResult.unsupported("tangent normal has no reliable direction");
+            double sp = stableNorm(translation);
+            if (!Double.isFinite(sp)) return SweepResult.unsupported("translation magnitude overflows");
+            if (sp == 0) return SweepResult.hit(0.0, Double.NaN, n0);
+            Vector3 dir = new Vector3(translation.x() / sp, translation.y() / sp, translation.z() / sp);
+            Vector3 unitN = new Vector3(n0.x() / n0Len, n0.y() / n0Len, n0.z() / n0Len);
+            double vn = dir.dot(unitN);
+            double angTol = 1e-12;
+            if (vn > angTol) return SweepResult.hit(0.0, 0.0, n0); // approaching
+            if (vn < -angTol) return SweepResult.noHit();          // separating
+            if (vn == 0.0) return SweepResult.hit(0.0, Double.NaN, n0); // tangential slide
+            return SweepResult.unsupported("tangent direction numerically ambiguous (v.n=" + vn + ")");
+        }
+        Vector3 normal = contactNormal(enterAxis, enterSign);
+        double tContact = tEnter;
+        // penetration threshold: first time positive overlap exists on all axes, plus eps/speed
+        double tPenStart = Math.max(tContact, penLo);
+        double tPen = tPenStart + (speed > 0 ? eps / speed : Double.POSITIVE_INFINITY);
+        if (tPen > 1.0) tPen = Double.NaN;
+        if (policy == ContactPolicy.TOUCHING_IS_COLLISION) return SweepResult.hit(tContact, tContact, normal);
+        if (Double.isNaN(tPen)) return SweepResult.hit(tContact, Double.NaN, normal);
+        return SweepResult.hit(tContact, tPen, normal);
+    }
+
+    private static Vector3 contactNormal(int enterAxis, double enterSign) {
+        if (enterAxis < 0) return new Vector3(0, 0, 0);
+        return switch (enterAxis) {
             case 0 -> new Vector3(enterSign, 0, 0);
             case 1 -> new Vector3(0, enterSign, 0);
             default -> new Vector3(0, 0, enterSign);
         };
-        double tContact = tEnter;
-        // penetration threshold: move beyond contact by eps/speed
-        double tPen = tContact + (speed > 0 ? eps / speed : Double.POSITIVE_INFINITY);
-        if (tPen > 1.0) tPen = Double.NaN;
-        // If the contact is only a grazing touch (tContact == tExit within tolerance) and no penetration inside [0,1]
-        if (tExit - tContact <= eps / speed && tExit < 1.0 && at0.state() == CollisionState.SEPARATED) {
-            // grazing: still hit (contact) but no penetration
-            tPen = Double.NaN;
-        }
-        if (policy == ContactPolicy.TOUCHING_IS_COLLISION) return SweepResult.hit(tContact, tContact, normal);
-        if (Double.isNaN(tPen)) return SweepResult.hit(tContact, Double.NaN, normal);
-        return SweepResult.hit(tContact, tPen, normal);
     }
 
     // ---- Sphere / Sphere ----

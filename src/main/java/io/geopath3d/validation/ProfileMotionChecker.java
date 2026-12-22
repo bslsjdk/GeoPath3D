@@ -11,6 +11,7 @@ import io.geopath3d.geometry.Shape3D;
 import io.geopath3d.math.Transform3D;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.movement.MovementProfile;
+import io.geopath3d.movement.SupportModel;
 
 /**
  * Straight-line motion checker: splits a line into primitive-sized chunks (each within the
@@ -23,12 +24,14 @@ public final class ProfileMotionChecker implements MotionChecker {
     private final MovementProfile profile;
     private final ContactPolicy policy;
     private final long maxCollisionChecks; // 0 = unlimited
+    private final SupportModel supportModel;
 
     public ProfileMotionChecker(CollisionWorld world, ContinuousCollisionDetector ccd, MovementProfile profile,
                                 ContactPolicy policy, long maxCollisionChecks) {
         if (world == null || ccd == null || profile == null || policy == null) throw new IllegalArgumentException("arguments required");
         this.world = world; this.ccd = ccd; this.profile = profile; this.policy = policy;
         this.maxCollisionChecks = maxCollisionChecks;
+        this.supportModel = new SupportModel(world, policy);
     }
 
     public ProfileMotionChecker(CollisionWorld world, MovementProfile profile, ContactPolicy policy) {
@@ -81,7 +84,18 @@ public final class ProfileMotionChecker implements MotionChecker {
                 if (!r.supported()) return MoveCheck.reject("unsupported sweep: " + r.reason(), checks);
                 if (r.hit() && r.collides(policy)) return MoveCheck.reject("swept collision", checks);
             }
+            // PHASE-16: keep planning and validation consistent for ground-support profiles.
+            // PathValidator rejects a segment whose chunks lack support; if the planner's checker
+            // ignored support it could return a path that independent revalidation rejects
+            // (INTERNAL_ERROR). Check support at each chunk start, matching PathValidator's
+            // unsupportedFraction sampling (i=0..n-1).
+            if (profile.requiresGroundSupport() && !supportModel.isSupported(profile, cursor)) {
+                return MoveCheck.reject("position lacks ground support", checks);
+            }
             cursor = next;
+        }
+        if (profile.requiresGroundSupport() && !supportModel.isSupported(profile, cursor)) {
+            return MoveCheck.reject("endpoint lacks ground support", checks);
         }
         return MoveCheck.allow(delta.length(), checks);
     }

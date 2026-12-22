@@ -94,8 +94,11 @@ class PlannerTest {
     }
 
     @Test void noPathWhenEnclosed() {
-        // wall at x=2 covering y 0..8 and z -8..16, start left, goal right
-        EnvironmentSnapshot env = env(List.of(box(1, 2, 0, -8, 3, 8, 16)), 1);
+        // wall at x=2 covering y 0..10 and z -8..16, start left, goal right.
+        // PHASE-16: the wall must extend above the grid max y (8) so the agent cannot legally
+        // walk over its top; with the corrected grazing-contact semantics a top-touching slide is
+        // allowed under ALLOW_TOUCHING, so a wall ending exactly at the grid top no longer encloses.
+        EnvironmentSnapshot env = env(List.of(box(1, 2, 0, -8, 3, 10, 16)), 1);
         PathResult r = run(env, new Vector3(0.5, 0, 0.5), new Vector3(6.5, 0, 0.5), grid(1), SearchAlgorithm.ASTAR, SearchBudget.unlimited(), CancellationToken.none());
         assertEquals(PathStatus.NO_PATH, r.status());
     }
@@ -117,9 +120,11 @@ class PlannerTest {
 
     @Test void agentTooLargeForPassageFails() {
         // gap 0.8; agent box 0.8 wide -> touching walls; with ALLOW_TOUCHING maybe pass, use 0.9 wide agent
+        // PHASE-16: walls extend above the grid max y (8) so the oversized agent cannot walk over
+        // the top; a grazing top-touching slide is legal under ALLOW_TOUCHING.
         List<CollisionObject> objs = List.of(
-                box(1, 3, 0, -8, 4, 8, 1.0),
-                box(2, 3, 0, 1.8, 4, 8, 16));
+                box(1, 3, 0, -8, 4, 10, 1.0),
+                box(2, 3, 0, 1.8, 4, 10, 16));
         EnvironmentSnapshot env = env(objs, 1);
         MovementProfile big = MovementProfile.builder("big", new BoxShape(AABB.of(-0.45, 0, -0.45, 0.45, 1.8, 0.45)))
                 .maxHorizontalStep(1.0).maxUpStep(1.0).maxDownStep(1.0).build();

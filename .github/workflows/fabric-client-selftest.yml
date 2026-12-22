@@ -57,7 +57,9 @@ jobs:
           GRADLE_PID=$!
           CLIENT_PID=""
           for i in $(seq 1 240); do
-            CLIENT_PID=$(pgrep -f 'KnotClient' | head -1 || true)
+            CLIENT_PID=$(for p in $(pgrep -f 'fabric.dli.env=client' || true); do
+              [ "$(cat /proc/$p/comm 2>/dev/null)" = "java" ] && echo $p && break
+            done)
             if [ -n "$CLIENT_PID" ]; then break; fi
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             sleep 2

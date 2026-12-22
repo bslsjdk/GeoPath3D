@@ -22,37 +22,43 @@ import java.util.List;
  * PHASE-19 real-client auto-navigation self-test (-Dgeopath3d.autonav=1).
  *
  * Runs inside the real Minecraft 1.21.1 Fabric client:
- *   collect -> plan -> accept gate -> USABLE -> start -> input applied -> real player moves ->
- *   waypoint updates -> ARRIVED -> input released.
+ *   settle (world quiescent) -> collect -> plan -> accept gate -> USABLE -> start ->
+ *   input applied -> real player moves -> waypoint updates -> ARRIVED -> input released.
  * The report records ACTUAL player positions every tick, so "pressed forward" is never confused
- * with "the player moved".
+ * with "the player moved". Candidate goals are tried in several directions so a random spawn
+ * (hill, tree, water) does not make the test meaningless.
  */
 public final class ClientAutoNavSelfTest {
     public static boolean enabled() { return System.getProperty("geopath3d.autonav") != null; }
 
     private int ticks;
-    private int phase; // 0=wait world/land, 1=collect, 2=plan, 3=execute, 4=done
+    private int phase; // 0=wait world/land, 1=settle, 2=collect, 3=plan, 4=execute, 5=done
     private FabricWorldStateSource source;
     private FabricNavigationService service;
     private FabricWorldSnapshotService collection;
     private FabricNavigationExecution execution;
     private PlayerState startPlayer;
     private Vector3 goal;
+    private final List<Vector3> candidates = new ArrayList<>();
+    private int candidateIndex;
     private final List<double[]> track = new ArrayList<>();
     private final List<String> events = new ArrayList<>();
-    private long tCollect, tPlan, tExecStart, tExecEnd;
-    private int attempts;
+    private long tCollectStart, tCollect, tPlan, tExecStart, tExecEnd;
     private int waypointSeen;
     private int landWait;
+    private long quietSinceVersion = -1;
+    private int quietTicks;
     private String finalState = "";
     private double maxDistance = 0;
+    private int planAttempts;
 
     public void tick(MinecraftClient client) {
-        if (!enabled() || phase == 4) return;
+        if (!enabled() || phase == 5) return;
         ticks++;
+        if (ticks > 6000) { finish(client, "timeout"); return; }
         if (client.world == null || client.player == null) {
             if (ticks % 100 == 0) progress("waiting-world");
-            if (ticks > 900) { finish(client, "no-world"); }
+            if (ticks > 900) finish(client, "no-world");
             return;
         }
         ClientWorld world = client.world;
@@ -64,7 +70,7 @@ public final class ClientAutoNavSelfTest {
                 PlayerState ps = FabricPlayerStateAdapter.capture(player);
                 if (!ps.groundNavigationEligible()) {
                     landWait++;
-                    if (landWait > 200) { finish(client, "player-ineligible"); }
+                    if (landWait > 300) finish(client, "player-ineligible");
                     return;
                 }
                 source = new FabricWorldStateSource(world, true);
@@ -72,51 +78,43 @@ public final class ClientAutoNavSelfTest {
                 execution = new FabricNavigationExecution();
                 startPlayer = ps;
                 int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
-                int margin = 4;
-                goal = new Vector3(px + 4.5, ps.y(), pz + 0.5);
-                int minX = px - 6, maxX = px + 10, minZ = pz - 6, maxZ = pz + 6;
-                int minY = (int) Math.floor(ps.y()) - 3, maxY = (int) Math.floor(ps.y()) + 4;
-                collection = service.startCollection(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 2048, player);
-                tCollect = System.nanoTime();
+                int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3},{6,0},{0,6}};
+                candidates.clear();
+                for (int[] d : dirs) candidates.add(new Vector3(px + d[0] + 0.5, ps.y(), pz + d[1] + 0.5));
+                goal = candidates.get(0);
                 phase = 1;
                 return;
             }
             if (phase == 1) {
+                // Wait until the world has been quiescent (no block/chunk version bumps) for a
+                // while, so the collection/plan window is not polluted by join-time updates.
+                long v = source.environmentVersion();
+                if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
+                quietTicks++;
+                if (quietTicks < 25) return;
+                events.add("world quiet after " + quietTicks + " ticks");
+                beginCollect(client, player);
+                return;
+            }
+            if (phase == 2) {
                 if (!collection.collectSlice(2048)) {
                     if (!collection.isConsistent()) {
-                        events.add("collection inconsistent: " + collection.inconsistency());
-                        finish(client, "inconsistent");
+                        events.add("collection invalidated: " + collection.inconsistency() + "; restarting");
+                        beginCollect(client, player);
                     }
                     return;
                 }
+                tCollect = System.nanoTime();
                 events.add("collected " + collection.scannedBlocks() + " blocks in "
-                        + (System.nanoTime() - tCollect) / 1e6 + "ms");
-                tPlan = System.nanoTime();
-                long reqId = service.newRequestId();
-                service.submit(collection, startPlayer, goal, 0.5,
-                        SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
-                        .thenAccept(res -> client.execute(() -> {
-                            if (client.world == null || client.player == null) { finish(client, "world-gone"); return; }
-                            PlayerState now = FabricPlayerStateAdapter.capture(client.player);
-                            var accepted = service.acceptResult(res, client.world, now,
-                                    service.currentRegionVersion(collection), String.valueOf(client.world.getRegistryKey()));
-                            events.add("plan " + (System.nanoTime() - tPlan) / 1e6 + "ms -> " + accepted.status()
-                                    + " (" + accepted.note() + ")");
-                            if (!accepted.usable()) { finish(client, "not-usable:" + accepted.status()); return; }
-                            boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
-                                    source, service.currentRegionVersion(collection), collection.coverage(),
-                                    collection.contentRevision());
-                            events.add("start=" + started + " " + execution.status());
-                            if (!started) { finish(client, "start-rejected"); return; }
-                            tExecStart = System.nanoTime();
-                            phase = 3;
-                            track.add(new double[]{0, client.player.getX(), client.player.getY(), client.player.getZ()});
-                        }));
-                phase = 2;
+                        + (tCollect - tCollectStart) / 1e6 + "ms");
+                phase = 3;
+                submitPlan(client);
                 return;
             }
-            if (phase == 2) return; // waiting for async plan
             if (phase == 3) {
+                return; // waiting for the async planner
+            }
+            if (phase == 4) {
                 boolean active = execution.tick(player, world);
                 track.add(new double[]{ticks, player.getX(), player.getY(), player.getZ()});
                 int wp = execution.currentWaypointIndex();
@@ -127,6 +125,9 @@ public final class ClientAutoNavSelfTest {
                     tExecEnd = System.nanoTime();
                     finalState = execution.state().name();
                     events.add("ended " + finalState + ": " + execution.status());
+                    if (finalState.equals("STALE") || finalState.equals("FAILED")) {
+                        // execution ended without arrival; still a meaningful recorded outcome
+                    }
                     finish(client, finalState);
                 }
                 return;
@@ -137,9 +138,57 @@ public final class ClientAutoNavSelfTest {
         }
     }
 
+    private void beginCollect(MinecraftClient client, ClientPlayerEntity player) {
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
+        int minX = px - 8, maxX = px + 10, minZ = pz - 8, maxZ = pz + 8;
+        int minY = (int) Math.floor(ps.y()) - 3, maxY = (int) Math.floor(ps.y()) + 4;
+        collection = service.startCollection(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 2048, player);
+        tCollectStart = System.nanoTime();
+        phase = 2;
+    }
+
+    private void submitPlan(MinecraftClient client) {
+        PlayerState ps = startPlayer;
+        long reqId = service.newRequestId();
+        planAttempts++;
+        long t0 = System.nanoTime();
+        service.submit(collection, ps, goal, 0.5,
+                SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
+                .thenAccept(res -> client.execute(() -> {
+                    if (client.world == null || client.player == null) { finish(client, "world-gone"); return; }
+                    PlayerState now = FabricPlayerStateAdapter.capture(client.player);
+                    var accepted = service.acceptResult(res, client.world, now,
+                            service.currentRegionVersion(collection), String.valueOf(client.world.getRegistryKey()));
+                    events.add("plan#" + planAttempts + " " + (System.nanoTime() - t0) / 1e6 + "ms -> "
+                            + accepted.status() + " (" + accepted.note() + ")");
+                    if (!accepted.usable()) {
+                        // try another candidate goal if available; re-collect is not needed
+                        if (candidateIndex + 1 < candidates.size()) {
+                            candidateIndex++;
+                            goal = candidates.get(candidateIndex);
+                            submitPlan(client);
+                        } else {
+                            finish(client, "not-usable:" + accepted.status());
+                        }
+                        return;
+                    }
+                    tPlan = System.nanoTime();
+                    boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
+                            source, service.currentRegionVersion(collection), collection.coverage(),
+                            collection.contentRevision());
+                    events.add("start=" + started + " " + execution.status());
+                    if (!started) { finish(client, "start-rejected"); return; }
+                    tExecStart = System.nanoTime();
+                    phase = 4;
+                    waypointSeen = execution.currentWaypointIndex();
+                    track.add(new double[]{ticks, client.player.getX(), client.player.getY(), client.player.getZ()});
+                }));
+    }
+
     private void finish(MinecraftClient client, String kind) {
-        if (phase == 4) return;
-        phase = 4;
+        if (phase == 5) return;
+        phase = 5;
         if (execution != null) execution.release();
         write(kind, client);
         client.scheduleStop();

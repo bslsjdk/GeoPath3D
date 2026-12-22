@@ -1,0 +1,308 @@
+package io.geopath3d.runtime;
+
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.path.Path;
+import io.geopath3d.path.PathSegment;
+
+import java.util.List;
+
+/**
+ * PHASE-19: Minecraft-free path execution controller.
+ *
+ * It converts a validated {@link Path} into per-tick movement intent (forward/sideways + yaw)
+ * and tracks the REAL player state: actual displacement, waypoint arrival, deviation, stuck,
+ * world/version invalidation. It never touches a game world, never modifies player coordinates
+ * and never presses keys itself; the Fabric adapter applies the intent through the normal
+ * Minecraft input path and reports the observed player state back every tick.
+ *
+ * State machine (invalid transitions are rejected, never silently coerced):
+ *   IDLE  -> READY              start(path)
+ *   READY -> RUNNING            first tick while still valid
+ *   READY -> STALE/STOPPED/FAILED
+ *   RUNNING -> PAUSED           deviation / possible path impact / player state issue
+ *   RUNNING -> ARRIVED          last waypoint reached with real displacement
+ *   RUNNING -> STALE            world/dimension/region version/coverage invalid
+ *   RUNNING -> FAILED           stuck / blocked / no progress
+ *   RUNNING -> STOPPED          stop() or manual takeover
+ *   PAUSED  -> RUNNING          resume() after revalidation
+ *   PAUSED  -> STALE/FAILED/STOPPED
+ *   ARRIVED/STALE/FAILED/STOPPED -> READY only via start(newPath)
+ *
+ * Every non-RUNNING state emits zero movement input (release). The caller must also release
+ * its own input state when state != RUNNING.
+ */
+public final class NavigationExecutionController {
+    public enum State { IDLE, READY, RUNNING, PAUSED, ARRIVED, STALE, FAILED, STOPPED }
+
+    /** Immutable description of what the path was planned against. */
+    public record ExecutionHandle(long requestId, Path path, Object worldToken, String dimension,
+                                  RegionVersion regionVersion, ChunkCoverage coverage) {
+        public ExecutionHandle {
+            if (path == null || path.waypoints().size() < 2) throw new IllegalArgumentException("path with >=2 waypoints required");
+            if (worldToken == null || dimension == null) throw new IllegalArgumentException("world token and dimension required");
+            if (regionVersion == null || coverage == null) throw new IllegalArgumentException("region version and coverage required");
+        }
+    }
+
+    /** Per-tick observations from the adapter (client thread). */
+    public record Input(PlayerState player, Object worldToken, String dimension,
+                        RegionVersion regionVersion, boolean frontBlocked, boolean supported,
+                        boolean coverageValid, boolean manualTakeover, long nowNanos) {}
+
+    /** Per-tick movement intent. When state != RUNNING, forward/sideways are 0. */
+    public record Output(State state, double forward, double sideways, float yawDegrees,
+                         Vector3 waypoint, int waypointIndex, boolean releaseInput, String note) {}
+
+    // Tunable control parameters (measured defaults; see docs/PHASE19-REPORT.md).
+    private double waypointRadius = 0.35;      // horizontal arrival radius for intermediate waypoints
+    private double arrivalRadius = 0.30;       // horizontal radius for the final goal
+    private double verticalTolerance = 0.75;   // |player.y - waypoint.y| allowed at a waypoint
+    private double maxDeviation = 1.0;         // distance from path polyline before pausing
+    private double hardDeviation = 2.0;        // distance that cannot be recovered by short correction
+    private int offPathPauseTicks = 6;         // consecutive off-path ticks before pausing
+    private int offPathFailTicks = 40;         // consecutive off-path ticks before failing
+    private int stuckTicks = 40;               // consecutive ticks without progress before failing
+    private double minProgressPerWindow = 0.05; // blocks moved in progressWindowTicks to count as progress
+    private int progressWindowTicks = 10;
+    private float maxTurnRateDegreesPerTick = 30f;
+    private double slowdownRadius = 1.0;       // start slowing down near the current waypoint
+
+    private State state = State.IDLE;
+    private ExecutionHandle handle;
+    private int waypointIndex;                  // index of the waypoint being approached (>=1)
+    private double lastForward, lastSideways;
+    private float yaw = Float.NaN;
+    private PlayerState lastPlayer;
+    private int offPathTicks, stuckCounter, ticksSinceProgress;
+    private double progressAnchorX, progressAnchorZ;
+    private String lastNote = "";
+
+    public State state() { return state; }
+    public String note() { return lastNote; }
+    public ExecutionHandle handle() { return handle; }
+    public int currentWaypointIndex() { return waypointIndex; }
+    public Vector3 currentWaypoint() {
+        if (handle == null) return null;
+        List<Vector3> pts = handle.path().waypoints();
+        return waypointIndex < pts.size() ? pts.get(waypointIndex) : pts.get(pts.size() - 1);
+    }
+    public boolean isActive() { return state == State.RUNNING || state == State.READY || state == State.PAUSED; }
+
+    public void setTuning(double waypointRadius, double arrivalRadius, double verticalTolerance,
+                          double maxDeviation, double hardDeviation) {
+        if (!(waypointRadius > 0) || !(arrivalRadius > 0) || !(verticalTolerance > 0)
+                || !(maxDeviation > 0) || !(hardDeviation >= maxDeviation))
+            throw new IllegalArgumentException("invalid tuning");
+        this.waypointRadius = waypointRadius; this.arrivalRadius = arrivalRadius;
+        this.verticalTolerance = verticalTolerance; this.maxDeviation = maxDeviation; this.hardDeviation = hardDeviation;
+    }
+
+    /** Starts a new execution. Only allowed from IDLE, READY, ARRIVED, STALE, FAILED or STOPPED. */
+    public void start(ExecutionHandle newHandle) {
+        if (newHandle == null) throw new IllegalArgumentException("handle required");
+        if (state == State.RUNNING || state == State.PAUSED)
+            throw new IllegalStateException("cannot start while " + state + "; stop first");
+        if (newHandle.path().validationStatus() != Path.ValidationStatus.VALID)
+            throw new IllegalArgumentException("path is not validated");
+        if (!newHandle.regionVersion().reliable())
+            throw new IllegalArgumentException("cannot execute with unreliable region version");
+        handle = newHandle;
+        waypointIndex = 1;
+        lastForward = 0; lastSideways = 0;
+        yaw = Float.NaN;
+        offPathTicks = 0; stuckCounter = 0; ticksSinceProgress = 0;
+        lastPlayer = null;
+        progressAnchorX = Double.NaN; progressAnchorZ = Double.NaN;
+        state = State.READY;
+        lastNote = "ready";
+    }
+
+    public void pause() {
+        if (state != State.RUNNING) throw new IllegalStateException("pause only allowed from RUNNING, was " + state);
+        state = State.PAUSED; lastForward = 0; lastSideways = 0; lastNote = "paused";
+    }
+
+    /** Resumes a paused execution; the caller must have revalidated the path first. */
+    public void resume(RegionVersion currentVersion, boolean stillCovered) {
+        if (state != State.PAUSED) throw new IllegalStateException("resume only allowed from PAUSED, was " + state);
+        if (currentVersion == null || !handle.regionVersion().matches(currentVersion)) {
+            fail(State.STALE, "revalidation: region version changed");
+            return;
+        }
+        if (!stillCovered) { fail(State.STALE, "revalidation: coverage invalid"); return; }
+        offPathTicks = 0; stuckCounter = 0; ticksSinceProgress = 0;
+        progressAnchorX = Double.NaN; progressAnchorZ = Double.NaN;
+        state = State.RUNNING; lastNote = "resumed";
+    }
+
+    public void stop() {
+        if (state == State.IDLE) return;
+        state = State.STOPPED; lastForward = 0; lastSideways = 0; lastNote = "stopped";
+    }
+
+    /** Marks the execution failed/stale from outside (e.g. manual takeover, path invalid). */
+    public void abort(State target, String note) {
+        if (target != State.FAILED && target != State.STALE && target != State.STOPPED)
+            throw new IllegalArgumentException("abort target must be FAILED, STALE or STOPPED");
+        if (!isActive()) return;
+        fail(target, note);
+    }
+
+    private void fail(State target, String note) {
+        state = target; lastForward = 0; lastSideways = 0; lastNote = note;
+    }
+
+    /**
+     * Runs one control tick from the observed REAL player state and live world facts.
+     * Must be called every client tick while active.
+     */
+    public Output tick(Input in) {
+        if (in == null || in.player() == null) throw new IllegalArgumentException("input with player required");
+        if (state == State.IDLE || state == State.ARRIVED || state == State.FAILED
+                || state == State.STALE || state == State.STOPPED)
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+
+        PlayerState p = in.player();
+        // ---- world/version gate (highest priority) ----
+        if (!handle.worldToken().equals(in.worldToken())) {
+            fail(State.STALE, "world changed");
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (!handle.dimension().equals(in.dimension())) {
+            fail(State.STALE, "dimension changed");
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (in.regionVersion() == null || !handle.regionVersion().matches(in.regionVersion())) {
+            fail(State.STALE, "region version changed");
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (!in.coverageValid()) {
+            fail(State.STALE, "coverage invalid");
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (!p.groundNavigationEligible()) {
+            fail(State.FAILED, "player state not eligible for ground navigation");
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (in.manualTakeover()) {
+            fail(State.STOPPED, "manual takeover");
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (state == State.PAUSED) {
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        if (state == State.READY) state = State.RUNNING;
+
+        // ---- actual displacement feedback ----
+        double dx = 0, dz = 0;
+        if (lastPlayer != null) {
+            dx = p.x() - lastPlayer.x();
+            dz = p.z() - lastPlayer.z();
+        }
+        double moved = Math.hypot(dx, dz);
+
+        List<Vector3> pts = handle.path().waypoints();
+        Vector3 wp = pts.get(waypointIndex);
+        double distWp = Math.hypot(wp.x() - p.x(), wp.z() - p.z());
+        double distY = Math.abs(wp.y() - p.y());
+
+        // ---- waypoint arrival (box/ground/support aware, hysteresis) ----
+        boolean last = waypointIndex == pts.size() - 1;
+        double radius = last ? arrivalRadius : waypointRadius;
+        if (distWp <= radius && distY <= verticalTolerance && p.onGround() && in.supported()) {
+            if (last) {
+                state = State.ARRIVED;
+                lastForward = 0; lastSideways = 0; lastNote = "arrived at goal";
+                lastPlayer = p;
+                return new Output(state, 0, 0, yaw, wp, waypointIndex, true, lastNote);
+            }
+            waypointIndex++;
+            offPathTicks = 0; stuckCounter = 0; ticksSinceProgress = 0;
+            progressAnchorX = Double.NaN; progressAnchorZ = Double.NaN;
+            wp = pts.get(waypointIndex);
+            distWp = Math.hypot(wp.x() - p.x(), wp.z() - p.z());
+        }
+
+        // ---- deviation from the planned polyline ----
+        double deviation = distanceToPolyline(pts, p.x(), p.y(), p.z());
+        if (deviation > maxDeviation) {
+            offPathTicks++;
+            if (deviation > hardDeviation || offPathTicks >= offPathFailTicks) {
+                fail(State.FAILED, "off path beyond recovery: deviation=" + round(deviation));
+                return new Output(state, 0, 0, yaw, wp, waypointIndex, true, lastNote);
+            }
+            if (offPathTicks >= offPathPauseTicks) {
+                pause();
+                lastNote = "off path; paused for revalidation: deviation=" + round(deviation);
+                return new Output(state, 0, 0, yaw, wp, waypointIndex, true, lastNote);
+            }
+        } else {
+            offPathTicks = 0;
+        }
+
+        // ---- front collision / support ----
+        if (in.frontBlocked()) {
+            fail(State.FAILED, "front blocked");
+            return new Output(state, 0, 0, yaw, wp, waypointIndex, true, lastNote);
+        }
+        if (!in.supported()) {
+            fail(State.FAILED, "lost ground support");
+            return new Output(state, 0, 0, yaw, wp, waypointIndex, true, lastNote);
+        }
+
+        // ---- progress / stuck detection based on ACTUAL displacement ----
+        if (Double.isNaN(progressAnchorX)) { progressAnchorX = p.x(); progressAnchorZ = p.z(); ticksSinceProgress = 0; }
+        ticksSinceProgress++;
+        if (ticksSinceProgress >= progressWindowTicks) {
+            double advanced = Math.hypot(p.x() - progressAnchorX, p.z() - progressAnchorZ);
+            progressAnchorX = p.x(); progressAnchorZ = p.z(); ticksSinceProgress = 0;
+            if (advanced < minProgressPerWindow) {
+                stuckCounter += progressWindowTicks;
+                if (stuckCounter >= stuckTicks) {
+                    fail(State.FAILED, "no progress (stuck)");
+                    return new Output(state, 0, 0, yaw, wp, waypointIndex, true, lastNote);
+                }
+            } else {
+                stuckCounter = 0;
+            }
+        }
+
+        // ---- steering: yaw towards the waypoint, forward speed with slowdown near it ----
+        float desiredYaw = (float) Math.toDegrees(Math.atan2(-(wp.x() - p.x()), wp.z() - p.z()));
+        if (Float.isNaN(yaw)) yaw = desiredYaw;
+        else yaw = approachAngle(yaw, desiredYaw, maxTurnRateDegreesPerTick);
+        double forward = 1.0;
+        if (distWp < slowdownRadius) forward = Math.max(0.2, distWp / slowdownRadius);
+        lastForward = forward; lastSideways = 0;
+        lastNote = "running";
+        lastPlayer = p;
+        return new Output(state, forward, 0, yaw, wp, waypointIndex, false, lastNote);
+    }
+
+    private static float approachAngle(float current, float target, float maxStep) {
+        float delta = target - current;
+        while (delta > 180f) delta -= 360f;
+        while (delta < -180f) delta += 360f;
+        if (Math.abs(delta) <= maxStep) return target;
+        return current + Math.signum(delta) * maxStep;
+    }
+
+    private static double distanceToPolyline(List<Vector3> pts, double x, double y, double z) {
+        double best = Double.MAX_VALUE;
+        for (int i = 0; i + 1 < pts.size(); i++) {
+            Vector3 a = pts.get(i), b = pts.get(i + 1);
+            double abx = b.x() - a.x(), abz = b.z() - a.z();
+            double len2 = abx * abx + abz * abz;
+            double t = len2 == 0 ? 0 : ((x - a.x()) * abx + (z - a.z()) * abz) / len2;
+            t = Math.max(0, Math.min(1, t));
+            double px = a.x() + abx * t, pz = a.z() + abz * t;
+            double py = a.y() + (b.y() - a.y()) * t;
+            double d = Math.sqrt((x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz));
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    private static double round(double v) { return Math.round(v * 1000.0) / 1000.0; }
+}

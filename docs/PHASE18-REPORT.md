@@ -132,10 +132,24 @@ Xvfb + Mesa 软件 GL；用 Fabric 服务端生成单人世界，再用 Loom `ru
 
 ## 10. 性能
 
-真实客户端性能采集（`ClientPerfHarness`，CI `fabric-client-perf`，render distance 4，区域为玩家周围 ±64 格、
-高度 ±8，5 次运行）：
+真实客户端性能采集（`ClientPerfHarness`，CI `fabric-client-perf`，render distance 4，区域为玩家周围 4 区块半径内
+**实际已加载**的区块（不扫未知区块），高度为玩家 y±8，同一世界会话 5 次运行，run 51041263472 / commit c621053；
+原始数据 `reports/benchmark/phase18/perf-real-client.json`）：
 
-（待手动 dispatch 完成后填入 `perf.json` 实际数据。）
+| 指标 | 值 |
+|---|---|
+| 切片数（5 次合计） | 435 |
+| 每切片主线程采集 P50 / P95 / P99 | 0.29 / 3.15 / 4.52 ms |
+| 快照构建 P50 | 10.2 ms |
+| 支撑索引 P50 | 4.9 ms |
+| 后台规划 P50 / P95 | 236 / 769 ms |
+| 独立验证 P50（2 条路径） | 1.46 ms |
+| 端到端 P50 / P95 / P99 | 4590 / 5598 / 5598 ms |
+| 峰值堆使用 | 约 701 MB（maxHeap 4.19 GB） |
+| 结果 | 5 次中 2 次出路径（候选目标），其余 NO_PATH |
+
+说明：这是 CI 软件 GL（Xvfb+Mesa）环境下的真实客户端数据，不是 GPU 客户端帧率；主线程每次切片 P99 约 4.5ms，
+采集本身不构成明显卡顿（端到端 4.6s 主要花在客户端/世界加载与慢速软件渲染的等待，不是规划本身）。
 
 ## 11. CI
 
@@ -147,7 +161,7 @@ Xvfb + Mesa 软件 GL；用 Fabric 服务端生成单人世界，再用 Loom `ru
 ## 12. 仍未完成
 
 - 真实客户端**路径渲染的目视确认/截图**未采集：渲染代码已注册并在客户端运行（自测不依赖渲染），但没有人工截图证据。
-- 性能只在 CI 软件 GL 环境测量，不代表真实 GPU 客户端帧率；数据见 §10。
+- 性能只在 CI 软件 GL 环境测量，不代表真实 GPU 客户端帧率；数据见 §10 与 `reports/benchmark/phase18/perf-real-client.json`。
 - 完整导航闭环（真实玩家自动走完路径）未实现：本阶段是观察模式（渲染路径），不自动移动玩家。
 - 模组作为独立交付物：fabric-adapter 的 jar 由 Loom `remapJar` 产出；本机未做最终游戏内加载该 jar 的验证
   （CI 的 runClient 是开发环境 classpath 加载）。

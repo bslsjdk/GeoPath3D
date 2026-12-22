@@ -1,0 +1,27 @@
+{
+  "source": "GitHub Actions workflow fabric-client-selftest, job client-perf, run 51041263472, commit c621053",
+  "environment": "real Minecraft 1.21.1 Fabric client, Fabric Loader 0.18.4, Fabric API 0.116.17+1.21.1, Xvfb + Mesa software GL, ubuntu-latest",
+  "renderDistance": 4,
+  "region": "all loaded chunks within radius 4 chunks around the player (clamped to loaded), y = player.y +/- 8",
+  "note": "5 runs in one world session; candidate goals around the player; 2 runs produced paths (validation measured on those). Software GL, not a GPU client; not a frame-rate benchmark.",
+  "data": {
+    "status": "ok",
+    "runs": 5,
+    "paths": 2,
+    "lastNote": "REJECTED: planning failed: NO_PATH",
+    "sliceP50Ms": 0.286104,
+    "sliceP95Ms": 3.152029,
+    "sliceP99Ms": 4.521828,
+    "sliceCount": 435,
+    "snapshotP50Ms": 10.246693,
+    "supportIndexP50Ms": 4.94861,
+    "planP50Ms": 235.709425,
+    "planP95Ms": 768.554261,
+    "validateP50Ms": 1.457329,
+    "e2eP50Ms": 4589.926795,
+    "e2eP95Ms": 5597.745175,
+    "e2eP99Ms": 5597.745175,
+    "peakHeapUsedBytes": 701469392,
+    "maxHeapBytes": 4190109696
+  }
+}

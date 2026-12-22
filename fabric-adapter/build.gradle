@@ -40,6 +40,14 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
 
+// Expand ${version} in fabric.mod.json (otherwise the loader warns about an unexpanded version).
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
     testLogging { events 'failed', 'skipped'; exceptionFormat 'full' }

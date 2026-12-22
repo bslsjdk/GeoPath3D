@@ -39,6 +39,8 @@ public final class ClientSelfTest {
     private Vector3 goal;
     private final AtomicInteger result = new AtomicInteger(-1);
     private long collectStart, collectEnd, planStart, planEnd;
+    private boolean worldLoadRequested;
+    private int waitWorldTicks;
 
     public static boolean enabled() { return System.getProperty("geopath3d.selftest") != null; }
 
@@ -46,7 +48,20 @@ public final class ClientSelfTest {
         if (!enabled() || phase == 3) return;
         ticks++;
         if (ticks > MAX_TICKS) { write("timeout", client, null); phase = 3; return; }
-        if (client.world == null || client.player == null) return;
+        if (client.world == null || client.player == null) {
+            // Title screen: load the singleplayer world "world" (created by the CI server step).
+            if (!worldLoadRequested && client.world == null && ticks > 40) {
+                worldLoadRequested = true;
+                try {
+                    client.createIntegratedServerLoader().start("world", () -> { });
+                } catch (Throwable t) {
+                    write("world-load-error", client, t);
+                    phase = 3;
+                }
+            }
+            return;
+        }
+        waitWorldTicks = 0;
         ClientWorld world = client.world;
         if (phase == 0) {
             // require the player's chunk to be fully loaded before starting

@@ -227,11 +227,18 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         }
         if (source == null || source.world() != client.world) { onWorldChanged(client.world); return; }
         // Execute the current path first (auto-walk is opt-in; observation mode stays default).
-        if (execution.state() == NavigationExecutionController.State.RUNNING) {
+        // PHASE-23: while a recovery episode is active the execution drives braking/airborne/
+        // replanning itself and reports its recovery state.
+        if (execution.isRecovering()) {
+            execution.tick(client.player, client.world);
+            PathRenderer.setStatus("recover " + execution.recoveryState() + ": " + execution.status());
+        } else if (execution.state() == NavigationExecutionController.State.RUNNING) {
             execution.tick(client.player, client.world);
             PathRenderer.setStatus("exec " + execution.state() + ": " + execution.status());
         } else if (execution.state() == NavigationExecutionController.State.PAUSED) {
             PathRenderer.setStatus("exec PAUSED: " + execution.status());
+        } else if (execution.lastRecoveryFailure() != null) {
+            PathRenderer.setStatus("recovery failed: " + execution.lastRecoveryFailure());
         }
         if (collection == null || pendingGoal == null) return;
         // client thread: bounded slice per tick (never a full-world scan in one tick)

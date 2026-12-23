@@ -110,7 +110,9 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
         long v = source.environmentVersion();
         if (v != envLast) { envLast = v; envQuietTicks = 0; }
         else envQuietTicks++;
-        if (setupTicks < 8 || envQuietTicks < 6) return;
+        // wait until the world version has been quiet long enough that a chunk load from the
+        // arena teleport cannot race the snapshot collection (that would stale the plan gate)
+        if (setupTicks < 12 || envQuietTicks < 25) return;
         if (scenario == 3 && !teleportPlanned) {
             // place the player on the top platform (setup only, before planning)
             if (client.getServer() != null) {
@@ -241,7 +243,16 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                         return;
                     }
                     if (!accepted.usable()) {
-                        if (candidateIndex + 1 < candidates.size()) {
+                        // a live-region-version race is transient: re-collect and retry the SAME
+                        // goal instead of silently falling back to a different candidate
+                        boolean transientRace = planAttempts < 4
+                                && (accepted.status() == io.geopath3d.runtime.NavigationCoordinator.Status.REJECTED
+                                && accepted.note() != null
+                                && accepted.note().contains("live region version"));
+                        if (transientRace) {
+                            event("transient plan race, retrying same goal: " + accepted.note());
+                            beginPlan(client, client.player);
+                        } else if (candidateIndex + 1 < candidates.size()) {
                             candidateIndex++;
                             goal = candidates.get(candidateIndex);
                             beginPlan(client, client.player);

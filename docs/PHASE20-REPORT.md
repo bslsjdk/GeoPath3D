@@ -57,7 +57,15 @@
 ## 5. 集成测试（CI）
 
 - 本地 `javac` 编译核心+Fabric 适配器通过（无输出）。
-- CI 最终验证 HEAD `dcbb107` 全部七个 workflow success（其后 `8977db0` 报告文字提交同样七 workflow success，见 §11）：
+- CI 最终 HEAD `d494c87`（报告文字提交，bootstrap）全部七个 workflow success：
+  - build `51253433180`
+  - benchmark `51253432876`
+  - benchmark-phase2 `51253432878`
+  - mc-adapter `51253433020`
+  - fabric-adapter `51253432904`
+  - fabric-client-selftest `51253432960`
+  - fabric-client-autonav `51253432889`（autonav `158318071442`、acceptance `158318071892`、phase20 `158318071840`、execperf `158318072448` 全部 success）
+- 代码验证 HEAD `dcbb107` 的七个 workflow 也全部 success（build `51250462281`、benchmark `51250461985`、benchmark-phase2 `51250461916`、mc-adapter `51250461992`、fabric-adapter `51250461913`、fabric-client-selftest `51250462284`、fabric-client-autonav `51250461915`）。
   - build `51251445669`
   - benchmark `51251445980`
   - benchmark-phase2 `51251445716`
@@ -128,7 +136,7 @@ Fabric 新增/扩展：`FabricWorldStateSource`、`FabricWorldEventHooks`、`Cli
 
 ## 11. CI 与合并
 
-最终 bootstrap HEAD `8977db0` 推送全部 success：build 51251445669、benchmark 51251445980、benchmark-phase2 51251445716、mc-adapter 51251445671、fabric-adapter 51251445736、fabric-client-selftest 51251445963、fabric-client-autonav 51251445691（autonav 158311571864 / acceptance 158311571452 / phase20 158311571902 / execperf 158311571633 全 success）；代码验证 HEAD `dcbb107` 同样七 workflow 全 success（build 51250462281、benchmark 51250461985、benchmark-phase2 51250461916、mc-adapter 51250461992、fabric-adapter 51250461913、fabric-client-selftest 51250462284、fabric-client-autonav 51250461915）。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。此前 2242e9b 的 execperf 首次因环境抖动超时，重跑成功（artifact 17627820224）；本次仅更新本报告中的 run 号，不再改变代码。
+最终 bootstrap HEAD `d494c87` 推送全部 success：build 51253433180、benchmark 51253432876、benchmark-phase2 51253432878、mc-adapter 51253433020、fabric-adapter 51253432904、fabric-client-selftest 51253432960、fabric-client-autonav 51253432889（autonav 158318071442 / acceptance 158318071892 / phase20 158318071840 / execperf 158318072448 全 success）；代码验证 HEAD `dcbb107` 同样七 workflow 全 success（build 51250462281、benchmark 51250461985、benchmark-phase2 51250461916、mc-adapter 51250461992、fabric-adapter 51250461913、fabric-client-selftest 51250462284、fabric-client-autonav 51250461915）。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。此前 2242e9b 的 execperf 首次因环境抖动超时，重跑成功（artifact 17627820224）；本次仅更新本报告中的 run 号，不再改变代码。
 
 ## 12. 五类判断
 

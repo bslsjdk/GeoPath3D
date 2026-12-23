@@ -20,6 +20,14 @@ public final class ReplanRetryPolicy {
         this.coalesceTicks = coalesceTicks;
     }
 
+    /** Resets counters for a brand-new execution (not a recovery retry). */
+    public void reset() {
+        attempts = 0;
+        lastAttemptTick = Long.MIN_VALUE;
+        pendingTick = Long.MIN_VALUE;
+        pendingWorldVersion = Long.MIN_VALUE;
+    }
+
     public int attempts() { return attempts; }
     public int maxAttempts() { return maxAttempts; }
     public boolean exhausted() { return attempts >= maxAttempts; }

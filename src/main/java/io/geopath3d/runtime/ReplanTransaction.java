@@ -40,6 +40,15 @@ public final class ReplanTransaction {
      * that actually participated. Unreliable versions are rejected.
      */
     public PublishResult verifyPublish(Token token, RegionVersion live) {
+        return verifyPublish(token, live, token == null ? List.of() : token.chunks());
+    }
+
+    /**
+     * Same check scoped to an explicit chunk set (e.g. the chunks the planned path actually
+     * crosses). A change elsewhere in the collected region does not reject the plan, but any
+     * change inside the scope does.
+     */
+    public PublishResult verifyPublish(Token token, RegionVersion live, List<ChunkKey> scope) {
         if (token == null) return PublishResult.reject(ReplanFailureReason.SNAPSHOT_CHANGED_DURING_PLANNING, "no token");
         if (!isCurrent(token.generation()))
             return PublishResult.reject(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION,
@@ -50,9 +59,10 @@ public final class ReplanTransaction {
             return PublishResult.reject(ReplanFailureReason.WORLD_VERSION_UNRELIABLE, "chunk versions unreliable");
         RegionVersion start = token.startVersion();
         RegionVersion current = live;
-        if (!token.chunks().isEmpty()) {
-            start = start.subset(token.chunks());
-            current = current.subset(token.chunks());
+        List<ChunkKey> keys = scope == null || scope.isEmpty() ? token.chunks() : scope;
+        if (!keys.isEmpty()) {
+            start = start.subset(keys);
+            current = current.subset(keys);
         }
         if (!start.matches(current))
             return PublishResult.reject(ReplanFailureReason.SNAPSHOT_CHANGED_DURING_PLANNING,

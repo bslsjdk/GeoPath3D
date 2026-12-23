@@ -52,14 +52,23 @@ public final class AirborneRecovery {
                     "snapshot has no surface property map");
         CollisionWorld world = new CollisionWorld(snapshot);
         if (support == null) support = new SupportModel(world, world.defaultPolicy());
-        var envQuery = profile.environmentQuery() != null
-                ? profile.environmentQuery() : new io.geopath3d.action.SnapshotMotionQuery(snapshot);
+        // Always replay the recorded controls with the SNAPSHOT's own surface properties, never
+        // the profile's stale/static query: the recovery must reflect the new world materials.
+        var envQuery = new io.geopath3d.action.SnapshotMotionQuery(snapshot);
         io.geopath3d.geometry.Shape3D bodyShape = profile.collisionShape();
         if (!(bodyShape instanceof io.geopath3d.geometry.BoxShape))
             return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE, "body shape must be a box");
         AABB localBox = bodyShape.worldBounds(io.geopath3d.math.Transform3D.IDENTITY);
         List<ActionTrajectory.Sample> continuation = new ArrayList<>();
-        JumpDynamics.State state = realState;
+        // the action's yaw was locked for the whole trajectory; the remaining controls must be
+        // replayed with that same yaw (the real yaw is set by the adapter, this is the source)
+        float actionYaw = realState.yawDegrees();
+        String yawParam = action.params() == null ? null : action.params().get("yaw");
+        if (yawParam != null) {
+            try { actionYaw = Float.parseFloat(yawParam); } catch (NumberFormatException ignored) { }
+        }
+        JumpDynamics.State state = new JumpDynamics.State(realState.position(), realState.velocity(),
+                realState.onGround(), actionYaw, realState.sprinting());
         var samples = action.trajectory().samples();
         boolean landed = false;
         int landingTick = -1;
@@ -96,6 +105,13 @@ public final class AirborneRecovery {
             if (!landed && state.onGround()) {
                 landed = true;
                 landingTick = i;
+                // the planned landing point must still be where the trajectory lands: a landing
+                // at a different height/spot means the original landing support changed
+                double landingErr = state.position().distance(want.position());
+                if (landingErr > 0.35)
+                    return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
+                            "landing point moved by " + landingErr + " (planned " + want.position()
+                                    + ", actual " + state.position() + ")");
                 if (profile.requiresGroundSupport() && !support.isSupported(profile, state.position()))
                     return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
                             "landing has no ground support at " + state.position());
@@ -105,6 +121,9 @@ public final class AirborneRecovery {
             return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
                     "trajectory ends while still airborne");
         // the remaining trajectory (including the braking tail) must finish at a real supported rest
+        if (state.position().distance(action.end()) > 0.5)
+            return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
+                    "trajectory end moved to " + state.position() + " (planned " + action.end() + ")");
         if (profile.requiresGroundSupport() && !support.isSupported(profile, state.position()))
             return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
                     "trajectory end has no ground support at " + state.position());

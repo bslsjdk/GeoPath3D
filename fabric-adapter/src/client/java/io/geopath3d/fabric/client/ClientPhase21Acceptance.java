@@ -332,7 +332,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                             + " note=" + execution.status();
                 } else {
                     boolean restored = Boolean.valueOf(autoJumpBefore).equals(client.options.getAutoJump().getValue());
-                    scenarioPassed = arrived && autoJumpDuring && restored;
+                    scenarioPassed = arrived && !autoJumpDuring && restored;
                     scenarioDetail = "state=" + st + " before=" + autoJumpBefore + " during=" + autoJumpDuring
                             + " after=" + client.options.getAutoJump().getValue() + " restored=" + restored;
                 }

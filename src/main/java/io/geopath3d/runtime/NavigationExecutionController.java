@@ -295,11 +295,17 @@ public final class NavigationExecutionController {
         if (!p.groundNavigationEligible()) {
             // PHASE-21: an in-flight jump/fall action is legitimately airborne; other motion
             // environments (water, lava, flying, swimming, vehicles) are still rejected.
-            boolean actionAirborne = currentAction != null && actionTick < currentAction.trajectory().samples().size()
-                    && !currentAction.trajectory().samples().get(Math.min(actionTick, currentAction.ticks())).onGround();
-            boolean allowedAirborne = actionPath && currentAction != null
-                    && (currentAction.kind() == io.geopath3d.action.ActionKind.JUMP
-                    || currentAction.kind() == io.geopath3d.action.ActionKind.FALL || actionAirborne)
+            // The action trajectory itself says whether leaving the ground is expected: JUMP/FALL
+            // always, STEP_UP on its first tick (vanilla sets onGround=false before the step
+            // resolves), STEP_DOWN when walking off an edge. Real physics lags the action clock by
+            // a tick, so allow airborne whenever the current action's validated trajectory has
+            // any airborne sample; water/lava/flying/swimming/vehicles stay rejected.
+            boolean actionAirborne = false;
+            if (currentAction != null) {
+                for (io.geopath3d.action.ActionTrajectory.Sample smp : currentAction.trajectory().samples())
+                    if (!smp.onGround()) { actionAirborne = true; break; }
+            }
+            boolean allowedAirborne = actionPath && currentAction != null && actionAirborne
                     && !p.inWater() && !p.inLava() && !p.flying() && !p.swimming() && !p.passenger();
             if (!allowedAirborne) {
                 fail(State.FAILED, "player state not eligible for ground navigation");

@@ -1,7 +1,7 @@
 # GeoPath3D 第二十阶段报告：世界变更追踪盲区、真实碰撞支撑与输入适配
 
 日期：2026-12-23。基线 `fb502c8f9b46ec2ee7b486f8755a1541fd929b16`（bootstrap 远端，七 workflow 全 success）。
-工作分支 `phase20`，完成后快进合并回 bootstrap；最终 bootstrap HEAD `5467d4e`（报告文字提交；代码与真实客户端验证提交 `5624d96`）。
+工作分支 `phase20`，完成后快进合并回 bootstrap；最终 bootstrap HEAD `a0c6363`（报告文字提交；代码与真实客户端验证提交 `5624d96`）。
 
 原则：真实客户端未跑通的不写成已验证；未测的数据不编；单元测试不冒充 ClientWorld 集成测试；只在模拟环境验证的单独标注。
 
@@ -57,14 +57,14 @@
 ## 5. 集成测试（CI）
 
 - 本地 `javac` 编译核心+Fabric 适配器通过（无输出）。
-- CI 最终 HEAD `5467d4e` 全部七个 workflow success：
-  - build `51242445266`
-  - benchmark `51242445284`
-  - benchmark-phase2 `51242445368`
-  - mc-adapter `51242445157`
-  - fabric-adapter `51242445268`
-  - fabric-client-selftest `51242445305`
-  - fabric-client-autonav `51242445193`
+- CI 最终 HEAD `a0c6363` 全部七个 workflow success：
+  - build `51243237231`
+  - benchmark `51243237314`
+  - benchmark-phase2 `51243237247`
+  - mc-adapter `51243237244`
+  - fabric-adapter `51243237158`
+  - fabric-client-selftest `51243237193`
+  - fabric-client-autonav `51243237215`
 - 真实客户端验收/性能证据来自代码提交 `5624d96` 的 run `51237101979`（artifact：phase20 `17623301736`、acceptance `17621179491`、autonav `17622756460`、execperf `17621439153`）。
 
 ## 6. 真实客户端验证（GitHub Actions Xvfb + Mesa，MC 1.21.1 Fabric）
@@ -127,7 +127,7 @@ Fabric 新增/扩展：`FabricWorldStateSource`、`FabricWorldEventHooks`、`Cli
 
 ## 11. CI 与合并
 
-最终 bootstrap HEAD `5467d4e` 推送全部 success：build 51242445266、benchmark 51242445284、benchmark-phase2 51242445368、mc-adapter 51242445157、fabric-adapter 51242445268、fabric-client-selftest 51242445305、fabric-client-autonav 51242445193。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。
+最终代码 HEAD `a0c6363` 推送全部 success：build 51243237231、benchmark 51243237314、benchmark-phase2 51243237247、mc-adapter 51243237244、fabric-adapter 51243237158、fabric-client-selftest 51243237193、fabric-client-autonav 51243237215。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。本次仅更新本报告中的 run 号，不再改变代码。
 
 ## 12. 五类判断
 

@@ -120,9 +120,14 @@ public final class ActionGenerator {
             if (s.onGround()) {
                 boolean falling = dropped || forceFall;
                 double targetDist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
+                double alongNow = (s.position().x() - from.x()) * ux + (s.position().z() - from.z()) * uz;
                 boolean landed = Math.abs(s.position().y() - to.y()) <= 0.1
-                        && (targetDist <= LANDING_TOLERANCE
-                        || (dropped && targetDist <= 1.0 && s.position().y() < from.y() - 1e-6));
+                        && (falling ? targetDist <= LANDING_TOLERANCE || (dropped && targetDist <= 1.0 && s.position().y() < from.y() - 1e-6)
+                                    : targetDist <= tolerance);
+                // Overshooting a short target by at most the landing tolerance is still the same
+                // physical arrival; beyond that the walk is genuinely past the requested point.
+                if (landed && !falling && alongNow > horizontal + LANDING_TOLERANCE)
+                    return Result.reject("overshot target by " + (alongNow - horizontal));
                 if (landed) {
                     // A fall/step-down lands where physics puts it: the action end is the real
                     // landing point, not the requested target (the caller continues from there).
@@ -132,6 +137,8 @@ public final class ActionGenerator {
                 if (!falling && along > horizontal + 0.4 && Math.abs(s.position().y() - to.y()) <= 0.1) {
                     return Result.reject("overshot target by " + (along - horizontal));
                 }
+                // A short step that lands within tolerance but slightly past the target is accepted
+                // by the landed branch above; only a true miss is rejected here.
             }
             if (s.onGround()) {
                 if (dist > prevDist - 1e-6) stalled++; else stalled = 0;

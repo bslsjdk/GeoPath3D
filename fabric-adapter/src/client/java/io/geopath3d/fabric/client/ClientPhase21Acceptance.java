@@ -111,7 +111,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
             if (client.getServer() != null) {
                 var server = client.getServer();
                 var sp = server.getPlayerManager().getPlayer(player.getUuid());
-                double tx = centerX, ty = arenaY() + 3.0, tz = centerZ;
+                double tx = centerX + 2.5, ty = arenaY() + 3.0, tz = centerZ;
                 if (sp != null) server.execute(() -> sp.teleport(server.getOverworld(), tx, ty, tz, 0f, 0f));
             }
             teleportPlanned = true;
@@ -138,16 +138,14 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                 placeSlab(client, arenaX(4), arenaY() + 1, arenaZ(0), false);
             }
             case 3 -> {
-                // top platform 3 high at the arena centre, then descending steps 2.5..0.5
-                for (int dx = -1; dx <= 1; dx++)
+                // 3-high platform at dx 2..3 (player teleports on top), then descending steps
+                for (int dx = 2; dx <= 3; dx++)
                     for (int dz = -1; dz <= 1; dz++)
                         for (int dy = 0; dy <= 2; dy++)
                             placeBlock(client, arenaX(dx), arenaY() + dy, arenaZ(dz), "stone");
-                placeSlab(client, arenaX(2), arenaY() + 2, arenaZ(0), false);
-                placeSlab(client, arenaX(3), arenaY() + 1, arenaZ(0), true);
-                placeSlab(client, arenaX(4), arenaY() + 1, arenaZ(0), false);
-                placeSlab(client, arenaX(5), arenaY(), arenaZ(0), true);
-                placeSlab(client, arenaX(6), arenaY(), arenaZ(0), false);
+                placeSlab(client, arenaX(4), arenaY() + 2, arenaZ(0), false); // top 2.5
+                placeSlab(client, arenaX(5), arenaY() + 1, arenaZ(0), true);  // top 2.0
+                placeSlab(client, arenaX(6), arenaY() + 1, arenaZ(0), false); // top 1.5
             }
             case 4, 7, 8, 12 -> placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
             case 5 -> {
@@ -158,8 +156,8 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                         placeBlock(client, arenaX(dx), arenaY() + 2, arenaZ(dz), "stone");
             }
             case 6 -> {
-                // remove the floor across a 2-block gap (x base+2 and base+3)
-                for (int dx = 2; dx <= 3; dx++)
+                // remove the floor across a 3-block gap (x base+2..4)
+                for (int dx = 2; dx <= 4; dx++)
                     for (int dz = -1; dz <= 1; dz++)
                         placeAir(client, arenaX(dx), arenaY() - 1, arenaZ(dz));
             }
@@ -172,10 +170,10 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
             case 0, 9, 10, 13 -> new Vector3(centerX + 4, centerY, centerZ);
             case 1, 11 -> new Vector3(centerX + 2, centerY + 0.5, centerZ);
             case 2 -> new Vector3(centerX + 4, centerY + 1.5, centerZ);
-            case 3 -> new Vector3(centerX + 6, centerY + 0.5, centerZ);
+            case 3 -> new Vector3(centerX + 6, centerY + 1.5, centerZ);
             case 4, 7, 8, 12 -> new Vector3(centerX + 2, centerY + 1.0, centerZ);
             case 5 -> new Vector3(centerX + 2, centerY + 1.0, centerZ);
-            case 6 -> new Vector3(centerX + 4, centerY, centerZ);
+            case 6 -> new Vector3(centerX + 5, centerY, centerZ);
             default -> new Vector3(centerX + 4, centerY, centerZ);
         };
     }
@@ -260,13 +258,25 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                 }
             }
             case 8 -> {
-                if (stage == 0 && execution.ticks() >= 4) {
+                if (stage == 0 && execution.ticks() >= 2 && !player.isOnGround()) {
                     refreshChunk(client, arenaChunkX, arenaChunkZ);
                     stage = 1;
-                    event("sent chunk refresh during action at tick " + execution.ticks());
+                    event("sent chunk refresh during flight at tick " + execution.ticks());
                 }
             }
             default -> { }
+        }
+        if (scenario == 12 && stage == 1) {
+            keyTicksAfterArrival++;
+            if (keyTicksAfterArrival <= 8) maxStepPerTick = Math.max(maxStepPerTick,
+                    Math.hypot(player.getX() - lastX, player.getZ() - lastZ));
+            if (keyTicksAfterArrival == 8) {
+                KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
+                stage = 2;
+                event("released W after arrival, moved=" + round(maxStepPerTick));
+            }
+            if (stage == 2) evaluateEnd(client);
+            return;
         }
         boolean active = execution.tick(player, world);
         // observe the real input state after this tick's vanilla movement
@@ -315,7 +325,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                         + " end=" + fmt(client.player.getX(), client.player.getY(), client.player.getZ())
                         + " note=" + execution.status();
             }
-            case 4, 12 -> {
+            case 4 -> {
                 boolean arrived = st == NavigationExecutionController.State.ARRIVED && released;
                 boolean jumped = plannedKinds.contains("JUMP");
                 scenarioPassed = arrived && jumped && takeoffCount >= 1 && landingSeen && jumpPressTicks == 1;
@@ -337,6 +347,18 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                 boolean stale = st == NavigationExecutionController.State.STALE && released;
                 scenarioPassed = stale && stage == 1;
                 scenarioDetail = "state=" + st + " released=" + released + " note=" + execution.status();
+            }
+            case 12 -> {
+                boolean arrived = st == NavigationExecutionController.State.ARRIVED && released;
+                if (arrived && stage == 0) {
+                    stage = 1; keyTicksAfterArrival = 0; maxStepPerTick = 0;
+                    KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), true);
+                    event("pressed W after arrival");
+                    return;
+                }
+                scenarioPassed = arrived && maxStepPerTick > 0.1;
+                scenarioDetail = "state=" + st + " movedAfterRelease=" + round(maxStepPerTick)
+                        + " note=" + execution.status();
             }
             default -> {
                 scenarioPassed = false;

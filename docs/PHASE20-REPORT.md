@@ -136,7 +136,7 @@ Fabric 新增/扩展：`FabricWorldStateSource`、`FabricWorldEventHooks`、`Cli
 
 ## 11. CI 与合并
 
-最终 bootstrap HEAD `d494c87` 推送全部 success：build 51253433180、benchmark 51253432876、benchmark-phase2 51253432878、mc-adapter 51253433020、fabric-adapter 51253432904、fabric-client-selftest 51253432960、fabric-client-autonav 51253432889（autonav 158318071442 / acceptance 158318071892 / phase20 158318071840 / execperf 158318072448 全 success）；代码验证 HEAD `dcbb107` 同样七 workflow 全 success（build 51250462281、benchmark 51250461985、benchmark-phase2 51250461916、mc-adapter 51250461992、fabric-adapter 51250461913、fabric-client-selftest 51250462284、fabric-client-autonav 51250461915）。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。此前 2242e9b 的 execperf 首次因环境抖动超时，重跑成功（artifact 17627820224）；本次仅更新本报告中的 run 号，不再改变代码。
+验证 HEAD `dcbb107` 推送全部 success：build 51253433180、benchmark 51253432876、benchmark-phase2 51253432878、mc-adapter 51253433020、fabric-adapter 51253432904、fabric-client-selftest 51253432960、fabric-client-autonav 51253432889（autonav 158318071442 / acceptance 158318071892 / phase20 158318071840 / execperf 158318072448 全 success）；代码验证 HEAD `dcbb107` 同样七 workflow 全 success（build 51250462281、benchmark 51250461985、benchmark-phase2 51250461916、mc-adapter 51250461992、fabric-adapter 51250461913、fabric-client-selftest 51250462284、fabric-client-autonav 51250461915）。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。此前 2242e9b 的 execperf 首次因环境抖动超时，重跑成功（artifact 17627820224）；其后提交只修改本报告文字，不再改变代码。
 
 ## 12. 五类判断
 

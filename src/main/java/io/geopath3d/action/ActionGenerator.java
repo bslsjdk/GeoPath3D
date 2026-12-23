@@ -101,48 +101,82 @@ public final class ActionGenerator {
     private Result walk(Vector3 from, Vector3 to, float yaw, double horizontal, boolean forceFall) {
         if (!profile.requiresGroundSupport() || !supported(from))
             return Result.reject("start lacks ground support");
-        JumpDynamics.State s = new JumpDynamics.State(from, Vector3.ZERO, true, yaw, false);
+        JumpDynamics.State s = new JumpDynamics.State(from, JumpDynamics.restVelocity(motion), true, yaw, false);
         List<ActionTrajectory.Sample> samples = new ArrayList<>();
-        samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround()));
+        samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround(),
+                ActionTrajectory.Control.NONE));
         boolean steppedUp = false, dropped = false;
         int stalled = 0;
         double prevDist = Double.MAX_VALUE;
         double ux = dxUnit(from, to, true), uz = dxUnit(from, to, false);
+        double groundInput = motion.effectiveGroundSpeed() * motion.inputScale();
         for (int t = 1; t <= maxTicks; t++) {
-            double forward = horizontal < 1e-9 ? 0.0 : 1.0;
-            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, new JumpDynamics.TickInput(forward, 0, false), maxTicks);
+            double remAlong = (to.x() - s.position().x()) * ux + (to.z() - s.position().z()) * uz;
+            double vAlong = s.velocity().x() * ux + s.velocity().z() * uz;
+            double forward;
+            if (horizontal < 1e-9) {
+                forward = 0.0;
+            } else if (!s.onGround()) {
+                // airborne (walked off an edge / falling): keep steering toward the target
+                forward = remAlong > 0 ? 1.0 : 0.0;
+            } else {
+                double q = motion.groundFriction();
+                // predicted coasting distance with no further input from the current velocity
+                double coast = vAlong > 0 ? vAlong / (1.0 - q) : 0.0;
+                if (Math.abs(vAlong) < motion.velocityZeroThreshold()) {
+                    forward = remAlong > tolerance ? 1.0 : 0.0;
+                } else if (remAlong <= 0.0) {
+                    // already at/past the target: brake; reverse input if coasting would
+                    // overshoot beyond the arrival tolerance
+                    double afterCoast = remAlong - vAlong;
+                    forward = (vAlong > 0 && afterCoast < -tolerance) ? -1.0 : 0.0;
+                } else if (remAlong <= coast) {
+                    // stopping distance covers the remaining distance: release input now,
+                    // reverse only if even coasting would carry past the tolerance window
+                    double afterCoast = remAlong - vAlong;
+                    forward = (vAlong > 0 && afterCoast < -tolerance) ? -1.0 : 0.0;
+                } else {
+                    // would forward input now still leave enough room to brake? Predict the
+                    // post-input velocity and its stopping distance.
+                    double vNext = vAlong + groundInput;
+                    double stopAfter = vNext > 0 ? vNext / (1.0 - q) : 0.0;
+                    double remAfter = remAlong - vNext;
+                    forward = remAfter > stopAfter ? 1.0 : 0.0;
+                }
+            }
+            JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, false);
+            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks);
             if (!r.ok()) return Result.reject("walk step unsupported: " + r.reason());
             if (r.steppedUp()) steppedUp = true;
             s = r.state();
-            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround()));
-            double dist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
+            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround(),
+                    new ActionTrajectory.Control(forward, 0.0, false)));
             if (!s.onGround()) dropped = true;
-            if (s.onGround()) {
+            double targetDist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
+            double dy = s.position().y() - to.y();
+            if (s.onGround() && Math.abs(dy) <= 0.1) {
                 boolean falling = dropped || forceFall;
-                double targetDist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
-                double alongNow = (s.position().x() - from.x()) * ux + (s.position().z() - from.z()) * uz;
-                boolean landed = Math.abs(s.position().y() - to.y()) <= 0.1
-                        && (falling ? targetDist <= LANDING_TOLERANCE || (dropped && targetDist <= 1.0 && s.position().y() < from.y() - 1e-6)
-                                    : targetDist <= tolerance);
-                // Overshooting a short target by at most the landing tolerance is still the same
-                // physical arrival; beyond that the walk is genuinely past the requested point.
-                if (landed && !falling && alongNow > horizontal + LANDING_TOLERANCE)
-                    return Result.reject("overshot target by " + (alongNow - horizontal));
-                if (landed) {
-                    // A fall/step-down lands where physics puts it: the action end is the real
-                    // landing point, not the requested target (the caller continues from there).
-                    return finish(samples, from, s.position(), yaw, false, steppedUp, s, horizontal < 1e-9 ? 0.0 : 1.0);
+                double tol = falling ? LANDING_TOLERANCE : tolerance;
+                boolean atRest = Math.abs(s.velocity().x()) < 1e-9 && Math.abs(s.velocity().z()) < 1e-9;
+                if (atRest && targetDist <= tol) {
+                    return finish(samples, from, s.position(), yaw, false, steppedUp, s,
+                            new ActionTrajectory.Control(0, 0, false));
                 }
-                double along = (s.position().x() - from.x()) * ux + (s.position().z() - from.z()) * uz;
-                if (!falling && along > horizontal + 0.4 && Math.abs(s.position().y() - to.y()) <= 0.1) {
-                    return Result.reject("overshot target by " + (along - horizontal));
+                if (atRest && targetDist > tol) {
+                    // stopped short: keep walking toward the target from rest
                 }
-                // A short step that lands within tolerance but slightly past the target is accepted
-                // by the landed branch above; only a true miss is rejected here.
+                if (targetDist > tol + Math.max(1.0, horizontal * 0.5) + 0.5 && remAlong < -tol) {
+                    return Result.reject("overshot target by " + (-remAlong));
+                }
             }
+            double dist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
             if (s.onGround()) {
                 if (dist > prevDist - 1e-6) stalled++; else stalled = 0;
-                if (stalled >= 6) return Result.reject("blocked before reaching target");
+                // while braking to rest the distance can stop shrinking; allow the brake window
+                if (stalled >= 6 && Math.abs(s.velocity().x()) < motion.velocityZeroThreshold()
+                        && Math.abs(s.velocity().z()) < motion.velocityZeroThreshold())
+                    return Result.reject("blocked before reaching target");
+                if (stalled >= 40) return Result.reject("blocked before reaching target");
             } else {
                 stalled = 0;
             }
@@ -161,23 +195,64 @@ public final class ActionGenerator {
     private Result jump(Vector3 from, Vector3 to, float yaw, double horizontal) {
         if (!profile.requiresGroundSupport() || !supported(from))
             return Result.reject("start lacks ground support");
-        JumpDynamics.State s = new JumpDynamics.State(from, Vector3.ZERO, true, yaw, false);
+        JumpDynamics.State s = new JumpDynamics.State(from, JumpDynamics.restVelocity(motion), true, yaw, false);
         List<ActionTrajectory.Sample> samples = new ArrayList<>();
-        samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround()));
+        samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround(),
+                ActionTrajectory.Control.NONE));
         boolean leftGround = false;
-        double forward = horizontal < 1e-9 ? 0.0 : 1.0;
+        double ux = dxUnit(from, to, true), uz = dxUnit(from, to, false);
+        double groundInput = motion.effectiveGroundSpeed() * motion.inputScale();
+        boolean landed = false;
         for (int t = 1; t <= maxTicks; t++) {
-            JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, t == 1);
+            double forward;
+            if (!landed) {
+                forward = horizontal < 1e-9 ? 0.0 : 1.0;
+            } else {
+                // after landing, brake the horizontal inertia to a real rest
+                double remAlong = (to.x() - s.position().x()) * ux + (to.z() - s.position().z()) * uz;
+                double vAlong = s.velocity().x() * ux + s.velocity().z() * uz;
+                double q = motion.groundFriction();
+                double coast = vAlong > 0 ? vAlong / (1.0 - q) : 0.0;
+                if (Math.abs(vAlong) < motion.velocityZeroThreshold()) {
+                    forward = remAlong > LANDING_TOLERANCE ? 1.0 : 0.0;
+                } else if (remAlong <= 0.0 || remAlong <= coast) {
+                    double afterCoast = remAlong - vAlong;
+                    forward = (vAlong > 0 && afterCoast < -LANDING_TOLERANCE) ? -1.0 : 0.0;
+                } else {
+                    double vNext = vAlong + groundInput;
+                    double stopAfter = vNext > 0 ? vNext / (1.0 - q) : 0.0;
+                    forward = (remAlong - vNext) > stopAfter ? 1.0 : 0.0;
+                }
+            }
+            boolean jumping = t == 1;
+            JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, jumping);
             JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks);
             if (!r.ok()) return Result.reject("jump step unsupported: " + r.reason());
             s = r.state();
             if (!s.onGround()) leftGround = true;
-            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround()));
-            if (leftGround && s.onGround()) {
+            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround(),
+                    new ActionTrajectory.Control(forward, 0.0, jumping)));
+            if (leftGround && s.onGround() && !landed) {
+                landed = true;
                 double dist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
-                if (dist > LANDING_TOLERANCE) return Result.reject("landed " + dist + " away from target");
-                if (Math.abs(s.position().y() - to.y()) > 0.12) return Result.reject("landed at wrong height");
-                return finish(samples, from, s.position(), yaw, true, false, s, forward);
+                if (Math.abs(s.position().y() - to.y()) > 0.12)
+                    return Result.reject("landed at wrong height");
+                if (dist > LANDING_TOLERANCE + 2.0)
+                    return Result.reject("landed " + dist + " away from target");
+            }
+            if (landed && s.onGround()) {
+                double dist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
+                double dy = s.position().y() - to.y();
+                boolean atRest = Math.abs(s.velocity().x()) < 1e-9 && Math.abs(s.velocity().z()) < 1e-9;
+                if (atRest) {
+                    if (dist <= LANDING_TOLERANCE && Math.abs(dy) <= 0.12)
+                        return finish(samples, from, s.position(), yaw, true, false, s,
+                                new ActionTrajectory.Control(0, 0, false));
+                    if (dist > LANDING_TOLERANCE)
+                        return Result.reject("cannot stop within " + LANDING_TOLERANCE + " of target (dist=" + dist + ")");
+                    if (Math.abs(dy) > 0.12)
+                        return Result.reject("landed at wrong height");
+                }
             }
         }
         return Result.reject("jump did not land within " + maxTicks + " ticks");
@@ -185,12 +260,16 @@ public final class ActionGenerator {
 
     private Result finish(List<ActionTrajectory.Sample> samples, Vector3 from, Vector3 end, float yaw,
                           boolean jump, boolean stepped, JumpDynamics.State endState) {
-        return finish(samples, from, end, yaw, jump, stepped, endState, 1.0);
+        return finish(samples, from, end, yaw, jump, stepped, endState, ActionTrajectory.Control.NONE);
     }
 
     private Result finish(List<ActionTrajectory.Sample> samples, Vector3 from, Vector3 end, float yaw,
-                          boolean jump, boolean stepped, JumpDynamics.State endState, double forward) {
+                          boolean jump, boolean stepped, JumpDynamics.State endState,
+                          ActionTrajectory.Control lastControl) {
         if (!endState.onGround()) return Result.reject("action does not end on ground");
+        if (Math.abs(endState.velocity().x()) >= motion.velocityZeroThreshold()
+                || Math.abs(endState.velocity().z()) >= motion.velocityZeroThreshold())
+            return Result.reject("action does not end at horizontal rest");
         if (profile.requiresGroundSupport() && !supported(end))
             return Result.reject("end lacks ground support");
         int ticks = samples.size() - 1;
@@ -203,10 +282,11 @@ public final class ActionGenerator {
         else kind = ActionKind.WALK;
         Map<String, String> params = new LinkedHashMap<>();
         params.put("yaw", Float.toString(yaw));
-        params.put("forward", Double.toString(forward));
         params.put("residualVy", Double.toString(endState.velocity().y()));
         params.put("kind", kind.name());
-        Action action = new Action(kind, from, end, ticks, Vector3.ZERO, Vector3.ZERO,
+        Vector3 initial = samples.get(0).velocity();
+        Vector3 terminal = samples.get(samples.size() - 1).velocity();
+        Action action = new Action(kind, from, end, ticks, initial, terminal,
                 MotionState.GROUNDED, MotionState.GROUNDED, new ActionTrajectory(samples),
                 params, ticks);
         ActionTrajectoryVerifier.Result vr = verifier.verify(action);

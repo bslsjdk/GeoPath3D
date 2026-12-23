@@ -6,9 +6,29 @@ import java.util.List;
 
 /** Per-tick discrete trajectory of one action (tick 0 is the start state, tick n the end). */
 public record ActionTrajectory(List<Sample> samples) {
-    public record Sample(int tick, Vector3 position, Vector3 velocity, boolean onGround) {
+    /**
+     * PHASE-22: the per-tick control input that produced the transition into this sample.
+     * Tick 0 (the start state) carries {@link Control#NONE}; tick i (i &gt;= 1) carries the input
+     * applied during tick i. forward/sideways are in [-1,1]; jumping is a single-tick button.
+     */
+    public record Control(double forward, double sideways, boolean jumping) {
+        public static final Control NONE = new Control(0.0, 0.0, false);
+        public Control {
+            if (!Double.isFinite(forward) || !Double.isFinite(sideways))
+                throw new IllegalArgumentException("control must be finite");
+            if (Math.abs(forward) > 1.0 || Math.abs(sideways) > 1.0)
+                throw new IllegalArgumentException("control components must be in [-1,1]");
+        }
+    }
+
+    public record Sample(int tick, Vector3 position, Vector3 velocity, boolean onGround, Control control) {
+        /** Compatibility constructor: a sample with no recorded control. */
+        public Sample(int tick, Vector3 position, Vector3 velocity, boolean onGround) {
+            this(tick, position, velocity, onGround, Control.NONE);
+        }
         public Sample {
             if (position == null || velocity == null) throw new IllegalArgumentException("position/velocity required");
+            if (control == null) control = Control.NONE;
         }
     }
 

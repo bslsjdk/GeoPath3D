@@ -92,6 +92,16 @@ public final class JumpDynamics {
         return !leftGround && tick >= 2 && state.onGround();
     };
 
+    /**
+     * PHASE-22: the grounded steady-state velocity of a resting body: after Block.onEntityLand
+     * zeroes vy, the travel gravity step re-applies -gravity and drag, giving
+     * (0, -gravity*verticalDrag*velocityMultiplier, 0). Horizontal components are clamped to 0.
+     */
+    public static Vector3 restVelocity(MotionParameters p) {
+        if (p == null) throw new IllegalArgumentException("parameters required");
+        return new Vector3(0.0, -p.gravity() * p.verticalDrag() * p.velocityMultiplier(), 0.0);
+    }
+
     // ------------------------------------------------------------------ step
 
     public static StepResult step(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
@@ -162,6 +172,10 @@ public final class JumpDynamics {
         // horizontal collision zeroes the corresponding velocity component (pre-move velocity)
         if (hitX) vx = 0;
         if (hitZ) vz = 0;
+        // vanilla Entity.move calls block.onEntityLand after a downward vertical collision; the
+        // default implementation zeroes the vertical velocity (Block.onEntityLand -> multiply(1,0,1)).
+        // Without this the residual gravity accumulates forever while standing on the ground.
+        if (groundCollision) vy = 0;
 
         // 5. gravity, drag, velocity multiplier
         vy = vy - p.gravity();
@@ -217,7 +231,8 @@ public final class JumpDynamics {
             if (!r.ok()) return new Simulation(samples, s, false, false, r.reason());
             s = r.state();
             if (!s.onGround()) leftGround = true;
-            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround()));
+            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround(),
+                    new ActionTrajectory.Control(in.forward(), in.sideways(), in.jumping())));
             if (stop.stop(t, s, leftGround)) {
                 return new Simulation(samples, s, true, true, null);
             }

@@ -464,6 +464,19 @@ public final class NavigationExecutionController {
 
         float actionYaw = parseFloat(action.params().get("yaw"), yaw);
         double forward = parseDouble(action.params().get("forward"), 1.0);
+        // PHASE-22: the per-tick control recorded in the validated trajectory is authoritative
+        // (forward/sideways/jumping), so execution applies the exact same input sequence the
+        // action was simulated with. Tick 0 is the start sample; actionTick counts issued ticks.
+        double sideways = 0.0;
+        boolean sampleJump = false;
+        io.geopath3d.action.ActionTrajectory.Sample controlSample = null;
+        if (actionTick < action.trajectory().samples().size())
+            controlSample = action.trajectory().samples().get(actionTick);
+        if (controlSample != null) {
+            forward = controlSample.control().forward();
+            sideways = controlSample.control().sideways();
+            sampleJump = controlSample.control().jumping();
+        }
         // The validated trajectory was produced with exactly this yaw from its first tick. Any
         // gradual turn would move the player off the planned arc (fatal on narrow stairs), so an
         // action segment sets the view yaw directly — the same normal mouse-look steering the
@@ -474,7 +487,7 @@ public final class NavigationExecutionController {
         ActionPhase phase = ActionPhase.NONE;
         boolean jumpOrFall = action.kind() == io.geopath3d.action.ActionKind.JUMP
                 || action.kind() == io.geopath3d.action.ActionKind.FALL;
-        if (action.kind() == io.geopath3d.action.ActionKind.JUMP && actionTick == 0) {
+        if (sampleJump) {
             jump = true;
             actionJumpIssued = true;
             phase = ActionPhase.JUMP_WINDOW;
@@ -512,10 +525,10 @@ public final class NavigationExecutionController {
             return out();
         }
         actionTick++;
-        lastForward = forward; lastSideways = 0;
+        lastForward = forward; lastSideways = sideways;
         lastPlayer = p;
         lastNote = "action " + action.kind() + " tick " + actionTick + "/" + action.ticks();
-        return new Output(state, forward, 0, yaw, end, waypointIndex, false, lastNote,
+        return new Output(state, forward, sideways, yaw, end, waypointIndex, false, lastNote,
                 jump, phase, action.kind().name());
     }
 

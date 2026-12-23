@@ -179,7 +179,10 @@ class Phase21StepTest {
         CollisionWorld w = env.world();
         ActionGenerator g = gen(w);
         Vector3 top = v(-0.5, F + 3.0, 0.5);
-        Vector3 low = v(0.5, F, 0.5);
+        // A standing body carries the vanilla residual vy=-0.0784, so walking off a 3-block
+        // ledge with forward input carries it ~2.4 blocks forward before landing (real 1.21.1
+        // physics; the old accumulation bug made it fall much shorter).
+        Vector3 low = v(1.9, F, 0.5);
         ActionGenerator.Result r = g.generate(top, low, false);
         assertTrue(r.ok(), "fall off a 3-block ledge: " + r.reason());
         assertEquals(ActionKind.FALL, r.action().kind());

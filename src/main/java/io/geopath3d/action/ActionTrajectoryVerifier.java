@@ -75,6 +75,39 @@ public final class ActionTrajectoryVerifier {
         List<ActionTrajectory.Sample> samples = action.trajectory().samples();
         if (samples.size() < 2) return Result.invalid("trajectory too short", 0);
         if (!finite(action.start()) || !finite(action.end())) return Result.invalid("non-finite action position", 0);
+        // PHASE-22: the declared boundary velocities must be the real sampled velocities.
+        if (!sameVector(action.initialVelocity(), samples.get(0).velocity()))
+            return Result.invalid("initialVelocity " + action.initialVelocity()
+                    + " != first sample velocity " + samples.get(0).velocity(), 0);
+        if (!sameVector(action.terminalVelocity(), samples.get(samples.size() - 1).velocity()))
+            return Result.invalid("terminalVelocity " + action.terminalVelocity()
+                    + " != last sample velocity " + samples.get(samples.size() - 1).velocity(), 0);
+        if (!samples.get(0).onGround() || !samples.get(samples.size() - 1).onGround())
+            return Result.invalid("action must start and end on the ground", 0);
+        if (!samples.get(0).control().equals(ActionTrajectory.Control.NONE))
+            return Result.invalid("start sample must carry no control input", 0);
+        // Replay the recorded per-tick controls with the dynamics: a trajectory whose inputs do
+        // not reproduce its own samples is rejected. The verifier re-simulates independently of
+        // the generator and does not trust the stored positions.
+        MotionParameters motion = profile.motion();
+        float yaw = parseYaw(action.params().get("yaw"));
+        JumpDynamics.State replay = new JumpDynamics.State(samples.get(0).position(), samples.get(0).velocity(),
+                samples.get(0).onGround(), yaw, false);
+        for (int i = 1; i < samples.size(); i++) {
+            ActionTrajectory.Control c = samples.get(i).control();
+            if (c.jumping() && i != 1)
+                return Result.invalid("jump input is only allowed on tick 1, found at tick " + i, 0);
+            JumpDynamics.StepResult sr = JumpDynamics.step(motion, world, shape, replay,
+                    new JumpDynamics.TickInput(c.forward(), c.sideways(), c.jumping()), action.ticks());
+            if (!sr.ok()) return Result.unsupported("replay unsupported at tick " + i + ": " + sr.reason(), 0);
+            replay = sr.state();
+            ActionTrajectory.Sample actual = samples.get(i);
+            if (!sameVector(replay.position(), actual.position())
+                    || !sameVector(replay.velocity(), actual.velocity())
+                    || replay.onGround() != actual.onGround())
+                return Result.invalid("tick " + i + " does not match replayed dynamics: control=" + c
+                        + " replay=" + replay + " sample=" + actual, 0);
+        }
 
         int ticks = 0;
         // start and end support (macro boundary on a support surface)
@@ -169,6 +202,16 @@ public final class ActionTrajectoryVerifier {
                 return Result.invalid(phase + " collision at tick " + tick + " (t=" + r.tContact() + ")", tick);
         }
         return null;
+    }
+
+    private static boolean sameVector(Vector3 a, Vector3 b) {
+        return Math.abs(a.x() - b.x()) <= 1e-6 && Math.abs(a.y() - b.y()) <= 1e-6
+                && Math.abs(a.z() - b.z()) <= 1e-6;
+    }
+
+    private static float parseYaw(String s) {
+        if (s == null) return 0f;
+        try { return Float.parseFloat(s); } catch (NumberFormatException e) { return 0f; }
     }
 
     private static boolean finite(Vector3 v) {

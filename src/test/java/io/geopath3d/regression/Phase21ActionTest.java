@@ -1,6 +1,7 @@
 package io.geopath3d.regression;
 
 import io.geopath3d.action.Action;
+import io.geopath3d.action.ActionGenerator;
 import io.geopath3d.action.ActionKind;
 import io.geopath3d.action.ActionTrajectory;
 import io.geopath3d.action.ActionTrajectoryVerifier;
@@ -169,23 +170,26 @@ class Phase21ActionTest {
         CollisionWorld w = env.world();
         MovementProfile profile = Phase21Fixture.profile(P);
         JumpDynamics.State s = Phase21Fixture.stand(0.5, 0.5);
-        JumpDynamics.Simulation sim = JumpDynamics.simulate(P, w, player(), s,
-                new JumpDynamics.TickInput(1, 0, true), 40, JumpDynamics.ON_LANDING);
-        Action action = new Action(ActionKind.JUMP, s.position(), sim.state().position(), sim.samples().size() - 1,
-                Vector3.ZERO, Vector3.ZERO, MotionState.GROUNDED, MotionState.GROUNDED,
-                new ActionTrajectory(sim.samples()), Map.of(), 1.0);
+        // PHASE-22: a macro action must genuinely come to rest; generate it with the real
+        // generator (raw JumpDynamics.simulate stops on landing with residual horizontal speed).
+        ActionGenerator.Result gen = new ActionGenerator(profile, w)
+                .generate(s.position(), new Vector3(0.5, Phase21Fixture.FLOOR_TOP + 1.0, 1.5), true);
+        assertTrue(gen.ok(), "jump onto the block must generate: " + gen.reason());
+        assertEquals(ActionKind.JUMP, gen.action().kind());
+        Action action = gen.action();
         ActionTrajectoryVerifier verifier = new ActionTrajectoryVerifier(w, profile);
-        assertTrue(verifier.verify(action).valid(), "the simulated jump must verify");
+        assertTrue(verifier.verify(action).valid(), "the generated jump must verify");
 
         // tamper: push a mid-flight sample into the block volume -> collision must be detected
-        List<ActionTrajectory.Sample> samples = new java.util.ArrayList<>(sim.samples());
-        ActionTrajectory.Sample mid = samples.get(4);
-        samples.set(4, new ActionTrajectory.Sample(mid.tick(),
+        List<ActionTrajectory.Sample> samples = new java.util.ArrayList<>(action.trajectory().samples());
+        int midIndex = Math.min(4, samples.size() - 2);
+        ActionTrajectory.Sample mid = samples.get(midIndex);
+        samples.set(midIndex, new ActionTrajectory.Sample(mid.tick(),
                 new Vector3(0.5, Phase21Fixture.FLOOR_TOP + 0.5, 1.5),
-                mid.velocity(), mid.onGround()));
-        Action bad = new Action(ActionKind.JUMP, s.position(), sim.state().position(), sim.samples().size() - 1,
-                Vector3.ZERO, Vector3.ZERO, MotionState.GROUNDED, MotionState.GROUNDED,
-                new ActionTrajectory(samples), Map.of(), 1.0);
+                mid.velocity(), mid.onGround(), mid.control()));
+        Action bad = new Action(ActionKind.JUMP, action.start(), action.end(), action.ticks(),
+                action.initialVelocity(), action.terminalVelocity(), MotionState.GROUNDED, MotionState.GROUNDED,
+                new ActionTrajectory(samples), action.params(), 1.0);
         ActionTrajectoryVerifier.Result r = verifier.verify(bad);
         assertFalse(r.valid(), "a tampered trajectory must be rejected");
     }
@@ -204,7 +208,8 @@ class Phase21ActionTest {
         Vector3 end = sim.samples().get(sim.samples().size() - 1).position();
         assertTrue(end.z() > 0.5, "the jump moved past the floor edge");
         Action action = new Action(ActionKind.JUMP, s.position(), end, sim.samples().size() - 1,
-                Vector3.ZERO, Vector3.ZERO, MotionState.GROUNDED, MotionState.GROUNDED,
+                sim.samples().get(0).velocity(), sim.samples().get(sim.samples().size() - 1).velocity(),
+                MotionState.GROUNDED, MotionState.GROUNDED,
                 new ActionTrajectory(sim.samples()), Map.of(), 1.0);
         ActionTrajectoryVerifier.Result r = new ActionTrajectoryVerifier(gw, profile).verify(action);
         assertFalse(r.valid(), "landing over a gap has no support and must be rejected");

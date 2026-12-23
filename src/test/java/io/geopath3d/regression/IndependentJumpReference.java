@@ -157,6 +157,8 @@ final class IndependentJumpReference {
         n.onGround = groundCollision;
         if (hitX) n.vx = 0;
         if (hitZ) n.vz = 0;
+        // independent copy of Block.onEntityLand: a downward vertical collision zeroes vy
+        if (groundCollision) n.vy = 0;
 
         // 5. gravity + drag
         n.vy = (n.vy - p.gravity) * p.verticalDrag;

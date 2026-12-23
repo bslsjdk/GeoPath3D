@@ -456,6 +456,15 @@ public final class NavigationExecutionController {
         boolean atRest = p.onGround()
                 && Math.abs(in.velocityX()) < 0.003 && Math.abs(in.velocityZ()) < 0.003;
         if (actionTick == 0 && !atRest) {
+            // A brand-new execution must start from a real rest state: the path was planned from
+            // the recorded start position with zero horizontal velocity. A moving player can
+            // never be treated as that rest start (that would silently shift the whole
+            // trajectory); the caller must brake safely and replan from the real rest state.
+            if (segmentIndex == 0) {
+                fail(State.FAILED, "player is moving at path start: vx=" + round(in.velocityX())
+                        + " vz=" + round(in.velocityZ()) + " (PLAYER_STATE_UNSTABLE)");
+                return out();
+            }
             actionRestWaitTicks++;
             if (actionRestWaitTicks > ACTION_OVERRUN_TICKS) {
                 fail(State.FAILED, "action start never reached rest: vx=" + round(in.velocityX())

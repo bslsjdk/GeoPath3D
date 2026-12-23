@@ -1,0 +1,62 @@
+package io.geopath3d.runtime;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * PHASE-23: replanning transaction with monotonic generation ids and snapshot version
+ * consistency (R_start == R_publish). Only the current generation's result may be committed;
+ * a late result from an older generation is always rejected, even if it computed successfully.
+ */
+public final class ReplanTransaction {
+    public record Token(long generation, RegionVersion startVersion, List<ChunkKey> chunks) {}
+    public record PublishResult(boolean accepted, ReplanFailureReason failure, String detail) {
+        public static PublishResult ok() { return new PublishResult(true, null, ""); }
+        public static PublishResult reject(ReplanFailureReason f, String d) { return new PublishResult(false, f, d); }
+    }
+
+    private final AtomicLong generation = new AtomicLong();
+
+    /** Starts a new generation; every older in-flight result becomes invalid. */
+    public long begin() { return generation.incrementAndGet(); }
+    public long current() { return generation.get(); }
+    public boolean isCurrent(long gen) { return gen == generation.get() && gen > 0; }
+    /** Invalidates all in-flight results without starting a new one (stop/takeover/world change). */
+    public void invalidate() { generation.incrementAndGet(); }
+
+    /**
+     * Starts a transaction token for a generation. The caller captures R_start (the live region
+     * version) before planning; the token is only valid while its generation stays current.
+     */
+    public Token start(long gen, RegionVersion version, List<ChunkKey> chunks) {
+        if (version == null) throw new IllegalArgumentException("start version required");
+        if (chunks == null) chunks = List.of();
+        return new Token(gen, version, List.copyOf(chunks));
+    }
+
+    /**
+     * Verifies a result before publication: the generation must still be current AND the live
+     * region version must equal the start version (R_start == R_publish), scoped to the chunks
+     * that actually participated. Unreliable versions are rejected.
+     */
+    public PublishResult verifyPublish(Token token, RegionVersion live) {
+        if (token == null) return PublishResult.reject(ReplanFailureReason.SNAPSHOT_CHANGED_DURING_PLANNING, "no token");
+        if (!isCurrent(token.generation()))
+            return PublishResult.reject(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION,
+                    "generation " + token.generation() + " is no longer current (current " + generation.get() + ")");
+        if (live == null)
+            return PublishResult.reject(ReplanFailureReason.WORLD_VERSION_UNRELIABLE, "live region version unavailable");
+        if (!live.reliable() || !token.startVersion().reliable())
+            return PublishResult.reject(ReplanFailureReason.WORLD_VERSION_UNRELIABLE, "chunk versions unreliable");
+        RegionVersion start = token.startVersion();
+        RegionVersion current = live;
+        if (!token.chunks().isEmpty()) {
+            start = start.subset(token.chunks());
+            current = current.subset(token.chunks());
+        }
+        if (!start.matches(current))
+            return PublishResult.reject(ReplanFailureReason.SNAPSHOT_CHANGED_DURING_PLANNING,
+                    "region version changed during planning (R_start != R_publish)");
+        return PublishResult.ok();
+    }
+}

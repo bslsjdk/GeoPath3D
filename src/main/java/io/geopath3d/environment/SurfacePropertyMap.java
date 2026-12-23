@@ -25,6 +25,9 @@ public final class SurfacePropertyMap {
 
     public int size() { return byPos.size(); }
 
+    /** PHASE-22: all collected surface properties (for conservative parameter bounds). */
+    public java.util.Collection<SurfaceProperties> values() { return byPos.values(); }
+
     public static long pack(int x, int y, int z) {
         return ((long) (x & 0x3FFFFFF) << 38) | ((long) (y & 0xFFF) << 26) | (z & 0x3FFFFFF);
     }

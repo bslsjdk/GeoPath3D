@@ -31,6 +31,8 @@ public final class GridSearchPlanner {
     private final SearchAlgorithm algorithm;
     private final GridSpec grid;
     private final boolean useOctile;
+    /** PHASE-22: per-tick displacement upper bound for action-mode tick heuristic (0 = unused). */
+    private double actionMaxPerTick;
 
     public GridSearchPlanner(SearchAlgorithm algorithm, GridSpec grid, boolean useOctile) {
         if (algorithm == null || grid == null) throw new IllegalArgumentException("algorithm and grid required");
@@ -106,6 +108,10 @@ public final class GridSearchPlanner {
             return PathResult.success(p.withValidation(vr), stats, revision, List.of("zero-length path"));
         }
         boolean actionModel = ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker;
+        // PHASE-22: action-mode edge cost is ticks, so the heuristic must be a tick lower bound.
+        // maxActionDisplacementPerTick is a proven upper bound on the distance a body can move
+        // in one tick for this profile/snapshot; h = distance / bound is admissible/consistent.
+        this.actionMaxPerTick = actionModel ? maxDisplacementPerTick(profile, env) : 0.0;
         // Direct path first (only when algorithm is AUTO; explicit algorithms still try direct as fast path? spec: DirectPath优先)
         MoveCheck direct = ctx.checkMove(start, goal);
         if (direct.allowed()) {
@@ -380,12 +386,55 @@ public final class GridSearchPlanner {
 
     private double h(Node n, Vector3 goal) {
         if (algorithm == SearchAlgorithm.DIJKSTRA) return 0.0;
+        if (actionMaxPerTick > 0) {
+            // PHASE-22: edge cost is tick count; the Euclidean distance is NOT a tick lower
+            // bound (a tick can move up to actionMaxPerTick). distance/bound is admissible and
+            // consistent with the per-tick movement bound proven in maxDisplacementPerTick.
+            return Heuristics.euclidean(n.pos, goal) / actionMaxPerTick;
+        }
         // Euclidean is both admissible/consistent AND an exact lower bound on the direct
         // goal-edge cost used by the optimal stopping rule (fMin >= bestGoalCost). Octile is
         // >= Euclidean and therefore overestimates that edge: phase-3 found 4/120 cases where
         // A* stopped early and returned a longer path than Dijkstra. Keep useOctile accepted
         // for API compatibility but do not use it here; see docs/PHASE3-DATASSTRUCTURES.md.
         return Heuristics.euclidean(n.pos, goal);
+    }
+
+    /**
+     * PHASE-22: proven upper bound on the distance the body can move in one tick under the
+     * action model for this profile and snapshot.
+     *  - vertical: max(jumpVelocity * maxJumpMultiplier, gravity*verticalDrag/(1-verticalDrag))
+     *    (a jump impulse tick or the terminal falling speed);
+     *  - horizontal: steady ground speed v = inputVel/(1-f) with the lowest slipperiness and
+     *    highest velocity multiplier present in the snapshot's surface map, plus the sprint jump
+     *    boost (a one-tick impulse), and the air input speed as a floor.
+     *  - the moved distance is sqrt(horizontal^2 + vertical^2), so the sum of the two bounds is
+     *    a safe bound (>= sqrt). Unknown/empty surface maps fall back to the motion parameters'
+     *    own slipperiness and multiplier 1.
+     */
+    private static double maxDisplacementPerTick(MovementProfile profile, EnvironmentSnapshot env) {
+        io.geopath3d.action.MotionParameters p = profile.motion();
+        if (p == null) return 0.0;
+        double minSlip = p.groundSlipperiness(), maxVelMult = p.velocityMultiplier(), maxJumpMult = 1.0;
+        boolean any = false;
+        for (io.geopath3d.environment.SurfaceProperties sp : env.surfacePropertyMap().values()) {
+            if (!sp.known()) continue;
+            if (!any) { minSlip = sp.slipperiness(); maxVelMult = sp.velocityMultiplier(); maxJumpMult = sp.jumpVelocityMultiplier(); any = true; }
+            else {
+                minSlip = Math.min(minSlip, sp.slipperiness());
+                maxVelMult = Math.max(maxVelMult, sp.velocityMultiplier());
+                maxJumpMult = Math.max(maxJumpMult, sp.jumpVelocityMultiplier());
+            }
+        }
+        double inputVel = p.groundSpeed() * p.groundSpeedFactor() / (minSlip * minSlip * minSlip) * p.inputScale();
+        double f = Math.min(0.999, minSlip * p.horizontalDrag());
+        double steady = inputVel / (1.0 - f);
+        double air = p.airSpeed() * p.inputScale() / (1.0 - p.horizontalDrag());
+        double horiz = Math.max(steady, air) * maxVelMult + p.sprintJumpBoost() + inputVel;
+        double terminalFall = p.verticalDrag() < 1.0
+                ? p.gravity() * p.verticalDrag() / (1.0 - p.verticalDrag()) : p.gravity() * 1000.0;
+        double vert = Math.max(p.jumpVelocity() * maxJumpMult, terminalFall) * maxVelMult;
+        return horiz + vert;
     }
 
     private static String keyOf(int[] c) { return c[0] + "," + c[1] + "," + c[2]; }

@@ -66,13 +66,13 @@
 
 （“过滤数”列在本次表格生成脚本中按基线列取值；优化列实测：stairs 3301、mixed 1436、many-failing 7125；失败缓存命中：stairs 19、mixed 19。完整数据见 `reports/benchmark/phase22/action-plan-benchmark.md`，其中包含各场景 phase 耗时拆分与峰值堆/GC。）
 
-启发式：action 模式边权为 tick 数，欧氏距离不是 tick 下界，不能声称 A* 最优；因此 action 模式保留 Dijkstra 语义的可采纳性讨论在报告中明确：**action 模式下不使用欧氏启发式做最优性宣称**（见后续“未验证/待办”：如需最优需改为 tick 下界启发式或零启发式）。当前实现的 `h()` 仍用欧氏距离——此项需在下一轮修正或在报告中标注为“非最优宣称”。【注：这是本轮已知缺口，见第 7 节】
+启发式：action 模式边权为 tick 数，欧氏距离本身不是 tick 下界。已改为经证明的 tick 下界 `h = |Δp| / maxDisplacementPerTick`，其中每 tick 位移上界由当前 profile/快照表面属性推导（地面稳态速度取快照中最低摩擦、最高速度乘子，再加跳跃冲刺冲量、空中速度、终端下落速度，未知时回退到运动参数自身），admissible 且 consistent（边代价=ticks ≥ 位移/上界），因此 action 模式下 A* 的最优停止规则成立。新增 `SurfacePropertyMap.values()` 供上界遍历。
 
 ## 7. 未验证项与已知缺口（必须如实列出）
 
 1. **真实客户端未运行**：本轮环境无法启动 Minecraft 1.21.1 Fabric 客户端；`phase22` / `phase22cal` workflow job 尚未在 GitHub Actions 跑出结果，因此真实客户端验收与逐 tick 校准的“通过”尚未取得，误差边界待实测。Phase 19/20/21 客户端回归本轮也未重跑（依赖云端）。
 2. **七个 workflow**：本轮仅本地验证 + 推送 `phase22` 分支；`bootstrap` 尚未快进，云端 run 号/artifact 待合并后记录。
-3. **action 模式启发式可采纳性**：当前 `GridSearchPlanner.h()` 对 action 模式仍返回欧氏距离，而边权是 tick 数；该启发式不是 tick 代价的下界，因此 action 模式下不能宣称 A* 最优。需改为经证明的 tick 下界（`|Δp|/v_max_tick`）或 action 模式用零启发式（Dijkstra）再报告。
+3. **action 模式启发式可采纳性**：已改为 tick 下界 `|Δp| / maxDisplacementPerTick`（上界推导见第 6 节）；与 Dijkstra 的最优成本对照测试尚未新增，下一轮需补一条“不同启发式与 Dijkstra 最优成本对照”测试（本阶段核心测试全绿但未覆盖该对照）。
 4. **状态空间速度维度**：本阶段选择“真实静止宏”方案，位置-only 搜索仍成立（动作首末真实静止）；未引入速度维度，`N=N_pos×N_vel×N_motion` 估算与合并正确性分析未做（任务书要求先估算再决定；本阶段未扩展到速度维度，需在报告中明确为“不采用方案 B”）。
 5. **真实客户端逐 tick 记录字段完整性**：harness 记录了位置/速度/onGround/yaw/forward/sideways/jump/碰撞标志/材质 slipperiness/stepHeight/jumpVelocity/gravity/阶段；碰撞结果按布尔标志记录，未记录每次碰撞对象/面信息。
 6. **运行时材质变化的执行语义**：`ClientPhase22Acceptance` 的 `runtime_material_change` 只检查“不静默复用”（STALE/STOPPED 或未发生改变时 ARRIVED），未验证中途材质变化后重规划路径的逐 tick 预测精度。

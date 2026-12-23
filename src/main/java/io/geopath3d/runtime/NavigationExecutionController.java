@@ -470,7 +470,12 @@ public final class NavigationExecutionController {
         if (actionTick == 0) actionRestWaitTicks = 0;
         double distEnd = Math.hypot(end.x() - p.x(), end.z() - p.z());
         double dyEnd = Math.abs(end.y() - p.y());
-        if (p.onGround() && distEnd <= ACTION_END_TOLERANCE && dyEnd <= 0.35 && in.supported()) {
+        // PHASE-22: an action is complete only after ALL its per-tick controls have been issued
+        // (actionTick >= action.ticks()). Its braking tail (reverse input) is part of the action;
+        // declaring arrival early on the position tolerance would drop that tail and leave the
+        // real player short of the action's rest end, breaking the next action's start state.
+        boolean controlsIssued = actionTick >= action.ticks();
+        if (controlsIssued && p.onGround() && distEnd <= ACTION_END_TOLERANCE && dyEnd <= 0.35 && in.supported()) {
             segmentIndex++;
             waypointIndex = segmentIndex + 1;
             currentAction = null;

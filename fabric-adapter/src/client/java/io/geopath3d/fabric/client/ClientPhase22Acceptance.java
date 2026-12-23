@@ -226,6 +226,16 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
                             source, live, collection.coverage(), collection.contentRevision());
                     event("start=" + ok + " " + execution.status() + " kinds=" + plannedKinds
                             + " goal=" + fmt(plannedPath.goal().x(), plannedPath.goal().y(), plannedPath.goal().z()));
+                    int si = 0;
+                    for (PathSegment seg : accepted.path().segments()) {
+                        if (seg.hasAction()) {
+                            var a = seg.action();
+                            event("  seg" + si + " " + a.kind() + " ticks=" + a.ticks() + " start="
+                                    + fmt(a.start().x(), a.start().y(), a.start().z()) + " end="
+                                    + fmt(a.end().x(), a.end().y(), a.end().z()));
+                        }
+                        si++;
+                    }
                     if (!ok) { failScenario(client, "start-rejected"); return; }
                     execTicks = 0;
                     lastX = client.player.getX(); lastY = client.player.getY(); lastZ = client.player.getZ();
@@ -258,6 +268,12 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
             default -> { }
         }
         boolean active = execution.tick(player, world);
+        if (execTicks <= 4 || execution.state() != NavigationExecutionController.State.RUNNING) {
+            event("  t=" + execTicks + " state=" + execution.state() + " pos="
+                    + fmt(player.getX(), player.getY(), player.getZ()) + " vx=" + round(player.getVelocity().x)
+                    + " vy=" + round(player.getVelocity().y) + " vz=" + round(player.getVelocity().z)
+                    + " og=" + player.isOnGround() + " note=" + execution.status());
+        }
         double step = Math.hypot(player.getX() - lastX, player.getZ() - lastZ);
         if (step > maxStepPerTick && step < 4.0) maxStepPerTick = step;
         lastX = player.getX(); lastY = player.getY(); lastZ = player.getZ();

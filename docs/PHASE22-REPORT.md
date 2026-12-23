@@ -4,7 +4,7 @@
 
 ## 0. 结论速览
 
-- 本地核心测试：**388 个测试，388 成功，0 失败**（旧 344 + 新增 44；`javac -Xmx512m` + junit-console 实跑）。
+- 本地核心测试：**392 个测试，392 成功，0 失败**（旧 344 + 新增 48；`javac -Xmx512m` + junit-console 实跑）。
 - Fabric 适配器：主适配器 + 客户端源码 `javac` 编译通过（`/tmp/fa-build.sh`，真实 1.21.1 yarn 映射与 Fabric API jar）；Fabric 无客户端单元测试 12 个通过（`Phase22SafeFailTest`、`Phase22AutoJumpLifecycleTest`、`AdapterContractTest`）。
 - 真实客户端：Phase 22 的 7 个验收场景（`ClientPhase22Acceptance`）和 10 个逐 tick 校准场景（`ClientPhase22Calibration`）已实现并接入 workflow job `phase22` / `phase22cal`；**本轮本地无法启动 Minecraft 客户端，云端运行结果尚未取得**（见第 6 节未验证项）。
 - 性能：7 场景基准，5 预热 + 30 正式，P99 因正式样本 30 < 100 未报告（按任务书规则）。优化前后见第 5 节。
@@ -54,17 +54,17 @@
 
 新增 `ActionStats` / `SearchStatistics` 计数与计时：generated/accepted/rejected、WALK/JUMP/FALL 尝试、模拟 tick、验证 tick、碰撞查询、成功/失败缓存命中、候选过滤数、Open 峰值、节点总数、耗时拆分 `T_plan = T_candidate + T_sim + T_verify + T_search + T_reconstruct`、峰值堆与 GC。基准 `ActionPlanBenchmark`（`./gradlew benchmarkPhase22`），7 场景，5 预热 + 30 正式，同世界/起终点/预算/参数，每个场景只计规划本身（世界构建与快照在计时外）。优化项：候选目标支撑预过滤（先查已有 `SupportSurfaceIndex` 再做精确支撑检查，未知区域不过滤）、请求级失败边缓存（key 含 snapshot revision）、成功缓存命中路径、每生成器复用 `SupportModel`。安全标准不变：所有被接受动作仍由生成器生成并由验证器独立重放。
 
-| 场景 | 基线P50ms | 优化P50ms | 基线P95ms | 优化P95ms | 基线模拟tick | 优化模拟tick | 过滤数 | 失败缓存命中 |
+| 场景 | 基线P50ms | 优化P50ms | 基线P95ms | 优化P95ms | 基线模拟tick | 优化模拟tick | 优化过滤数 | 优化失败缓存命中 |
 |---|---|---|---|---|---|---|---|---|
-| flat | 2.94 | 0.36 | 6.21 | 0.69 | 34 | 34 | 0 | 0.0 |
-| obstacle | 2.40 | 0.35 | 3.35 | 0.61 | 34 | 34 | 0 | 0.0 |
-| stairs | 244.38 | 233.38 | 273.65 | 251.97 | 83835 | 30163 | 0 | 0.0 |
-| jump | 0.24 | 0.19 | 0.32 | 0.24 | 19 | 19 | 0 | 0.0 |
-| mixed | 94.21 | 68.91 | 119.07 | 97.40 | 38680 | 12691 | 0 | 0.0 |
-| nopath | 243.27 | 113.01 | 292.92 | 143.32 | 0 | 0 | 0 | 0.0 |
-| many-failing | 647.16 | 278.01 | 724.43 | 324.50 | 189592 | 39890 | 0 | 0.0 |
+| flat | 1.79 | 0.39 | 3.31 | 0.55 | 34 | 34 | 0 | 0.0 |
+| obstacle | 1.56 | 0.43 | 5.41 | 0.58 | 34 | 34 | 0 | 0.0 |
+| stairs | 333.85 | 294.92 | 393.43 | 368.00 | 114856 | 37322 | 4777 | 19.0 |
+| jump | 0.28 | 0.21 | 0.34 | 0.30 | 19 | 19 | 0 | 0.0 |
+| mixed | 164.26 | 115.87 | 185.59 | 145.50 | 61667 | 18467 | 2416 | 19.0 |
+| nopath | 254.85 | 108.21 | 271.62 | 155.51 | 0 | 0 | 0 | 0.0 |
+| many-failing | 752.89 | 307.80 | 811.53 | 327.96 | 205122 | 43500 | 7593 | 0.0 |
 
-（“过滤数”列在本次表格生成脚本中按基线列取值；优化列实测：stairs 3301、mixed 1436、many-failing 7125；失败缓存命中：stairs 19、mixed 19。完整数据见 `reports/benchmark/phase22/action-plan-benchmark.md`，其中包含各场景 phase 耗时拆分与峰值堆/GC。）
+（完整数据见 `reports/benchmark/phase22/action-plan-benchmark.md`，包含各场景 phase 耗时拆分、峰值堆与 GC；上表为本轮最终重跑数据，不同轮次间绝对耗时有波动，基线/优化在同一轮内对比。）
 
 启发式：action 模式边权为 tick 数，欧氏距离本身不是 tick 下界。已改为经证明的 tick 下界 `h = |Δp| / maxDisplacementPerTick`，其中每 tick 位移上界由当前 profile/快照表面属性推导（地面稳态速度取快照中最低摩擦、最高速度乘子，再加跳跃冲刺冲量、空中速度、终端下落速度，未知时回退到运动参数自身），admissible 且 consistent（边代价=ticks ≥ 位移/上界），因此 action 模式下 A* 的最优停止规则成立。新增 `SurfacePropertyMap.values()` 供上界遍历。
 

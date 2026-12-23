@@ -79,6 +79,16 @@ public final class AABB {
     public AABB translate(Vector3 t) { return new AABB(min.add(t), max.add(t)); }
     public AABB translate(double dx, double dy, double dz) { return new AABB(min.add(dx, dy, dz), max.add(dx, dy, dz)); }
 
+    /** Stretch the box by a signed vector (min -= negative, max += positive), like vanilla Box.stretch. */
+    public AABB stretch(double dx, double dy, double dz) {
+        double minX = dx < 0 ? minX() + dx : minX(), maxX = dx > 0 ? maxX() + dx : maxX();
+        double minY = dy < 0 ? minY() + dy : minY(), maxY = dy > 0 ? maxY() + dy : maxY();
+        double minZ = dz < 0 ? minZ() + dz : minZ(), maxZ = dz > 0 ? maxZ() + dz : maxZ();
+        return AABB.of(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    public AABB stretch(Vector3 v) { return stretch(v.x(), v.y(), v.z()); }
+
     public AABB expand(double amount) {
         if (amount < 0) throw new IllegalArgumentException("expand amount must be >= 0");
         return new AABB(min.subtract(new Vector3(amount, amount, amount)), max.add(new Vector3(amount, amount, amount)));

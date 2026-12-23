@@ -1,5 +1,6 @@
 package io.geopath3d.validation;
 
+import io.geopath3d.action.ActionTrajectoryVerifier;
 import io.geopath3d.collision.CollisionResult;
 import io.geopath3d.collision.ContactPolicy;
 import io.geopath3d.collision.ContinuousCollisionDetector;
@@ -90,6 +91,21 @@ public final class PathValidator {
             Vector3 from = seg.start();
             Vector3 to = seg.end();
             Vector3 delta = to.subtract(from);
+            if (seg.action() != null) {
+                // PHASE-21: action segments are verified by the action trajectory verifier
+                // (per-tick swept collisions in resolution order, headroom, support, boundary).
+                if (profile.motion() == null) {
+                    failures.add("segment " + i + " has an action but the profile has no motion parameters");
+                    continue;
+                }
+                ActionTrajectoryVerifier.Result ar = new ActionTrajectoryVerifier(world, profile, policy).verify(seg.action());
+                if (ar.status() == ActionTrajectoryVerifier.Status.UNSUPPORTED) {
+                    failures.add("segment " + i + " action verification unsupported: " + ar.reason());
+                } else if (!ar.valid()) {
+                    failures.add("segment " + i + " action invalid: " + ar.reason());
+                }
+                continue;
+            }
             if (!segmentAllowed(profile, delta)) {
                 failures.add("segment " + i + " violates movement constraints: " + delta);
             }

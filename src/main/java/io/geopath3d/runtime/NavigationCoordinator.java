@@ -85,6 +85,19 @@ public final class NavigationCoordinator {
     public CompletableFuture<Result> submit(IncrementalSnapshotCollector collected,
                                             PlayerState player, Vector3 goal,
                                             double gridResolution, SearchBudget budget) {
+        return submit(collected, player, goal, gridResolution, budget, null);
+    }
+
+    /**
+     * PHASE-21: same as {@link #submit(IncrementalSnapshotCollector, PlayerState, Vector3,
+     * double, SearchBudget)} with caller-supplied per-tick motion parameters. When motion is
+     * null the planner keeps the earlier straight-line behaviour; when present the planner uses
+     * the unified action model (WALK/STEP_UP/STEP_DOWN/JUMP/FALL) with validated trajectories.
+     */
+    public CompletableFuture<Result> submit(IncrementalSnapshotCollector collected,
+                                            PlayerState player, Vector3 goal,
+                                            double gridResolution, SearchBudget budget,
+                                            io.geopath3d.action.MotionParameters motion) {
         if (collected == null || player == null || goal == null)
             throw new IllegalArgumentException("collected snapshot, player and goal required");
         if (!collected.isComplete())
@@ -111,7 +124,7 @@ public final class NavigationCoordinator {
         RegionVersion versionToken = collected.completedVersion();
         IncrementalSnapshotCollector.SnapshotResult snap = collected.build();
         EnvironmentSnapshot env = withUnknownBlockers(snap.snapshot(), snap.coverage());
-        MovementProfile profile = MinecraftPlayerProfiles.fromState(player);
+        MovementProfile profile = MinecraftPlayerProfiles.fromState(player, motion);
         Object worldToken = collected.worldToken();
         String dim = collected.dimension();
         long revision = snap.revision();

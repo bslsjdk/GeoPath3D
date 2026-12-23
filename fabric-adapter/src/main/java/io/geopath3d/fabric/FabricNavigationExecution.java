@@ -125,9 +125,10 @@ public final class FabricNavigationExecution {
         long since = controller.handle() == null ? startVersion.environmentVersion()
                 : controller.handle().regionVersion().environmentVersion();
         var range = source.changesBetween(since);
+        var vel = player.getVelocity();
         var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
                 live, frontBlocked, supported, covOk, manual, System.nanoTime(),
-                range.changes(), range.complete(), range));
+                range.changes(), range.complete(), range, vel.x, vel.y, vel.z));
         lastStatus = out.note();
         if (out.state() == NavigationExecutionController.State.STALE) {
             String diff = liveDiff();
@@ -135,7 +136,7 @@ public final class FabricNavigationExecution {
         }
         if (out.state() == NavigationExecutionController.State.RUNNING && !out.releaseInput()) {
             input.setYaw(player, out.yawDegrees());
-            input.apply(out.forward(), out.sideways());
+            input.apply(out.forward(), out.sideways(), out.jump());
         } else {
             input.release();
             // PAUSED: the caller may revalidate and resume; other terminal states end here.
@@ -235,7 +236,12 @@ public final class FabricNavigationExecution {
     /** Chunks intersecting the path polyline expanded by the player half-width + margin. */
     private static java.util.Set<ChunkKey> pathChunks(Path path, RegionVersion base) {
         java.util.Set<ChunkKey> keys = new java.util.LinkedHashSet<>();
-        java.util.List<Vector3> pts = path.waypoints();
+        java.util.List<Vector3> pts = new java.util.ArrayList<>(path.waypoints());
+        // PHASE-21: cover the full per-tick action trajectories (jump/fall arcs), not only the
+        // waypoint polyline, so an unrelated change under the arc still stales the execution.
+        for (io.geopath3d.path.PathSegment seg : path.segments()) {
+            if (seg.hasAction()) pts.addAll(seg.action().trajectory().positions());
+        }
         for (int i = 0; i + 1 < pts.size(); i++) {
             Vector3 a = pts.get(i), b = pts.get(i + 1);
             int x0 = (int) Math.floor(Math.min(a.x(), b.x()) - 1.0);
@@ -266,12 +272,24 @@ public final class FabricNavigationExecution {
             var state = w.getBlockState(pos);
             var shape = state.getCollisionShape(w, pos, net.minecraft.block.ShapeContext.of(player));
             if (!shape.isEmpty()) {
-                var nb = shape.getBoundingBox().offset(pos);
-                if (nb.intersects(probe)) return true;
+                // PHASE-21: real collision sub-shapes, never the block's enclosing box.
+                // getBoundingBox() of a stair/slab/fence would report a false block.
+                if (intersectsAnySubBox(shape, pos, probe)) return true;
             }
         }
         return false;
     }
+    /** True when any real collision sub-box of {@code shape} (offset by pos) intersects probe. */
+    private static boolean intersectsAnySubBox(net.minecraft.util.shape.VoxelShape shape,
+                                               BlockPos pos, net.minecraft.util.math.Box probe) {
+        final boolean[] hit = {false};
+        shape.forEachBox((minX, minY, minZ, maxX, maxY, maxZ) -> {
+            var sub = new net.minecraft.util.math.Box(minX, minY, minZ, maxX, maxY, maxZ).offset(pos);
+            if (sub.intersects(probe)) hit[0] = true;
+        });
+        return hit[0];
+    }
+
     /**
      * Ground support check: a collision surface just below the player's feet.
      * PHASE-20: uses the real per-block collision shapes and the core SupportModel (sub-boxes

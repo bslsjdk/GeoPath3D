@@ -16,7 +16,7 @@ public final class MinecraftPlayerProfiles {
 
     private MinecraftPlayerProfiles() {}
 
-    /** Standing player ground profile. */
+    /** Standing player ground profile (no motion parameters: earlier straight-line behaviour). */
     public static MovementProfile standing() {
         return MovementProfile.builder("minecraft_player",
                         new BoxShape(AABB.of(-WIDTH / 2, 0, -WIDTH / 2, WIDTH / 2, HEIGHT, WIDTH / 2)))
@@ -28,18 +28,45 @@ public final class MinecraftPlayerProfiles {
                 .build();
     }
 
+    /**
+     * PHASE-21: standing profile with per-tick motion parameters supplied by the caller (the
+     * Fabric adapter reads the real attributes/slipperiness from the live player and world).
+     */
+    public static MovementProfile standing(io.geopath3d.action.MotionParameters motion) {
+        if (motion == null) return standing();
+        return MovementProfile.builder("minecraft_player",
+                        new BoxShape(AABB.of(-WIDTH / 2, 0, -WIDTH / 2, WIDTH / 2, HEIGHT, WIDTH / 2)))
+                .maxHorizontalStep(0.5)
+                .maxUpStep(motion.stepHeight())
+                .maxDownStep(3.0)
+                .requiresGroundSupport(true)
+                .groundSupportProbe(0.05)
+                .motion(motion)
+                .build();
+    }
+
     /** Profile from a real captured player state; rejects unsupported motion environments. */
     public static MovementProfile fromState(PlayerState state) {
+        return fromState(state, null);
+    }
+
+    /**
+     * PHASE-21: profile from a real player state with caller-supplied motion parameters.
+     * When motion is null the profile keeps the earlier straight-line behaviour.
+     */
+    public static MovementProfile fromState(PlayerState state, io.geopath3d.action.MotionParameters motion) {
         if (state == null) throw new IllegalArgumentException("player state required");
         if (!state.groundNavigationEligible())
             throw new IllegalArgumentException("player state is not eligible for ground navigation: "
                     + "onGround=" + state.onGround() + " inWater=" + state.inWater()
                     + " inLava=" + state.inLava() + " flying=" + state.flying()
                     + " swimming=" + state.swimming() + " passenger=" + state.passenger());
-        return MovementProfile.builder("minecraft_player",
+        MovementProfile.Builder b = MovementProfile.builder("minecraft_player",
                         new BoxShape(AABB.of(-state.width() / 2, 0, -state.width() / 2,
                                 state.width() / 2, state.height(), state.width() / 2)))
-                .maxHorizontalStep(0.5).maxUpStep(0.6).maxDownStep(3.0)
-                .requiresGroundSupport(true).groundSupportProbe(0.05).build();
+                .maxHorizontalStep(0.5).maxUpStep(motion == null ? 0.6 : motion.stepHeight()).maxDownStep(3.0)
+                .requiresGroundSupport(true).groundSupportProbe(0.05);
+        if (motion != null) b.motion(motion);
+        return b.build();
     }
 }

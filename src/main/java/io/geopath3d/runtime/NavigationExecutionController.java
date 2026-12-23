@@ -58,7 +58,25 @@ public final class NavigationExecutionController {
                         boolean coverageValid, boolean manualTakeover, long nowNanos,
                         java.util.List<WorldStateSource.BlockChange> changes,
                         boolean changeTrackingComplete,
-                        WorldStateSource.ChangeRange changeRange) {
+                        WorldStateSource.ChangeRange changeRange,
+                        double velocityX, double velocityY, double velocityZ) {
+        /** Compatibility constructor: no measured velocity (treated as unknown/zero). */
+        public Input(PlayerState player, Object worldToken, String dimension,
+                     RegionVersion regionVersion, boolean frontBlocked, boolean supported,
+                     boolean coverageValid, boolean manualTakeover, long nowNanos,
+                     java.util.List<WorldStateSource.BlockChange> changes,
+                     boolean changeTrackingComplete,
+                     WorldStateSource.ChangeRange changeRange) {
+            this(player, worldToken, dimension, regionVersion, frontBlocked, supported,
+                    coverageValid, manualTakeover, nowNanos, changes, changeTrackingComplete, changeRange,
+                    0, 0, 0);
+        }
+        /** PHASE-21: real player velocity for action-phase feedback. */
+        public Input withVelocity(double vx, double vy, double vz) {
+            return new Input(player, worldToken, dimension, regionVersion, frontBlocked, supported,
+                    coverageValid, manualTakeover, nowNanos, changes, changeTrackingComplete, changeRange,
+                    vx, vy, vz);
+        }
         public Input(PlayerState player, Object worldToken, String dimension,
                      RegionVersion regionVersion, boolean frontBlocked, boolean supported,
                      boolean coverageValid, boolean manualTakeover, long nowNanos) {
@@ -76,9 +94,20 @@ public final class NavigationExecutionController {
         }
     }
 
+    /** Action execution phase exposed to the input adapter. */
+    public enum ActionPhase { NONE, PREP, JUMP_WINDOW, ASCENDING, DESCENDING, LANDING }
+
     /** Per-tick movement intent. When state != RUNNING, forward/sideways are 0. */
     public record Output(State state, double forward, double sideways, float yawDegrees,
-                         Vector3 waypoint, int waypointIndex, boolean releaseInput, String note) {}
+                         Vector3 waypoint, int waypointIndex, boolean releaseInput, String note,
+                         boolean jump, ActionPhase actionPhase, String actionKind) {
+        /** PHASE-19/20 compatibility constructor (no action). */
+        public Output(State state, double forward, double sideways, float yawDegrees,
+                      Vector3 waypoint, int waypointIndex, boolean releaseInput, String note) {
+            this(state, forward, sideways, yawDegrees, waypoint, waypointIndex, releaseInput, note,
+                    false, ActionPhase.NONE, null);
+        }
+    }
 
     // Tunable control parameters (measured defaults; see docs/PHASE19-REPORT.md).
     private double waypointRadius = 0.35;      // horizontal arrival radius for intermediate waypoints
@@ -103,6 +132,19 @@ public final class NavigationExecutionController {
     private float yaw = Float.NaN;
     private PlayerState lastPlayer;
     private int offPathTicks, stuckCounter, ticksSinceProgress;
+    // PHASE-21: action execution state for the current segment
+    private int segmentIndex;
+    private io.geopath3d.action.Action currentAction;
+    private int actionTick;
+    private boolean actionJumpIssued, actionLeftGround, actionLandingChecked;
+    private int actionFailTicks;
+    private boolean actionJumpEnabled = true;
+    private static final int JUMP_WINDOW_MAX_TICKS = 3;
+    private static final int ACTION_DEVIATION_FAIL_TICKS = 12;
+    private static final int ACTION_OVERRUN_TICKS = 20;
+    private static final double ACTION_DEVIATION_TOLERANCE = 0.9;
+    private static final double ACTION_START_TOLERANCE = 0.6;
+    private static final double ACTION_END_TOLERANCE = 0.5;
     private double progressAnchorX, progressAnchorZ;
     private String lastNote = "";
 
@@ -142,6 +184,11 @@ public final class NavigationExecutionController {
         offPathTicks = 0; stuckCounter = 0; ticksSinceProgress = 0;
         lastPlayer = null;
         progressAnchorX = Double.NaN; progressAnchorZ = Double.NaN;
+        segmentIndex = 0;
+        currentAction = null;
+        actionTick = 0;
+        actionJumpIssued = false; actionLeftGround = false; actionLandingChecked = false;
+        actionFailTicks = 0;
         state = State.READY;
         lastNote = "ready";
     }
@@ -244,9 +291,20 @@ public final class NavigationExecutionController {
             fail(State.STALE, "coverage invalid");
             return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
         }
+        boolean actionPath = hasActions();
         if (!p.groundNavigationEligible()) {
-            fail(State.FAILED, "player state not eligible for ground navigation");
-            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+            // PHASE-21: an in-flight jump/fall action is legitimately airborne; other motion
+            // environments (water, lava, flying, swimming, vehicles) are still rejected.
+            boolean actionAirborne = currentAction != null && actionTick < currentAction.trajectory().samples().size()
+                    && !currentAction.trajectory().samples().get(Math.min(actionTick, currentAction.ticks())).onGround();
+            boolean allowedAirborne = actionPath && currentAction != null
+                    && (currentAction.kind() == io.geopath3d.action.ActionKind.JUMP
+                    || currentAction.kind() == io.geopath3d.action.ActionKind.FALL || actionAirborne)
+                    && !p.inWater() && !p.inLava() && !p.flying() && !p.swimming() && !p.passenger();
+            if (!allowedAirborne) {
+                fail(State.FAILED, "player state not eligible for ground navigation");
+                return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+            }
         }
         if (in.manualTakeover()) {
             fail(State.STOPPED, "manual takeover");
@@ -256,6 +314,7 @@ public final class NavigationExecutionController {
             return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
         }
         if (state == State.READY) state = State.RUNNING;
+        if (actionPath) return tickAction(in, p);
 
         // ---- actual displacement feedback ----
         double dx = 0, dz = 0;
@@ -341,6 +400,131 @@ public final class NavigationExecutionController {
         lastNote = "running";
         lastPlayer = p;
         return new Output(state, forward, 0, yaw, wp, waypointIndex, false, lastNote);
+    }
+
+    private boolean hasActions() {
+        if (handle == null) return false;
+        for (PathSegment s : handle.path().segments()) if (s.hasAction()) return true;
+        return false;
+    }
+
+    /**
+     * PHASE-21: executes one action segment per tick. The controller never moves the player:
+     * it emits the same input the action was generated with (yaw, forward, a single jump tick
+     * in the jump window) and observes the REAL player position/velocity/onGround to confirm
+     * the jump launch, the flight and the landing. Drift beyond tolerance or a missed jump
+     * window fails safely; the caller releases all input on every non-RUNNING state.
+     */
+    private Output tickAction(Input in, PlayerState p) {
+        List<PathSegment> segs = handle.path().segments();
+        if (segmentIndex >= segs.size()) {
+            state = State.ARRIVED; lastForward = 0; lastSideways = 0; lastNote = "arrived at goal";
+            lastPlayer = p;
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+        }
+        PathSegment seg = segs.get(segmentIndex);
+        io.geopath3d.action.Action action = seg.action();
+        if (action == null) { fail(State.FAILED, "segment " + segmentIndex + " has no action"); return out(); }
+        if (action != currentAction) { currentAction = action; actionTick = 0; actionJumpIssued = false;
+            actionLeftGround = false; actionLandingChecked = false; actionFailTicks = 0; }
+
+        Vector3 end = action.end();
+        Vector3 start = action.start();
+        double distStart = Math.hypot(start.x() - p.x(), start.z() - p.z());
+        double dyStart = Math.abs(start.y() - p.y());
+        if (actionTick == 0 && (distStart > ACTION_START_TOLERANCE || dyStart > 0.5)) {
+            fail(State.FAILED, "action start mismatch: dist=" + round(distStart) + " dy=" + round(dyStart));
+            return out();
+        }
+        double distEnd = Math.hypot(end.x() - p.x(), end.z() - p.z());
+        double dyEnd = Math.abs(end.y() - p.y());
+        if (p.onGround() && distEnd <= ACTION_END_TOLERANCE && dyEnd <= 0.35 && in.supported()) {
+            segmentIndex++;
+            waypointIndex = segmentIndex + 1;
+            currentAction = null;
+            actionTick = 0;
+            lastPlayer = p;
+            if (segmentIndex >= segs.size()) {
+                state = State.ARRIVED; lastForward = 0; lastSideways = 0; lastNote = "arrived at goal";
+                return out();
+            }
+            lastNote = "action " + segs.get(segmentIndex).action().kind() + " ready";
+            return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, false, lastNote,
+                    false, ActionPhase.PREP, segs.get(segmentIndex).action().kind().name());
+        }
+
+        float actionYaw = parseFloat(action.params().get("yaw"), yaw);
+        double forward = parseDouble(action.params().get("forward"), 1.0);
+        if (Float.isNaN(yaw)) yaw = actionYaw;
+        else yaw = approachAngle(yaw, actionYaw, maxTurnRateDegreesPerTick);
+
+        boolean jump = false;
+        ActionPhase phase = ActionPhase.NONE;
+        boolean jumpOrFall = action.kind() == io.geopath3d.action.ActionKind.JUMP
+                || action.kind() == io.geopath3d.action.ActionKind.FALL;
+        if (action.kind() == io.geopath3d.action.ActionKind.JUMP && actionTick == 0) {
+            jump = true;
+            actionJumpIssued = true;
+            phase = ActionPhase.JUMP_WINDOW;
+        } else if (jumpOrFall) {
+            if (!p.onGround()) {
+                actionLeftGround = true;
+                phase = in.velocityY() > 0.0 ? ActionPhase.ASCENDING : ActionPhase.DESCENDING;
+            } else if (actionLeftGround) {
+                phase = ActionPhase.LANDING;
+            } else {
+                phase = actionJumpIssued ? ActionPhase.JUMP_WINDOW : ActionPhase.PREP;
+                if (actionJumpIssued && actionTick > JUMP_WINDOW_MAX_TICKS && !actionLeftGround) {
+                    fail(State.FAILED, "jump did not launch within the jump window");
+                    return out();
+                }
+            }
+        } else {
+            phase = p.y() > end.y() + 0.05 ? ActionPhase.DESCENDING : ActionPhase.NONE;
+        }
+
+        // deviation against the validated action trajectory (the flight arc, not a straight line)
+        double deviation = distanceToAction(action, p.x(), p.y(), p.z());
+        if (deviation > ACTION_DEVIATION_TOLERANCE) {
+            actionFailTicks++;
+            if (actionFailTicks >= ACTION_DEVIATION_FAIL_TICKS) {
+                fail(State.FAILED, "action trajectory deviation=" + round(deviation));
+                return out();
+            }
+        } else {
+            actionFailTicks = 0;
+        }
+        if (actionTick > action.ticks() + ACTION_OVERRUN_TICKS) {
+            fail(State.FAILED, "action " + action.kind() + " exceeded its trajectory by "
+                    + ACTION_OVERRUN_TICKS + " ticks");
+            return out();
+        }
+        actionTick++;
+        lastForward = forward; lastSideways = 0;
+        lastPlayer = p;
+        lastNote = "action " + action.kind() + " tick " + actionTick + "/" + action.ticks();
+        return new Output(state, forward, 0, yaw, end, waypointIndex, false, lastNote,
+                jump, phase, action.kind().name());
+    }
+
+    private Output out() {
+        return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote,
+                false, ActionPhase.NONE, currentAction == null ? null : currentAction.kind().name());
+    }
+
+    private static float parseFloat(String s, float fallback) {
+        if (s == null) return fallback;
+        try { return Float.parseFloat(s); } catch (NumberFormatException e) { return fallback; }
+    }
+
+    private static double parseDouble(String s, double fallback) {
+        if (s == null) return fallback;
+        try { return Double.parseDouble(s); } catch (NumberFormatException e) { return fallback; }
+    }
+
+    private static double distanceToAction(io.geopath3d.action.Action action, double x, double y, double z) {
+        List<Vector3> pts = action.trajectory().positions();
+        return distanceToPolyline(pts, x, y, z);
     }
 
     private static float approachAngle(float current, float target, float maxStep) {

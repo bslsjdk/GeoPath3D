@@ -35,6 +35,7 @@ public final class FabricNavigationService {
     private final NavigationCoordinator coordinator = new NavigationCoordinator(executor);
     private volatile FabricWorldStateSource source;
     private volatile ClientWorld boundWorld;
+    private volatile ClientPlayerEntity lastPlayer;
     private volatile String dimension;
     private volatile long lastSnapshotRevision = Long.MIN_VALUE;
 
@@ -49,6 +50,7 @@ public final class FabricNavigationService {
         if (source == null || player == null) throw new IllegalArgumentException("source and player required");
         this.source = source;
         this.boundWorld = source.world();
+        this.lastPlayer = player;
         this.dimension = String.valueOf(source.world().getRegistryKey());
         coordinator.bindWorld(source.world(), this.dimension);
         FabricWorldSnapshotService svc = new FabricWorldSnapshotService(source, minX, minY, minZ,
@@ -74,7 +76,18 @@ public final class FabricNavigationService {
             return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
                     null, "player state not eligible for ground navigation", 0, 0, 0, false, false, null));
         lastSnapshotRevision = collected.contentRevision();
-        return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget)
+        // PHASE-21: per-tick motion parameters read from the live player/world when available.
+        io.geopath3d.action.MotionParameters motion = null;
+        ClientPlayerEntity live = lastPlayer;
+        ClientWorld world = boundWorld;
+        if (live != null && world != null) {
+            try {
+                motion = MinecraftMotionParameters.fromPlayer(live, world);
+            } catch (RuntimeException e) {
+                motion = null; // fall back to earlier straight-line behaviour, never crash planning
+            }
+        }
+        return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget, motion)
                 .thenApply(r -> new Result(r.requestId(), r.status(), r.path(), r.note(),
                         r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),
                         r.geometryValid(), r.coverageComplete(), r.regionVersion()));

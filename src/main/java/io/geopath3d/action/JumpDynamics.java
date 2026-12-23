@@ -1,0 +1,384 @@
+package io.geopath3d.action;
+
+import io.geopath3d.environment.CollisionObject;
+import io.geopath3d.environment.CollisionWorld;
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.geometry.BoxShape;
+import io.geopath3d.geometry.CompoundShape;
+import io.geopath3d.geometry.Shape3D;
+import io.geopath3d.math.Transform3D;
+import io.geopath3d.math.Vector3;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * PHASE-21: per-tick discrete movement dynamics, Minecraft-free.
+ *
+ * The update order follows the observed vanilla 1.21.1 chain (LivingEntity.tickMovement ->
+ * travel -> Entity.move). Everything is parameterised by {@link MotionParameters}; no game
+ * constant is hardcoded here.
+ *
+ *   1. velocity components with |v| &lt; zeroThreshold are set to 0 (vanilla 0.003),
+ *   2. when jumping && onGround: vy = jumpVelocity; sprinting adds the horizontal jump boost,
+ *   3. friction f = onGround ? slipperiness*horizontalDrag : horizontalDrag,
+ *      speed = onGround ? groundSpeed*groundSpeedFactor/(f^3) : (sprint ? sprintAirSpeed : airSpeed),
+ *      velocity += movementInputToVelocity(input, speed, yaw),
+ *   4. move: resolve collisions Y, then the larger horizontal axis, then the other one; the
+ *      vanilla auto-step tries collision heights within stepHeight that increase the horizontal
+ *      displacement; blocked horizontal velocity components are zeroed, y is left untouched,
+ *   5. vy -= gravity, velocity = (vx*f, vy*verticalDrag, vz*f), velocity *= velocityMultiplier.
+ *
+ * Collision shapes are axis-aligned boxes: a BoxShape (translation only) or the child boxes of
+ * a CompoundShape (translation only). Any other shape/rotation yields UNSUPPORTED, never a
+ * silent pass.
+ */
+public final class JumpDynamics {
+    private static final double EPS = 1e-7;
+
+    private JumpDynamics() {}
+
+    /** Complete per-tick state of a body (feet reference point). */
+    public record State(Vector3 position, Vector3 velocity, boolean onGround, float yawDegrees, boolean sprinting) {
+        public State {
+            if (position == null || velocity == null) throw new IllegalArgumentException("position/velocity required");
+        }
+        public static State grounded(Vector3 position) {
+            return new State(position, Vector3.ZERO, true, 0f, false);
+        }
+        public State withYaw(float yaw) { return new State(position, velocity, onGround, yaw, sprinting); }
+        public State withSprinting(boolean s) { return new State(position, velocity, onGround, yawDegrees, s); }
+    }
+
+    /** Per-tick movement input; forward/sideways in [-1,1], jumping is a one-tick button press. */
+    public record TickInput(double forward, double sideways, boolean jumping) {
+        public static final TickInput NONE = new TickInput(0, 0, false);
+        public static final TickInput JUMP = new TickInput(0, 0, true);
+        public static final TickInput FORWARD = new TickInput(1, 0, false);
+        public TickInput withJumping(boolean j) { return new TickInput(forward, sideways, j); }
+    }
+
+    /** One simulation step. */
+    public record StepResult(State state, Vector3 requestedDelta, Vector3 adjustedDelta,
+                             boolean hitX, boolean hitZ, boolean groundCollision, boolean steppedUp,
+                             boolean supported, String reason) {
+        public boolean ok() { return supported; }
+        public static StepResult unsupported(String reason) {
+            return new StepResult(null, null, null, false, false, false, false, false, reason);
+        }
+    }
+
+    /** Result of simulating an action until a stop condition or limit. */
+    public record Simulation(List<ActionTrajectory.Sample> samples, State state, boolean stopped,
+                             boolean supported, String reason) {}
+
+    /** Stop condition evaluated after each tick. */
+    public interface StopCondition {
+        boolean stop(int tick, State state, boolean leftGround);
+    }
+
+    /** Stops on the first grounded tick after the body left the ground (landing). */
+    public static final StopCondition ON_LANDING = (tick, state, leftGround) -> leftGround && state.onGround();
+
+    /** Stops after {@code ticks} ticks regardless of state. */
+    public static StopCondition afterTicks(int ticks) {
+        return (tick, state, leftGround) -> tick >= ticks;
+    }
+
+    /** Stops on landing, or when the body stays grounded after a tick without leaving the ground. */
+    public static final StopCondition LANDING_OR_REST = (tick, state, leftGround) -> {
+        if (leftGround && state.onGround()) return true;
+        return !leftGround && tick >= 2 && state.onGround();
+    };
+
+    // ------------------------------------------------------------------ step
+
+    public static StepResult step(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
+                                  State state, TickInput input, double maxTicksGuard) {
+        if (p == null || world == null || bodyShape == null || state == null || input == null)
+            throw new IllegalArgumentException("arguments required");
+        AABB localBox = boxOf(bodyShape);
+        if (localBox == null) return StepResult.unsupported("body shape is not an axis-aligned box");
+        if (!(bodyShape instanceof BoxShape)) return StepResult.unsupported("body shape must be a BoxShape");
+        AABB box = localBox.translate(state.position());
+
+        // 1. velocity zero clamp
+        double vx = state.velocity().x(), vy = state.velocity().y(), vz = state.velocity().z();
+        double zt = p.velocityZeroThreshold();
+        if (zt > 0) {
+            if (Math.abs(vx) < zt) vx = 0;
+            if (Math.abs(vy) < zt) vy = 0;
+            if (Math.abs(vz) < zt) vz = 0;
+        }
+        boolean onGround = state.onGround();
+
+        // 2. jump impulse
+        boolean jumped = false;
+        if (input.jumping() && onGround) {
+            vy = p.jumpVelocity();
+            if (state.sprinting() && p.sprintJumpBoost() > 0) {
+                double rad = Math.toRadians(state.yawDegrees());
+                vx += -Math.sin(rad) * p.sprintJumpBoost();
+                vz += Math.cos(rad) * p.sprintJumpBoost();
+            }
+            jumped = true;
+        }
+
+        // 3. friction + input velocity. Vanilla tickMovement multiplies sideways/forward input by
+        // 0.98 before travel; getMovementSpeed(f) divides by slipperiness^3 (f = slipperiness),
+        // while the friction factor after the move is slipperiness*0.91 on ground.
+        double slip = p.groundSlipperiness();
+        double f = onGround ? p.groundFriction() : p.horizontalDrag();
+        double speed;
+        if (onGround) {
+            speed = p.groundSpeed() * p.groundSpeedFactor() / (slip * slip * slip);
+        } else {
+            speed = state.sprinting() ? p.sprintAirSpeed() : p.airSpeed();
+        }
+        double inScale = p.inputScale();
+        Vector3 inputVel = movementInputToVelocity(input.forward() * inScale, input.sideways() * inScale,
+                speed, state.yawDegrees());
+        vx += inputVel.x();
+        vy += inputVel.y();
+        vz += inputVel.z();
+
+        // 4. move with collision resolution
+        Vector3 requested = new Vector3(vx, vy, vz);
+        List<AABB> colliders = new ArrayList<>();
+        String unsupported = collectColliders(world, box.stretch(requested).stretch(0, p.stepHeight(), 0), colliders);
+        if (unsupported != null) return StepResult.unsupported(unsupported);
+
+        MoveResult move = resolve(requested, box, colliders, p.stepHeight(), onGround);
+        if (move == null) return StepResult.unsupported("collision resolution failed");
+        Vector3 adjusted = move.adjusted;
+
+        boolean hitX = Math.abs(requested.x() - adjusted.x()) > 1e-7;
+        boolean hitZ = Math.abs(requested.z() - adjusted.z()) > 1e-7;
+        boolean verticalCollision = Math.abs(requested.y() - adjusted.y()) > 1e-7;
+        // vanilla tests the ORIGINAL delta's y sign for groundCollision
+        boolean groundCollision = verticalCollision && requested.y() < 0;
+
+        // horizontal collision zeroes the corresponding velocity component (pre-move velocity)
+        if (hitX) vx = 0;
+        if (hitZ) vz = 0;
+
+        // 5. gravity, drag, velocity multiplier
+        vy = vy - p.gravity();
+        vx = vx * f;
+        vy = vy * p.verticalDrag();
+        vz = vz * f;
+        double mult = p.velocityMultiplier();
+        vx *= mult; vy *= mult; vz *= mult;
+
+        State next = new State(state.position().add(adjusted), new Vector3(vx, vy, vz),
+                groundCollision, state.yawDegrees(), state.sprinting());
+        return new StepResult(next, requested, adjusted, hitX, hitZ, groundCollision,
+                move.steppedUp, true, null);
+    }
+
+    private static Vector3 movementInputToVelocity(double forward, double sideways, double speed, float yawDegrees) {
+        double lenSq = forward * forward + sideways * sideways;
+        if (lenSq < 1e-7) return Vector3.ZERO;
+        double fwd = forward, side = sideways;
+        if (lenSq > 1.0) {
+            double len = Math.sqrt(lenSq);
+            fwd /= len; side /= len;
+        }
+        fwd *= speed; side *= speed;
+        float rad = (float) Math.toRadians(yawDegrees);
+        double sin = (double) (float) Math.sin(rad);
+        double cos = (double) (float) Math.cos(rad);
+        // vanilla: input vector is (sideways, 0, forward); rotate by yaw
+        return new Vector3(side * cos - fwd * sin, 0.0, fwd * cos + side * sin);
+    }
+
+    // ------------------------------------------------------------------ simulation
+
+    /**
+     * Simulates from {@code start}. Tick 0 is the start state; each tick appends one sample.
+     * The jump input is applied only on the first tick when {@code input.jumping()} is true (a
+     * controlled jump is a single-tick button press; a held button would re-jump after the
+     * cooldown in the game). The simulation stops when {@code stop} is true or maxTicks is reached.
+     */
+    public static Simulation simulate(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
+                                      State start, TickInput input, int maxTicks, StopCondition stop) {
+        if (p == null || world == null || bodyShape == null || start == null || input == null || stop == null)
+            throw new IllegalArgumentException("arguments required");
+        if (maxTicks <= 0) throw new IllegalArgumentException("maxTicks must be > 0");
+        List<ActionTrajectory.Sample> samples = new ArrayList<>();
+        samples.add(new ActionTrajectory.Sample(0, start.position(), start.velocity(), start.onGround()));
+        State s = start;
+        boolean leftGround = !start.onGround();
+        for (int t = 1; t <= maxTicks; t++) {
+            TickInput in = input;
+            if (t > 1 && input.jumping()) in = input.withJumping(false);
+            StepResult r = step(p, world, bodyShape, s, in, maxTicks);
+            if (!r.ok()) return new Simulation(samples, s, false, false, r.reason());
+            s = r.state();
+            if (!s.onGround()) leftGround = true;
+            samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround()));
+            if (stop.stop(t, s, leftGround)) {
+                return new Simulation(samples, s, true, true, null);
+            }
+        }
+        return new Simulation(samples, s, false, true, "max ticks reached");
+    }
+
+    // ------------------------------------------------------------------ collision resolution
+
+    /** AABB of an axis-aligned BoxShape in local frame, or null. */
+    public static AABB boxOf(Shape3D shape) {
+        if (shape instanceof BoxShape b) return b.box();
+        return null;
+    }
+
+    /**
+     * Collects the world-space axis-aligned collision boxes overlapping {@code query}. Returns an
+     * unsupported reason when a collision shape/transform cannot be represented as boxes.
+     */
+    public static String collectColliders(CollisionWorld world, AABB query, List<AABB> out) {
+        for (CollisionObject o : world.queryAabb(query)) {
+            String reason = appendBoxes(o.shape(), o.transform(), out);
+            if (reason != null) return reason;
+        }
+        return null;
+    }
+
+    /** Appends the world-space boxes of a shape; returns an unsupported reason or null. */
+    public static String appendBoxes(Shape3D shape, Transform3D transform, List<AABB> out) {
+        if (shape instanceof CompoundShape c) {
+            for (Shape3D child : c.children()) {
+                String r = appendBoxes(child, transform, out);
+                if (r != null) return r;
+            }
+            return null;
+        }
+        if (!(shape instanceof BoxShape b)) return "unsupported collision shape: " + shape.getClass().getSimpleName();
+        if (!isTranslationOnly(transform)) return "unsupported rotated collision transform";
+        AABB w = b.box().translate(transform.translation());
+        if (w.sizeX() > 0 && w.sizeY() > 0 && w.sizeZ() > 0) out.add(w);
+        return null;
+    }
+
+    public static boolean isTranslationOnly(Transform3D t) {
+        return t.rotation().approxEquals(io.geopath3d.math.Quaternion.IDENTITY, io.geopath3d.math.NumericTolerance.DEFAULT)
+                || Math.abs(t.rotation().w()) >= 1.0 - 1e-9;
+    }
+
+    /** Result of resolving a movement delta against axis-aligned boxes. */
+    public static final class MoveResult {
+        public final Vector3 adjusted;
+        public final boolean steppedUp;
+        MoveResult(Vector3 adjusted, boolean steppedUp) { this.adjusted = adjusted; this.steppedUp = steppedUp; }
+    }
+
+    /**
+     * Vanilla-style collision resolution: Y first, then the larger horizontal axis, then the
+     * other, each axis offsetting the box before the next. Includes auto-step, which is gated by
+     * (groundCollision || onGround) and (hitX || hitZ) exactly like Entity.move.
+     */
+    public static MoveResult resolve(Vector3 delta, AABB box, List<AABB> colliders, double stepHeight, boolean onGround) {
+        Vector3 adjusted = resolveAxes(delta, box, colliders);
+        boolean hitX = Math.abs(delta.x() - adjusted.x()) > 1e-7;
+        boolean hitZ = Math.abs(delta.z() - adjusted.z()) > 1e-7;
+        boolean verticalCollision = Math.abs(delta.y() - adjusted.y()) > 1e-7;
+        boolean groundCollision = verticalCollision && delta.y() < 0;
+
+        if (stepHeight > 0 && (groundCollision || onGround) && (hitX || hitZ)) {
+            AABB box2 = groundCollision ? box.translate(0, adjusted.y(), 0) : box;
+            AABB stretchBox = box2.stretch(delta.x(), stepHeight, delta.z());
+            if (!groundCollision) stretchBox = stretchBox.stretch(0, -9.999999747378752E-6, 0);
+            List<AABB> stepColliders = new ArrayList<>();
+            for (AABB c : colliders) {
+                if (overlapsOpen(stretchBox, c)) stepColliders.add(c);
+            }
+            List<Double> heights = collectStepHeights(box2, stepColliders, stepHeight, (float) adjusted.y());
+            for (double h : heights) {
+                Vector3 adjusted2 = resolveAxes(new Vector3(delta.x(), h, delta.z()), box2, stepColliders);
+                if (adjusted2.horizontalDistanceSquared() > adjusted.horizontalDistanceSquared()) {
+                    double yShift = -(box.minY() - box2.minY());
+                    return new MoveResult(adjusted2.add(0, yShift, 0), true);
+                }
+            }
+        }
+        return new MoveResult(adjusted, false);
+    }
+
+    private static List<Double> collectStepHeights(AABB box2, List<AABB> colliders, double stepHeight, float dy) {
+        List<Double> heights = new ArrayList<>();
+        for (AABB c : colliders) {
+            double[] ys = {c.minY(), c.maxY()};
+            for (double y : ys) {
+                double h = y - box2.minY();
+                if (h <= 0) continue;
+                if ((float) h == dy) continue;
+                if (h > stepHeight) continue;
+                boolean dup = false;
+                for (double e : heights) if (Math.abs(e - h) < 1e-9) { dup = true; break; }
+                if (!dup) heights.add(h);
+            }
+        }
+        heights.sort(Comparator.naturalOrder());
+        return heights;
+    }
+
+    /** Sequential axis resolution identical in order to vanilla adjustMovementForCollisions. */
+    public static Vector3 resolveAxes(Vector3 delta, AABB box, List<AABB> colliders) {
+        double dx = delta.x(), dy = delta.y(), dz = delta.z();
+        AABB cur = box;
+        if (dy != 0) {
+            dy = clipAxis(cur, colliders, 1, dy);
+            if (dy != 0) cur = cur.translate(0, dy, 0);
+        }
+        boolean swap = Math.abs(dx) < Math.abs(dz);
+        if (swap && dz != 0) {
+            dz = clipAxis(cur, colliders, 2, dz);
+            if (dz != 0) cur = cur.translate(0, 0, dz);
+        }
+        if (dx != 0) {
+            dx = clipAxis(cur, colliders, 0, dx);
+            if (!swap && dx != 0) cur = cur.translate(dx, 0, 0);
+        }
+        if (!swap && dz != 0) {
+            dz = clipAxis(cur, colliders, 2, dz);
+        }
+        return new Vector3(dx, dy, dz);
+    }
+
+    /** Clips a single-axis translation against all boxes (vanilla calculateMaxOffset). */
+    private static double clipAxis(AABB box, List<AABB> colliders, int axis, double d) {
+        if (Math.abs(d) < 1e-7) return 0;
+        double result = d;
+        double aMin0 = axis == 0 ? box.minX() : axis == 1 ? box.minY() : box.minZ();
+        double aMax0 = axis == 0 ? box.maxX() : axis == 1 ? box.maxY() : box.maxZ();
+        double bMin0 = axis == 0 ? box.minY() : axis == 1 ? box.minX() : box.minX();
+        double bMax0 = axis == 0 ? box.maxY() : axis == 1 ? box.maxX() : box.maxX();
+        double cMin0 = axis == 0 ? box.minZ() : axis == 1 ? box.minZ() : box.minY();
+        double cMax0 = axis == 0 ? box.maxZ() : axis == 1 ? box.maxZ() : box.maxY();
+        for (AABB b : colliders) {
+            double bMin = axis == 0 ? b.minY() : axis == 1 ? b.minX() : b.minX();
+            double bMax = axis == 0 ? b.maxY() : axis == 1 ? b.maxX() : b.maxX();
+            double cMin = axis == 0 ? b.minZ() : axis == 1 ? b.minZ() : b.minY();
+            double cMax = axis == 0 ? b.maxZ() : axis == 1 ? b.maxZ() : b.maxY();
+            if (!(bMax0 > bMin + EPS && bMin0 < bMax - EPS)) continue;
+            if (!(cMax0 > cMin + EPS && cMin0 < cMax - EPS)) continue;
+            double face = axis == 0 ? b.minX() : axis == 1 ? b.minY() : b.minZ();
+            double faceMax = axis == 0 ? b.maxX() : axis == 1 ? b.maxY() : b.maxZ();
+            if (result > 0) {
+                double off = face - aMax0;
+                if (off >= -EPS && off < result) result = off;
+            } else {
+                double off = faceMax - aMin0;
+                if (off <= EPS && off > result) result = off;
+            }
+        }
+        return result;
+    }
+
+    private static boolean overlapsOpen(AABB a, AABB b) {
+        return a.maxX() > b.minX() + EPS && a.minX() < b.maxX() - EPS
+                && a.maxY() > b.minY() + EPS && a.minY() < b.maxY() - EPS
+                && a.maxZ() > b.minZ() + EPS && a.minZ() < b.maxZ() - EPS;
+    }
+}

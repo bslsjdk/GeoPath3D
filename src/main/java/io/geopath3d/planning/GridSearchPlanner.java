@@ -44,6 +44,7 @@ public final class GridSearchPlanner {
         final int[] cell; // null for virtual nodes
         double g = Double.POSITIVE_INFINITY;
         Node parent;
+        io.geopath3d.action.Action parentAction;
         boolean closed;
         boolean virtual;
         long seq;
@@ -102,14 +103,17 @@ public final class GridSearchPlanner {
             if (!vr.valid()) return PathResult.failure(PathStatus.NO_PATH, p, stats, revision, vr.failures());
             return PathResult.success(p.withValidation(vr), stats, revision, List.of("zero-length path"));
         }
+        boolean actionModel = ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker;
         // Direct path first (only when algorithm is AUTO; explicit algorithms still try direct as fast path? spec: DirectPath优先)
         MoveCheck direct = ctx.checkMove(start, goal);
         if (direct.allowed()) {
-            Path p = Path.of(List.of(start, goal), profile, revision);
-            ValidationResult vr = validator.validate(p);
-            if (vr.valid()) {
-                ctx.finish();
-                return PathResult.success(p.withValidation(vr), stats, revision, List.of("direct path"));
+            Path p = directActionPath(ctx, profile, start, goal, revision, actionModel);
+            if (p != null) {
+                ValidationResult vr = validator.validate(p);
+                if (vr.valid()) {
+                    ctx.finish();
+                    return PathResult.success(p.withValidation(vr), stats, revision, List.of("direct path"));
+                }
             }
         }
         if (algorithm == SearchAlgorithm.DIRECT) {
@@ -139,6 +143,7 @@ public final class GridSearchPlanner {
             if (mc.cost() < n.g) {
                 n.g = mc.cost();
                 n.parent = startNode;
+                n.parentAction = actionFor(ctx, start, gp);
                 initial.add(n);
             }
         }
@@ -158,6 +163,7 @@ public final class GridSearchPlanner {
         for (Node n : initial) inOpen.put(n, true);
         int expanded = 0;
         Node bestGoal = null;
+        io.geopath3d.action.Action goalAction = null;
         double bestGoalCost = Double.POSITIVE_INFINITY;
         boolean goalClosed = false;
         boolean aborted = false;
@@ -217,6 +223,7 @@ public final class GridSearchPlanner {
                     if (total < bestGoalCost) {
                         bestGoalCost = total;
                         bestGoal = current;
+                        goalAction = actionFor(ctx, current.pos, goal);
                     }
                     // Do NOT stop on first goal connection: the direct goal-edge cost varies,
                     // so the first connection is not necessarily optimal. The loop below stops
@@ -230,8 +237,11 @@ public final class GridSearchPlanner {
             int[] cell = current.cell;
             if (cell == null) continue;
             List<Node> neighbors = new ArrayList<>();
-            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+            int hReach = actionModel ? 2 : 1;
+            int vReach = actionModel ? 3 : 1;
+            for (int dx = -hReach; dx <= hReach; dx++) for (int dy = -vReach; dy <= vReach; dy++) for (int dz = -hReach; dz <= hReach; dz++) {
                 if (dx == 0 && dy == 0 && dz == 0) continue;
+                if (actionModel && dx * dx + dz * dz > hReach * hReach) continue;
                 int nx = cell[0] + dx, ny = cell[1] + dy, nz = cell[2] + dz;
                 if (!grid.inBounds(nx, ny, nz)) continue;
                 int[] nc = {nx, ny, nz};
@@ -248,13 +258,15 @@ public final class GridSearchPlanner {
                 if (!edge.allowed()) continue;
                 double gCandidate;
                 Node parentCandidate = current;
-                if (anyAngle && current.parent != null && current.parent != startNode) {
+                io.geopath3d.action.Action edgeAction = actionFor(ctx, current.pos, neighbor.pos);
+                if (!actionModel && anyAngle && current.parent != null && current.parent != startNode) {
                     if (!lazy) {
                         stats.incLosChecks();
                         MoveCheck shortcut = ctx.checkMove(current.parent.pos, neighbor.pos);
                         if (shortcut.allowed() && current.parent.g + shortcut.cost() < current.g + edge.cost()) {
                             gCandidate = current.parent.g + shortcut.cost();
                             parentCandidate = current.parent;
+                            edgeAction = actionFor(ctx, current.parent.pos, neighbor.pos);
                         } else {
                             gCandidate = current.g + edge.cost();
                         }
@@ -276,6 +288,7 @@ public final class GridSearchPlanner {
                     }
                     neighbor.g = gCandidate;
                     neighbor.parent = parentCandidate;
+                    if (parentCandidate == current) neighbor.parentAction = edgeAction;
                     neighbor.closed = false;
                     neighbor.seq = seq++;
                     open.add(new OpenEntry(neighbor, gCandidate + h(neighbor, goal), gCandidate, neighbor.seq));
@@ -292,7 +305,8 @@ public final class GridSearchPlanner {
                     List.of("no path within search bounds (expanded=" + expanded + ")"));
         }
         // reconstruct via the shared helper (same validation path as abort's PARTIAL)
-        PathResult done = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, true);
+        io.geopath3d.action.ActionMotionChecker amc = ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker m ? m : null;
+        PathResult done = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, true, goalAction, amc);
         ctx.finish();
         if (done == null) {
             return PathResult.failure(PathStatus.INTERNAL_ERROR, null, stats, revision,
@@ -336,7 +350,8 @@ public final class GridSearchPlanner {
         String reason = ctx.cancelled() ? "cancelled" : "budget exceeded: " + ctx.budgetReason();
         PathStatus status = ctx.cancelled() ? PathStatus.CANCELLED : PathStatus.BUDGET_EXCEEDED;
         if (bestGoal != null) {
-            PathResult rebuilt = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, false);
+            io.geopath3d.action.ActionMotionChecker amc = ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker m ? m : null;
+            PathResult rebuilt = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, false, null, amc);
             if (rebuilt != null && rebuilt.solutionValidated()) {
                 // Upgrade to PARTIAL: path is complete+validated but optimality unproven.
                 return PathResult.partial(rebuilt.path(), stats, revision, reason,
@@ -351,7 +366,8 @@ public final class GridSearchPlanner {
      * @param complete true for normal completion (SUCCESS), false for partial (optimality unproven).
      */
     private PathResult reconstruct(Node bestGoal, Vector3 start, Vector3 goal, MovementProfile profile,
-                                   PathValidator validator, SearchStatistics stats, long revision, boolean complete) {
+                                   PathValidator validator, SearchStatistics stats, long revision, boolean complete,
+                                   io.geopath3d.action.Action goalAction, io.geopath3d.action.ActionMotionChecker amc) {
         List<Vector3> pts = new ArrayList<>();
         pts.add(goal);
         Node c = bestGoal;
@@ -361,12 +377,63 @@ public final class GridSearchPlanner {
         for (Vector3 p : pts) if (clean.isEmpty() || !clean.get(clean.size() - 1).equals(p)) clean.add(p);
         if (clean.isEmpty() || !clean.get(0).equals(start)) clean.add(0, start);
         if (!clean.get(clean.size() - 1).equals(goal)) clean.add(goal);
-        Path raw = Path.of(clean, profile, revision);
+        boolean actionModel = profile.motion() != null;
+        Path raw;
+        if (actionModel) {
+            // PHASE-21: rebuild the chain by generating a real macro action for every edge,
+            // starting from the previous action's actual end so the segments chain exactly.
+            List<Vector3> nodes = new ArrayList<>();
+            Node cur = bestGoal;
+            while (cur != null) { nodes.add(cur.pos); cur = cur.parent; }
+            Collections.reverse(nodes);
+            if (nodes.isEmpty() || !nodes.get(0).equals(start)) nodes.add(0, start);
+            if (!nodes.get(nodes.size() - 1).equals(goal)) nodes.add(goal);
+            if (amc == null) return null;
+            List<Vector3> wps = new ArrayList<>();
+            List<PathSegment> segs = new ArrayList<>();
+            Vector3 here = start;
+            wps.add(start);
+            for (int i = 1; i < nodes.size(); i++) {
+                Vector3 b = nodes.get(i);
+                if (here.equals(b)) continue;
+                io.geopath3d.action.Action act = amc.checkAction(here, b);
+                if (act == null) return null;
+                segs.add(PathSegment.ofAction(act));
+                wps.add(act.end());
+                here = act.end();
+            }
+            if (!here.equals(goal)) {
+                io.geopath3d.action.Action act = amc.checkAction(here, goal);
+                if (act == null) return null;
+                segs.add(PathSegment.ofAction(act));
+                wps.add(act.end());
+            }
+            if (segs.isEmpty()) return null;
+            raw = Path.ofWithSegments(wps, segs, profile, revision);
+        } else {
+            raw = Path.of(clean, profile, revision);
+        }
         ValidationResult vr = validator.validate(raw);
         if (!vr.valid()) return null;
         Path valid = raw.withValidation(vr);
         return complete
                 ? PathResult.success(valid, stats, revision, List.of("search completed"))
                 : PathResult.partial(valid, stats, revision, "interrupted", List.of("path validated"));
+    }
+
+    private static Path directActionPath(SearchContext ctx, MovementProfile profile, Vector3 start,
+                                         Vector3 goal, long revision, boolean actionModel) {
+        if (!actionModel) return Path.of(List.of(start, goal), profile, revision);
+        if (!(ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker amc)) return null;
+        io.geopath3d.action.Action act = amc.checkAction(start, goal);
+        if (act == null) return null;
+        return Path.ofWithSegments(List.of(start, act.end()), List.of(PathSegment.ofAction(act)), profile, revision);
+    }
+
+    private static io.geopath3d.action.Action actionFor(SearchContext ctx, Vector3 from, Vector3 to) {
+        if (ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker amc) {
+            return amc.checkAction(from, to);
+        }
+        return null;
     }
 }

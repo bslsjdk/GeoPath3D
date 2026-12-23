@@ -28,6 +28,8 @@ public final class PlayerInputAdapter {
      */
     private static final class InjectedInput extends Input {
         float baseForward, baseSideways;
+        /** PHASE-21: true only in the controller's jump window tick (single tick, never held). */
+        boolean baseJumping;
         @Override public void tick(boolean slowDown, float factor) {
             float f = io.geopath3d.runtime.InputShaping.shape(baseForward, slowDown, factor);
             float s = io.geopath3d.runtime.InputShaping.shape(baseSideways, slowDown, factor);
@@ -37,8 +39,10 @@ public final class PlayerInputAdapter {
             pressingBack = baseForward < 0;
             pressingLeft = baseSideways > 0;
             pressingRight = baseSideways < 0;
-            jumping = false;
+            jumping = baseJumping;
             sneaking = false;
+            // a jump press is consumed by this tick; holding it would re-jump after the cooldown
+            baseJumping = false;
         }
     }
 
@@ -66,9 +70,19 @@ public final class PlayerInputAdapter {
 
     /** Applies movement intent for this tick (values in [-1,1], same semantics as keyboard). */
     public void apply(double forward, double sideways) {
+        apply(forward, sideways, false);
+    }
+
+    /**
+     * PHASE-21: applies movement intent plus a controlled jump press. {@code jump=true} is only
+     * passed for the single jump-window tick; the injected input consumes it on its next tick so
+     * a held key can never re-jump after the vanilla 10-tick cooldown.
+     */
+    public void apply(double forward, double sideways, boolean jump) {
         if (!active) return;
         injected.baseForward = (float) Math.max(-1, Math.min(1, forward));
         injected.baseSideways = (float) Math.max(-1, Math.min(1, sideways));
+        injected.baseJumping = jump;
         // Apply immediately for this tick as well; the vanilla input tick recomputes from the
         // same base values with the SlowDown factor.
         injected.movementForward = injected.baseForward;
@@ -77,7 +91,7 @@ public final class PlayerInputAdapter {
         injected.pressingBack = injected.baseForward < 0;
         injected.pressingLeft = injected.baseSideways > 0;
         injected.pressingRight = injected.baseSideways < 0;
-        injected.jumping = false;
+        injected.jumping = jump;
         injected.sneaking = false;
     }
 
@@ -104,6 +118,7 @@ public final class PlayerInputAdapter {
         injected.pressingLeft = false;
         injected.pressingRight = false;
         injected.jumping = false;
+        injected.baseJumping = false;
         injected.sneaking = false;
     }
 

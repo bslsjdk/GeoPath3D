@@ -57,6 +57,14 @@ public final class Path {
         return new Path(pts, segments, profile, environmentRevision, ValidationStatus.UNVALIDATED, List.of());
     }
 
+    /** Builds a path from explicit waypoints AND segments (segments may carry actions). */
+    public static Path ofWithSegments(List<Vector3> waypoints, List<PathSegment> segments,
+                                      MovementProfile profile, long environmentRevision) {
+        if (waypoints == null || waypoints.isEmpty()) throw new IllegalArgumentException("waypoints required");
+        if (segments == null || segments.isEmpty()) throw new IllegalArgumentException("segments required");
+        return new Path(waypoints, segments, profile, environmentRevision, ValidationStatus.UNVALIDATED, List.of());
+    }
+
     public List<Vector3> waypoints() { return waypoints; }
     public List<PathSegment> segments() { return segments; }
     public double totalLength() { return totalLength; }

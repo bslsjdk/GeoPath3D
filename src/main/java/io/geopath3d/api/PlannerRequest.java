@@ -27,7 +27,7 @@ public final class PlannerRequest {
     private final ContactPolicy policy;
     private final boolean useOctile;
     private final PathValidator validator;
-    private final ProfileMotionChecker checker;
+    private final io.geopath3d.validation.MotionChecker checker;
 
     PlannerRequest(Vector3 start, Vector3 goal, MovementProfile profile, EnvironmentSnapshot snapshot,
                    GridSpec grid, SearchAlgorithm algorithm, SearchBudget budget, CancellationToken cancellation,
@@ -40,7 +40,12 @@ public final class PlannerRequest {
         this.grid = grid; this.algorithm = algorithm; this.budget = budget;
         this.cancellation = cancellation; this.policy = policy; this.useOctile = useOctile;
         CollisionWorld world = new CollisionWorld(snapshot);
-        this.checker = new ProfileMotionChecker(world, new ContinuousCollisionDetector(), profile, policy, 0);
+        // PHASE-21: a profile with per-tick motion parameters uses the unified action model for
+        // edge checks (WALK/STEP_UP/STEP_DOWN/JUMP/FALL); earlier profiles keep the straight-line
+        // checker unchanged.
+        this.checker = profile.motion() != null
+                ? new io.geopath3d.action.ActionMotionChecker(world, profile)
+                : new ProfileMotionChecker(world, new ContinuousCollisionDetector(), profile, policy, 0);
         this.validator = new PathValidator(world, new ContinuousCollisionDetector(), policy);
     }
 
@@ -54,7 +59,7 @@ public final class PlannerRequest {
     public CancellationToken cancellation() { return cancellation; }
     public boolean useOctile() { return useOctile; }
     public PathValidator validator() { return validator; }
-    public ProfileMotionChecker checker() { return checker; }
+    public io.geopath3d.validation.MotionChecker checker() { return checker; }
 
     public SearchContext newContext() {
         return new SearchContext(budget, cancellation, profile, snapshot, new io.geopath3d.planning.GridNeighborGenerator(grid), checker);

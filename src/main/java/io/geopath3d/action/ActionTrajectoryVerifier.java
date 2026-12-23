@@ -1,0 +1,177 @@
+package io.geopath3d.action;
+
+import io.geopath3d.collision.CollisionResult;
+import io.geopath3d.collision.ContactPolicy;
+import io.geopath3d.collision.ContinuousCollisionDetector;
+import io.geopath3d.collision.SweepResult;
+import io.geopath3d.environment.CollisionWorld;
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.geometry.BoxShape;
+import io.geopath3d.geometry.Shape3D;
+import io.geopath3d.math.Transform3D;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.movement.MovementProfile;
+import io.geopath3d.movement.SupportModel;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * PHASE-21: independent verification of an {@link Action} trajectory against the static
+ * environment. It re-checks every tick's displacement with swept collisions (Y first, then the
+ * horizontal part, matching the order in which the dynamics resolves a move), checks headroom
+ * with the full body shape, checks ground support at every grounded sample and at the action
+ * endpoints, and checks the macro boundary invariants.
+ *
+ * The verifier never trusts the trajectory: an UNSUPPORTED shape/transform or an unsupported
+ * sweep is reported as {@link Status#UNSUPPORTED} and never counts as a pass.
+ */
+public final class ActionTrajectoryVerifier {
+    public enum Status { VALID, INVALID, UNSUPPORTED }
+
+    public record Result(Status status, String reason, int ticksChecked) {
+        public boolean valid() { return status == Status.VALID; }
+        public static Result valid(int ticks) { return new Result(Status.VALID, "", ticks); }
+        public static Result invalid(String reason, int ticks) { return new Result(Status.INVALID, reason, ticks); }
+        public static Result unsupported(String reason, int ticks) { return new Result(Status.UNSUPPORTED, reason, ticks); }
+    }
+
+    private final CollisionWorld world;
+    private final ContinuousCollisionDetector ccd;
+    private final ContactPolicy policy;
+    private final SupportModel supportModel;
+    private final MovementProfile profile;
+
+    public ActionTrajectoryVerifier(CollisionWorld world, MovementProfile profile, ContactPolicy policy) {
+        if (world == null || profile == null || policy == null) throw new IllegalArgumentException("arguments required");
+        this.world = world;
+        this.profile = profile;
+        this.policy = policy;
+        this.ccd = new ContinuousCollisionDetector();
+        this.supportModel = new SupportModel(world, policy);
+    }
+
+    public ActionTrajectoryVerifier(CollisionWorld world, MovementProfile profile) {
+        this(world, profile, world.defaultPolicy());
+    }
+
+    public Result verify(Action action) {
+        if (action == null) return Result.invalid("action is null", 0);
+        if (profile.motion() == null) return Result.unsupported("profile has no motion parameters", 0);
+        Shape3D shape = profile.collisionShape();
+        if (!(shape instanceof BoxShape body)) return Result.unsupported("body shape must be a BoxShape", 0);
+        if (action.trajectory().ticks() != action.ticks())
+            return Result.invalid("action ticks " + action.ticks() + " != trajectory ticks " + action.trajectory().ticks(), 0);
+        if (!action.start().equals(action.trajectory().start().position()))
+            return Result.invalid("action start != trajectory start", 0);
+        if (!action.end().equals(action.trajectory().end().position()))
+            return Result.invalid("action end != trajectory end", 0);
+        if (!action.isMacroBoundary())
+            return Result.invalid("action does not start/end grounded at rest", 0);
+        if (!action.startState().equals(io.geopath3d.motion.MotionState.GROUNDED)
+                || !action.endState().equals(io.geopath3d.motion.MotionState.GROUNDED))
+            return Result.invalid("action must start and end GROUNDED", 0);
+
+        List<ActionTrajectory.Sample> samples = action.trajectory().samples();
+        if (samples.size() < 2) return Result.invalid("trajectory too short", 0);
+        if (!finite(action.start()) || !finite(action.end())) return Result.invalid("non-finite action position", 0);
+
+        int ticks = 0;
+        // start and end support (macro boundary on a support surface)
+        if (profile.requiresGroundSupport()) {
+            if (!supportModel.isSupported(profile, action.start()))
+                return Result.invalid("start lacks ground support", 0);
+            if (!supportModel.isSupported(profile, action.end()))
+                return Result.invalid("end lacks ground support", 0);
+        }
+        for (int i = 0; i < samples.size(); i++) {
+            ActionTrajectory.Sample s = samples.get(i);
+            if (s.tick() != i) return Result.invalid("non-contiguous tick " + s.tick() + " at index " + i, ticks);
+            if (!finite(s.position()) || !finite(s.velocity()))
+                return Result.invalid("non-finite sample at tick " + i, ticks);
+            // static body overlap at the sample (excluding touching)
+            CollisionResult at = world.testCollision(shape, Transform3D.translation(s.position()), policy);
+            if (!at.supported()) return Result.unsupported("collision unsupported at tick " + i + ": " + at.unsupportedReason(), ticks);
+            if (policy.isCollision(at.state()))
+                return Result.invalid("body overlaps environment at tick " + i, ticks);
+            // Vanilla resolves the vertical clip at the pre-move horizontal position, so the tick
+            // that walks off an edge can still be flagged onGround while the body is already in
+            // the air. Require support at every grounded sample except that edge-leave tick (the
+            // next sample is airborne); the endpoints and resting samples are always checked.
+            boolean edgeLeave = i + 1 < samples.size() && !samples.get(i + 1).onGround();
+            if (profile.requiresGroundSupport() && s.onGround() && !edgeLeave
+                    && !supportModel.isSupported(profile, s.position()))
+                return Result.invalid("grounded sample " + i + " lacks ground support", ticks);
+            if (i == 0) continue;
+            ActionTrajectory.Sample prev = samples.get(i - 1);
+            Vector3 delta = s.position().subtract(prev.position());
+            Result moved = verifyTranslation(body.box(), prev.position(), delta, i);
+            if (moved != null) return moved;
+            ticks++;
+        }
+        return Result.valid(ticks);
+    }
+
+    /**
+     * Verifies one tick displacement in the same axis order the dynamics resolves: Y first,
+     * then the larger horizontal axis, then the other, each from the box position after the
+     * previous axis. Returns null when the tick is clean.
+     */
+    private Result verifyTranslation(AABB localBox, Vector3 from, Vector3 delta, int tick) {
+        if (delta.lengthSquared() == 0) return null;
+        Vector3 pos = from;
+        if (delta.y() != 0) {
+            Result r = sweepAxis(localBox, pos, new Vector3(0, delta.y(), 0), tick, "vertical");
+            if (r != null) return r;
+            pos = pos.add(0, delta.y(), 0);
+        }
+        boolean swap = Math.abs(delta.x()) < Math.abs(delta.z());
+        if (swap) {
+            if (delta.z() != 0) {
+                Result r = sweepAxis(localBox, pos, new Vector3(0, 0, delta.z()), tick, "horizontal z");
+                if (r != null) return r;
+                pos = pos.add(0, 0, delta.z());
+            }
+            if (delta.x() != 0) {
+                Result r = sweepAxis(localBox, pos, new Vector3(delta.x(), 0, 0), tick, "horizontal x");
+                if (r != null) return r;
+            }
+        } else {
+            if (delta.x() != 0) {
+                Result r = sweepAxis(localBox, pos, new Vector3(delta.x(), 0, 0), tick, "horizontal x");
+                if (r != null) return r;
+                pos = pos.add(delta.x(), 0, 0);
+            }
+            if (delta.z() != 0) {
+                Result r = sweepAxis(localBox, pos, new Vector3(0, 0, delta.z()), tick, "horizontal z");
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private Result sweepAxis(AABB localBox, Vector3 from, Vector3 translation, int tick, String phase) {
+        AABB moving = localBox.translate(from);
+        AABB swept = moving.union(moving.translate(translation));
+        return sweepAgainstBoxes(swept, localBox, from, translation, tick, phase);
+    }
+
+    private Result sweepAgainstBoxes(AABB swept, AABB localBox, Vector3 from, Vector3 translation,
+                                     int tick, String phase) {
+        List<AABB> colliders = new ArrayList<>();
+        String unsupported = JumpDynamics.collectColliders(world, swept, colliders);
+        if (unsupported != null) return Result.unsupported(unsupported + " at tick " + tick, tick);
+        AABB moving = localBox.translate(from);
+        for (AABB c : colliders) {
+            SweepResult r = ccd.sweepAabb(moving, translation, c, policy);
+            if (!r.supported()) return Result.unsupported("sweep unsupported at tick " + tick + ": " + r.reason(), tick);
+            if (r.collides(policy))
+                return Result.invalid(phase + " collision at tick " + tick + " (t=" + r.tContact() + ")", tick);
+        }
+        return null;
+    }
+
+    private static boolean finite(Vector3 v) {
+        return Double.isFinite(v.x()) && Double.isFinite(v.y()) && Double.isFinite(v.z());
+    }
+}

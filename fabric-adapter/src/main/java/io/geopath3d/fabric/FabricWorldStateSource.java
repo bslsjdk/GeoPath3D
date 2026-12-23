@@ -141,6 +141,37 @@ public final class FabricWorldStateSource implements WorldStateSource {
         return chunk.getStatus() == ChunkStatus.FULL ? ChunkState.LOADED : ChunkState.UPDATING;
     }
 
+    /**
+     * PHASE-22: real per-position block surface properties for the core environment query.
+     * Unloaded/chunk-not-full positions return UNKNOWN (never a default slipperiness); the
+     * block's own slipperiness, velocity multiplier and jump velocity multiplier are read from
+     * the live block state.
+     */
+    @Override public io.geopath3d.environment.SurfaceProperties surfacePropertiesAt(int blockX, int blockY, int blockZ) {
+        if (blockY < world.getBottomY() || blockY >= world.getBottomY() + world.getHeight())
+            return io.geopath3d.environment.SurfaceProperties.UNKNOWN;
+        int cx = blockX >> 4, cz = blockZ >> 4;
+        if (!world.isChunkLoaded(cx, cz)) return io.geopath3d.environment.SurfaceProperties.UNKNOWN;
+        WorldChunk chunk = world.getChunk(cx, cz);
+        if (chunk == null || chunk.getStatus() != ChunkStatus.FULL)
+            return io.geopath3d.environment.SurfaceProperties.UNKNOWN;
+        BlockState state = chunk.getBlockState(new BlockPos(blockX, blockY, blockZ));
+        if (state.isAir()) {
+            // air has no surface material; the query only needs ground blocks, so report the
+            // vanilla air values as a known neutral surface (never the start block's friction).
+            return new io.geopath3d.environment.SurfaceProperties(true, 0.6, 1.0, 1.0, 0.0);
+        }
+        try {
+            double slipperiness = state.getBlock().getSlipperiness();
+            double velocityMultiplier = state.getBlock().getVelocityMultiplier();
+            double jumpMultiplier = state.getBlock().getJumpVelocityMultiplier();
+            return new io.geopath3d.environment.SurfaceProperties(true, slipperiness,
+                    velocityMultiplier, jumpMultiplier, 0.0);
+        } catch (RuntimeException e) {
+            return io.geopath3d.environment.SurfaceProperties.UNKNOWN;
+        }
+    }
+
     @Override public Shape3D collisionShapeAt(int blockX, int blockY, int blockZ) {
         if (blockY < world.getBottomY() || blockY >= world.getBottomY() + world.getHeight()) return null;
         int cx = blockX >> 4, cz = blockZ >> 4;

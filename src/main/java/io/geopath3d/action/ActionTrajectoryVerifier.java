@@ -90,6 +90,8 @@ public final class ActionTrajectoryVerifier {
         // not reproduce its own samples is rejected. The verifier re-simulates independently of
         // the generator and does not trust the stored positions.
         MotionParameters motion = profile.motion();
+        EnvironmentMotionQuery environment = profile.environmentQuery() != null
+                ? profile.environmentQuery() : EnvironmentMotionQuery.constant(motion);
         float yaw = parseYaw(action.params().get("yaw"));
         JumpDynamics.State replay = new JumpDynamics.State(samples.get(0).position(), samples.get(0).velocity(),
                 samples.get(0).onGround(), yaw, false);
@@ -98,7 +100,7 @@ public final class ActionTrajectoryVerifier {
             if (c.jumping() && i != 1)
                 return Result.invalid("jump input is only allowed on tick 1, found at tick " + i, 0);
             JumpDynamics.StepResult sr = JumpDynamics.step(motion, world, shape, replay,
-                    new JumpDynamics.TickInput(c.forward(), c.sideways(), c.jumping()), action.ticks());
+                    new JumpDynamics.TickInput(c.forward(), c.sideways(), c.jumping()), action.ticks(), environment);
             if (!sr.ok()) return Result.unsupported("replay unsupported at tick " + i + ": " + sr.reason(), 0);
             replay = sr.state();
             ActionTrajectory.Sample actual = samples.get(i);

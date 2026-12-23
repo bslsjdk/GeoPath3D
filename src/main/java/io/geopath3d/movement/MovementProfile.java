@@ -25,6 +25,8 @@ public final class MovementProfile {
     private final double groundSupportProbe;
     private final boolean jumpApproximationAllowed;
     private final io.geopath3d.action.MotionParameters motion;
+    private final io.geopath3d.action.EnvironmentMotionQuery environmentQuery;
+    private final boolean requireEnvironmentParameters;
 
     private MovementProfile(Builder b) {
         this.name = b.name;
@@ -38,6 +40,8 @@ public final class MovementProfile {
         this.groundSupportProbe = b.groundSupportProbe;
         this.jumpApproximationAllowed = b.jumpApproximationAllowed;
         this.motion = b.motion;
+        this.environmentQuery = b.environmentQuery;
+        this.requireEnvironmentParameters = b.requireEnvironmentParameters;
         this.collisionShape = b.safetyClearance > 0 ? inflate(b.shape, b.safetyClearance) : b.shape;
         if (b.shape == null) throw new IllegalArgumentException("shape required");
         if (b.maxHorizontalStep <= 0) throw new IllegalArgumentException("maxHorizontalStep must be > 0");
@@ -78,6 +82,13 @@ public final class MovementProfile {
      */
     public io.geopath3d.action.MotionParameters motion() { return motion; }
     public boolean hasMotion() { return motion != null; }
+    /**
+     * PHASE-22: optional position-dependent environment parameters. Null means static mode: the
+     * motion parameters' single slipperiness is used for the whole trajectory (legacy/tests).
+     */
+    public io.geopath3d.action.EnvironmentMotionQuery environmentQuery() { return environmentQuery; }
+    /** True when the action model must query real per-position environment parameters. */
+    public boolean requireEnvironmentParameters() { return requireEnvironmentParameters; }
 
     /** True if a straight translation by delta satisfies the profile's per-primitive constraints (ignoring collision). */
     public boolean allowsTranslation(Vector3 delta) {
@@ -104,6 +115,8 @@ public final class MovementProfile {
         private double groundSupportProbe = 0.05;
         private boolean jumpApproximationAllowed = false;
         private io.geopath3d.action.MotionParameters motion;
+        private io.geopath3d.action.EnvironmentMotionQuery environmentQuery;
+        private boolean requireEnvironmentParameters;
 
         private Builder(String name, Shape3D shape) {
             if (name == null || name.isBlank()) throw new IllegalArgumentException("profile name required");
@@ -119,6 +132,8 @@ public final class MovementProfile {
         public Builder groundSupportProbe(double v) { this.groundSupportProbe = v; return this; }
         public Builder jumpApproximationAllowed(boolean v) { this.jumpApproximationAllowed = v; return this; }
         public Builder motion(io.geopath3d.action.MotionParameters v) { this.motion = v; return this; }
+        public Builder environmentQuery(io.geopath3d.action.EnvironmentMotionQuery q) { this.environmentQuery = q; return this; }
+        public Builder requireEnvironmentParameters(boolean v) { this.requireEnvironmentParameters = v; return this; }
         public MovementProfile build() { return new MovementProfile(this); }
     }
 }

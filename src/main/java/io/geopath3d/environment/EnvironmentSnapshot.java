@@ -24,8 +24,20 @@ public final class EnvironmentSnapshot {
     // support data can be computed once and reused across every SupportModel/query on it.
     private volatile List<io.geopath3d.support.SupportSurface> supportSurfacesCache;
     private volatile io.geopath3d.movement.SupportSurfaceIndex supportIndexCache;
+    // PHASE-22: position-indexed surface material properties (empty = all unknown).
+    private final SurfacePropertyMap surfaceProperties;
 
     public EnvironmentSnapshot(long revision, Collection<CollisionObject> objects, SpatialIndex index, AABB worldBounds) {
+        this(revision, objects, index, worldBounds, SurfacePropertyMap.empty());
+    }
+
+    public EnvironmentSnapshot(long revision, Collection<CollisionObject> objects, AABB worldBounds,
+                               SurfacePropertyMap surfaceProperties) {
+        this(revision, objects, null, worldBounds, surfaceProperties);
+    }
+
+    public EnvironmentSnapshot(long revision, Collection<CollisionObject> objects, SpatialIndex index, AABB worldBounds,
+                               SurfacePropertyMap surfaceProperties) {
         if (objects == null) throw new IllegalArgumentException("objects required");
         if (worldBounds == null) throw new IllegalArgumentException("worldBounds required");
         Map<Long, CollisionObject> map = new LinkedHashMap<>();
@@ -34,6 +46,7 @@ public final class EnvironmentSnapshot {
             if (map.put(o.id(), o) != null) throw new IllegalArgumentException("duplicate object id " + o.id());
         }
         this.revision = revision;
+        this.surfaceProperties = surfaceProperties == null ? SurfacePropertyMap.empty() : surfaceProperties;
         this.objects = Collections.unmodifiableMap(map);
         this.worldBounds = worldBounds;
         if (index == null) {
@@ -59,6 +72,12 @@ public final class EnvironmentSnapshot {
     public int objectCount() { return objects.size(); }
     public SpatialIndex spatialIndex() { return spatialIndex; }
     public AABB worldBounds() { return worldBounds; }
+    /** PHASE-22: surface properties at a block position; UNKNOWN when not collected. */
+    public SurfaceProperties surfacePropertiesAt(int blockX, int blockY, int blockZ) {
+        return surfaceProperties.at(SurfacePropertyMap.pack(blockX, blockY, blockZ));
+    }
+    public SurfacePropertyMap surfacePropertyMap() { return surfaceProperties; }
+    public boolean hasSurfaceProperties() { return surfaceProperties.size() > 0; }
     public boolean containsPoint(Vector3 p) { return worldBounds.contains(p); }
 
     /** Snapshot-scoped support surface list; built once by the supplied supplier. */

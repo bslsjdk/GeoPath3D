@@ -39,6 +39,7 @@ public final class IncrementalSnapshotCollector {
     private final Map<ChunkKey, Long> chunkVersions = new LinkedHashMap<>();
     private final Map<ChunkKey, Long> chunkLifecycles = new LinkedHashMap<>();
     private final Map<ChunkKey, Map<Long, Shape3D>> chunkShapes = new LinkedHashMap<>();
+    private final Map<Long, io.geopath3d.environment.SurfaceProperties> surfaceByPos = new LinkedHashMap<>();
     private final int chunkMinX, chunkMinZ, chunkMaxX, chunkMaxZ;
     private final Object startWorldIdentity;
 
@@ -128,6 +129,10 @@ public final class IncrementalSnapshotCollector {
                 h = mixShape(h, se.getValue());
             }
         }
+        for (Map.Entry<Long, io.geopath3d.environment.SurfaceProperties> e : surfaceByPos.entrySet()) {
+            h = mix(h, e.getKey());
+            h = mix(h, e.getValue().hashCode());
+        }
         return h;
     }
     private static long mix(long h, long v) { return (h ^ v) * 1099511628211L; }
@@ -206,6 +211,10 @@ public final class IncrementalSnapshotCollector {
                 chunkShapes.computeIfAbsent(new ChunkKey(cx, cz), k -> new LinkedHashMap<>())
                         .put(pack(cursorX, cursorY, cursorZ), shape);
             }
+            // PHASE-22: block surface material properties travel with the snapshot; the core
+            // queries them per tick by position and never touches Minecraft block classes.
+            io.geopath3d.environment.SurfaceProperties surface = source.surfacePropertiesAt(cursorX, cursorY, cursorZ);
+            if (surface != null) surfaceByPos.put(pack(cursorX, cursorY, cursorZ), surface);
             scannedBlocks++;
             done++;
             cursorX++;
@@ -238,6 +247,7 @@ public final class IncrementalSnapshotCollector {
     private void restart(RegionVersion current) {
         restarts++;
         chunkShapes.clear();
+        surfaceByPos.clear();
         states.clear();
         chunkVersions.clear();
         for (RegionVersion.ChunkRecord r : current.chunks().values()) {
@@ -265,7 +275,8 @@ public final class IncrementalSnapshotCollector {
                 objects.add(new CollisionObject(id++, s, Transform3D.IDENTITY));
         long revision = contentRevision();
         AABB bounds = AABB.of(minX, minY, minZ, maxX + 1, maxY + 1, maxZ + 1);
-        EnvironmentSnapshot snapshot = new EnvironmentSnapshot(revision, objects, bounds);
+        EnvironmentSnapshot snapshot = new EnvironmentSnapshot(revision, objects, bounds,
+                new io.geopath3d.environment.SurfacePropertyMap(surfaceByPos));
         ChunkCoverage coverage = new ChunkCoverage(minX, maxX, minZ, maxZ, minY, maxY, states);
         return new SnapshotResult(new MinecraftWorldSnapshotProvider.Result(snapshot, coverage, bounds, coverage.fullyLoaded()));
     }

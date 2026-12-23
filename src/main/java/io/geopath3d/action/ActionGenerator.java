@@ -40,6 +40,7 @@ public final class ActionGenerator {
     private final ActionTrajectoryVerifier verifier;
     private final double tolerance;
     private final int maxTicks;
+    private final EnvironmentMotionQuery environment;
 
     public ActionGenerator(MovementProfile profile, CollisionWorld world) {
         this(profile, world, DEFAULT_TOLERANCE, 80);
@@ -57,7 +58,13 @@ public final class ActionGenerator {
         this.verifier = new ActionTrajectoryVerifier(world, profile);
         this.tolerance = tolerance;
         this.maxTicks = maxTicks;
+        if (profile.requireEnvironmentParameters() && profile.environmentQuery() == null)
+            throw new IllegalArgumentException("profile requires environment parameters but has no environment query");
+        this.environment = profile.environmentQuery() != null
+                ? profile.environmentQuery() : EnvironmentMotionQuery.constant(profile.motion());
     }
+
+    public EnvironmentMotionQuery environment() { return environment; }
 
     /**
      * Generates the best macro action from {@code from} to {@code to}. Ground moves are tried
@@ -125,15 +132,10 @@ public final class ActionGenerator {
                 double coast = vAlong > 0 ? vAlong / (1.0 - q) : 0.0;
                 if (Math.abs(vAlong) < motion.velocityZeroThreshold()) {
                     forward = remAlong > tolerance ? 1.0 : 0.0;
-                } else if (remAlong <= 0.0) {
-                    // already at/past the target: brake; reverse input if coasting would
-                    // overshoot beyond the arrival tolerance
-                    double afterCoast = remAlong - vAlong;
-                    forward = (vAlong > 0 && afterCoast < -tolerance) ? -1.0 : 0.0;
                 } else if (remAlong <= coast) {
-                    // stopping distance covers the remaining distance: release input now,
-                    // reverse only if even coasting would carry past the tolerance window
-                    double afterCoast = remAlong - vAlong;
+                    // stopping distance covers the remaining distance: release input now;
+                    // reverse only if even the pure coast would carry past the tolerance window
+                    double afterCoast = remAlong - coast;
                     forward = (vAlong > 0 && afterCoast < -tolerance) ? -1.0 : 0.0;
                 } else {
                     // would forward input now still leave enough room to brake? Predict the
@@ -145,7 +147,7 @@ public final class ActionGenerator {
                 }
             }
             JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, false);
-            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks);
+            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment);
             if (!r.ok()) return Result.reject("walk step unsupported: " + r.reason());
             if (r.steppedUp()) steppedUp = true;
             s = r.state();
@@ -171,11 +173,12 @@ public final class ActionGenerator {
             }
             double dist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
             if (s.onGround()) {
-                if (dist > prevDist - 1e-6) stalled++; else stalled = 0;
-                // while braking to rest the distance can stop shrinking; allow the brake window
-                if (stalled >= 6 && Math.abs(s.velocity().x()) < motion.velocityZeroThreshold()
-                        && Math.abs(s.velocity().z()) < motion.velocityZeroThreshold())
-                    return Result.reject("blocked before reaching target");
+                boolean atRest = Math.abs(s.velocity().x()) < 1e-9 && Math.abs(s.velocity().z()) < 1e-9;
+                if (atRest && targetDist > tolerance) {
+                    // stopped short of the target: not blocked, just start walking again
+                    stalled = 0;
+                } else if (dist > prevDist - 1e-6) stalled++; else stalled = 0;
+                if (stalled >= 6 && atRest) return Result.reject("blocked before reaching target");
                 if (stalled >= 40) return Result.reject("blocked before reaching target");
             } else {
                 stalled = 0;
@@ -226,7 +229,7 @@ public final class ActionGenerator {
             }
             boolean jumping = t == 1;
             JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, jumping);
-            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks);
+            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment);
             if (!r.ok()) return Result.reject("jump step unsupported: " + r.reason());
             s = r.state();
             if (!s.onGround()) leftGround = true;

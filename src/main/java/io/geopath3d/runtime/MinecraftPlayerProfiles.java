@@ -55,6 +55,17 @@ public final class MinecraftPlayerProfiles {
      * When motion is null the profile keeps the earlier straight-line behaviour.
      */
     public static MovementProfile fromState(PlayerState state, io.geopath3d.action.MotionParameters motion) {
+        return fromState(state, motion, null, false);
+    }
+
+    /**
+     * PHASE-22: profile with caller-supplied position-dependent environment parameters. When
+     * {@code environmentQuery} is non-null the dynamics read slipperiness/multipliers per tick
+     * from it and an unknown material rejects the action instead of using a single friction.
+     */
+    public static MovementProfile fromState(PlayerState state, io.geopath3d.action.MotionParameters motion,
+                                            io.geopath3d.action.EnvironmentMotionQuery environmentQuery,
+                                            boolean requireEnvironmentParameters) {
         if (state == null) throw new IllegalArgumentException("player state required");
         if (!state.groundNavigationEligible())
             throw new IllegalArgumentException("player state is not eligible for ground navigation: "
@@ -67,6 +78,8 @@ public final class MinecraftPlayerProfiles {
                 .maxHorizontalStep(0.5).maxUpStep(motion == null ? 0.6 : motion.stepHeight()).maxDownStep(3.0)
                 .requiresGroundSupport(true).groundSupportProbe(0.05);
         if (motion != null) b.motion(motion);
+        if (environmentQuery != null) b.environmentQuery(environmentQuery);
+        b.requireEnvironmentParameters(requireEnvironmentParameters);
         return b.build();
     }
 }

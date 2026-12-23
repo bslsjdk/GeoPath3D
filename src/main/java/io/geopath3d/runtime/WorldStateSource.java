@@ -21,6 +21,16 @@ public interface WorldStateSource {
     /** Current block collision shape at a loaded position (world-space, multi-box preserved). */
     io.geopath3d.geometry.Shape3D collisionShapeAt(int blockX, int blockY, int blockZ);
 
+    /**
+     * PHASE-22: movement-relevant surface properties at a loaded block position (slipperiness,
+     * velocity/jump multipliers). Returning null or {@link io.geopath3d.environment.SurfaceProperties#UNKNOWN}
+     * means the properties are unknown; the core then refuses actions instead of assuming a
+     * default friction. Sources that cannot provide them keep the default (unknown).
+     */
+    default io.geopath3d.environment.SurfaceProperties surfacePropertiesAt(int blockX, int blockY, int blockZ) {
+        return null;
+    }
+
     /** Monotonic environment version; bumped on any block/state/chunk change observed. */
     long environmentVersion();
 

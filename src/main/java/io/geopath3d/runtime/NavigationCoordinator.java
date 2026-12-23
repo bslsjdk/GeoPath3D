@@ -124,7 +124,12 @@ public final class NavigationCoordinator {
         RegionVersion versionToken = collected.completedVersion();
         IncrementalSnapshotCollector.SnapshotResult snap = collected.build();
         EnvironmentSnapshot env = withUnknownBlockers(snap.snapshot(), snap.coverage());
-        MovementProfile profile = MinecraftPlayerProfiles.fromState(player, motion);
+        // PHASE-22: when the snapshot carries per-position surface properties, the action model
+        // queries them per tick and requires them (unknown material rejects the action).
+        io.geopath3d.action.EnvironmentMotionQuery envQuery = motion != null && env.hasSurfaceProperties()
+                ? new io.geopath3d.action.SnapshotMotionQuery(env) : null;
+        MovementProfile profile = MinecraftPlayerProfiles.fromState(player, motion, envQuery,
+                motion != null && env.hasSurfaceProperties());
         Object worldToken = collected.worldToken();
         String dim = collected.dimension();
         long revision = snap.revision();
@@ -266,6 +271,6 @@ public final class NavigationCoordinator {
             AABB block = AABB.of(x0, coverage.scanMinY(), z0, x1, coverage.scanMaxY() + 1, z1);
             objects.add(new CollisionObject(id++, new BoxShape(block), Transform3D.IDENTITY));
         }
-        return new EnvironmentSnapshot(base.revision(), objects, base.worldBounds());
+        return new EnvironmentSnapshot(base.revision(), objects, base.worldBounds(), base.surfacePropertyMap());
     }
 }

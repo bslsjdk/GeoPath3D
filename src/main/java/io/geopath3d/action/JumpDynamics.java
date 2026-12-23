@@ -106,8 +106,25 @@ public final class JumpDynamics {
 
     public static StepResult step(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
                                   State state, TickInput input, double maxTicksGuard) {
+        return step(p, world, bodyShape, state, input, maxTicksGuard, EnvironmentMotionQuery.constant(p));
+    }
+
+    /**
+     * PHASE-22: per-tick step with position-dependent environment parameters. The surface at the
+     * pre-move feet position supplies slipperiness, ground speed and jump multiplier; the
+     * post-move feet position supplies the velocity multiplier. An unknown/unloaded material
+     * makes the step UNSUPPORTED (never a silent default).
+     */
+    public static StepResult step(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
+                                  State state, TickInput input, double maxTicksGuard,
+                                  EnvironmentMotionQuery environment) {
         if (p == null || world == null || bodyShape == null || state == null || input == null)
             throw new IllegalArgumentException("arguments required");
+        if (environment == null) return StepResult.unsupported("environment query missing");
+        EnvironmentMotionQuery.Surface surface = environment.atFeet(state.position());
+        if (surface == null || !surface.known())
+            return StepResult.unsupported("environment surface unknown: "
+                    + (surface == null ? "null" : surface.reason()));
         AABB localBox = boxOf(bodyShape);
         if (localBox == null) return StepResult.unsupported("body shape is not an axis-aligned box");
         if (!(bodyShape instanceof BoxShape)) return StepResult.unsupported("body shape must be a BoxShape");
@@ -126,7 +143,7 @@ public final class JumpDynamics {
         // 2. jump impulse
         boolean jumped = false;
         if (input.jumping() && onGround) {
-            vy = p.jumpVelocity();
+            vy = p.jumpVelocity() * surface.jumpVelocityMultiplier();
             if (state.sprinting() && p.sprintJumpBoost() > 0) {
                 double rad = Math.toRadians(state.yawDegrees());
                 vx += -Math.sin(rad) * p.sprintJumpBoost();
@@ -138,8 +155,8 @@ public final class JumpDynamics {
         // 3. friction + input velocity. Vanilla tickMovement multiplies sideways/forward input by
         // 0.98 before travel; getMovementSpeed(f) divides by slipperiness^3 (f = slipperiness),
         // while the friction factor after the move is slipperiness*0.91 on ground.
-        double slip = p.groundSlipperiness();
-        double f = onGround ? p.groundFriction() : p.horizontalDrag();
+        double slip = surface.slipperiness();
+        double f = onGround ? slip * p.horizontalDrag() : p.horizontalDrag();
         double speed;
         if (onGround) {
             speed = p.groundSpeed() * p.groundSpeedFactor() / (slip * slip * slip);
@@ -182,10 +199,15 @@ public final class JumpDynamics {
         vx = vx * f;
         vy = vy * p.verticalDrag();
         vz = vz * f;
-        double mult = p.velocityMultiplier();
+        Vector3 afterMove = state.position().add(adjusted);
+        EnvironmentMotionQuery.Surface afterSurface = environment.velocityMultiplierAt(afterMove);
+        if (afterSurface == null || !afterSurface.known())
+            return StepResult.unsupported("environment velocity multiplier unknown: "
+                    + (afterSurface == null ? "null" : afterSurface.reason()));
+        double mult = afterSurface.velocityMultiplier();
         vx *= mult; vy *= mult; vz *= mult;
 
-        State next = new State(state.position().add(adjusted), new Vector3(vx, vy, vz),
+        State next = new State(afterMove, new Vector3(vx, vy, vz),
                 groundCollision, state.yawDegrees(), state.sprinting());
         return new StepResult(next, requested, adjusted, hitX, hitZ, groundCollision,
                 move.steppedUp, true, null);

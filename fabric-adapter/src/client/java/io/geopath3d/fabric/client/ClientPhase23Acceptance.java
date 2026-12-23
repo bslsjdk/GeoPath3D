@@ -261,7 +261,10 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         var ctl = execution.controller();
         var action = ctl.currentAction();
         if (action == null) return;
-        int idx = Math.min(Math.max(0, ctl.actionTick()), action.trajectory().samples().size() - 1);
+        // execution.tick() issues the control for the NEXT movement tick (END_CLIENT_TICK runs
+        // after this tick's player movement), so the real player's current position/velocity
+        // matches sample[actionTick-1] (the state produced by the controls consumed so far).
+        int idx = Math.min(Math.max(0, ctl.actionTick() - 1), action.trajectory().samples().size() - 1);
         var sample = action.trajectory().samples().get(idx);
         double ep = Math.hypot(player.getX() - sample.position().x(), player.getZ() - sample.position().z());
         double ev = player.getVelocity().distanceTo(new net.minecraft.util.math.Vec3d(

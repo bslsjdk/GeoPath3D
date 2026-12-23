@@ -49,7 +49,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
     public ClientPhase21Acceptance() {
         NAMES = new String[]{
                 "flat_walk", "slab_step_up", "stairs_up", "stairs_down", "jump_one_block",
-                "jump_ceiling_blocked", "gap_two_blocks_unreachable", "manual_takeover_in_flight",
+                "jump_ceiling_blocked", "pillar_too_high_unreachable", "manual_takeover_in_flight",
                 "refresh_during_jump", "no_teleport_walk", "autojump_disabled_restored",
                 "jump_single_press", "arrive_releases_input"
         };
@@ -130,7 +130,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
 
     private void buildStructure(MinecraftClient client, ClientPlayerEntity player) {
         switch (scenario) {
-            case 1, 11 -> placeSlab(client, arenaX(2), arenaY(), arenaZ(0), false);
+            case 1 -> placeSlab(client, arenaX(2), arenaY(), arenaZ(0), false);
             case 2 -> {
                 // ascending steps: 0.5, 1.0, 1.5
                 placeSlab(client, arenaX(2), arenaY(), arenaZ(0), false);
@@ -147,7 +147,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                 placeSlab(client, arenaX(5), arenaY() + 1, arenaZ(0), true);  // top 2.0
                 placeSlab(client, arenaX(6), arenaY() + 1, arenaZ(0), false); // top 1.5
             }
-            case 4, 7, 8, 12 -> placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
+            case 4, 7, 8, 11, 12 -> placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
             case 5 -> {
                 placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
                 // ceiling two blocks above the floor: the standing player fits, a jump does not
@@ -156,10 +156,9 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                         placeBlock(client, arenaX(dx), arenaY() + 2, arenaZ(dz), "stone");
             }
             case 6 -> {
-                // remove the floor across a 3-block gap (x base+2..4)
-                for (int dx = 2; dx <= 4; dx++)
-                    for (int dz = -1; dz <= 1; dz++)
-                        placeAir(client, arenaX(dx), arenaY() - 1, arenaZ(dz));
+                // 3-high pillar: a vanilla jump reaches 1.2522, so the top is unreachable
+                for (int dy = 0; dy <= 2; dy++)
+                    placeBlock(client, arenaX(2), arenaY() + dy, arenaZ(0), "stone");
             }
             default -> { }
         }
@@ -168,12 +167,12 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
     private Vector3 goalFor() {
         return switch (scenario) {
             case 0, 9, 10, 13 -> new Vector3(centerX + 4, centerY, centerZ);
-            case 1, 11 -> new Vector3(centerX + 2, centerY + 0.5, centerZ);
+            case 1 -> new Vector3(centerX + 2, centerY + 0.5, centerZ);
             case 2 -> new Vector3(centerX + 4, centerY + 1.5, centerZ);
             case 3 -> new Vector3(centerX + 6, centerY + 1.5, centerZ);
-            case 4, 7, 8, 12 -> new Vector3(centerX + 2, centerY + 1.0, centerZ);
+            case 4, 7, 8, 11, 12 -> new Vector3(centerX + 2, centerY + 1.0, centerZ);
             case 5 -> new Vector3(centerX + 2, centerY + 1.0, centerZ);
-            case 6 -> new Vector3(centerX + 5, centerY, centerZ);
+            case 6 -> new Vector3(centerX + 2, centerY + 3.0, centerZ);
             default -> new Vector3(centerX + 4, centerY, centerZ);
         };
     }
@@ -317,7 +316,7 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                             + " after=" + client.options.getAutoJump().getValue() + " restored=" + restored;
                 }
             }
-            case 1, 2, 3, 11 -> {
+            case 1, 2, 3 -> {
                 boolean arrived = st == NavigationExecutionController.State.ARRIVED && released;
                 String expectKind = scenario == 3 ? "STEP_DOWN" : "STEP_UP";
                 scenarioPassed = arrived && plannedKinds.contains(expectKind) && jumpPressTicks == 0;
@@ -332,6 +331,16 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                 scenarioDetail = "state=" + st + " kinds=" + plannedKinds + " takeoffs=" + takeoffCount
                         + " landing=" + landingSeen + " jumpPressTicks=" + jumpPressTicks
                         + " maxY=" + round(maxYSeen) + " note=" + execution.status();
+            }
+            case 11 -> {
+                boolean arrived = st == NavigationExecutionController.State.ARRIVED && released;
+                boolean restored = Boolean.valueOf(autoJumpBefore).equals(client.options.getAutoJump().getValue());
+                scenarioPassed = arrived && plannedKinds.contains("JUMP") && !autoJumpDuring
+                        && restored && takeoffCount >= 1 && jumpPressTicks == 1;
+                scenarioDetail = "state=" + st + " kinds=" + plannedKinds + " before=" + autoJumpBefore
+                        + " during=" + autoJumpDuring + " after=" + client.options.getAutoJump().getValue()
+                        + " restored=" + restored + " takeoffs=" + takeoffCount
+                        + " jumpPressTicks=" + jumpPressTicks + " note=" + execution.status();
             }
             case 5, 6 -> {
                 scenarioPassed = noPathSeen;

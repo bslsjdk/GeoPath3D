@@ -207,6 +207,10 @@ public final class FabricNavigationExecution {
             return;
         }
         recovery = new FabricRuntimeRecovery(recoveryService, 3, 1);
+        // take control back for the recovery episode: braking/airborne continuation applies
+        // its own zero/recorded input through the normal injected input path (manual keys are
+        // still detected by pollManualTakeover)
+        input.begin(player);
         io.geopath3d.action.Action inFlight = controller.currentAction();
         int actionTick = controller.actionTick();
         recovery.begin(source, currentWorld, dimension, requestId, handle() == null ? null : handle().path().goal(),

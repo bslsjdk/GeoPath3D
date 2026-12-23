@@ -52,6 +52,7 @@ public final class ClientExecPerfHarness {
     private int actionPhase; // 0=off,1=build arena,2=settle,3=collect,4=plan,5=exec,6=done
     private int actionRuns;
     private int actionTicks;
+    private boolean actionSubmitted;
     private FabricWorldStateSource actionSource;
     private FabricNavigationService actionService;
     private FabricWorldSnapshotService actionCollection;
@@ -84,9 +85,15 @@ public final class ClientExecPerfHarness {
     private int arenaX, arenaY, arenaZ;
 
     public void tick(MinecraftClient client) {
-        if (enabled() && actionPhase == 0) actionPhase = 1;
-        if (enabled() && actionPhase > 0 && actionPhase < 6) { tickActionPerf(client); }
-        if (!enabled() || phase == 7) return;
+        if (enabled()) {
+            // PHASE-21: this harness measures the action model (stairs + jump) in its own arena;
+            // the Phase-19/20 flat-walk measurements are recorded by the same harness in the
+            // earlier commits and are not mixed into one run.
+            if (actionPhase == 0) actionPhase = 1;
+            if (actionPhase < 6) tickActionPerf(client);
+            return;
+        }
+        if (phase == 7) return;
         ticks++;
         if (ticks > 30000) { finish(client, "timeout"); return; }
         if (client.world == null || client.player == null) return;
@@ -363,7 +370,8 @@ public final class ClientExecPerfHarness {
                 actionPhase = 3;
             }
             case 3 -> {
-                if (!actionCollection.collectSlice(1024)) return;
+                if (actionSubmitted || !actionCollection.collectSlice(1024)) return;
+                actionSubmitted = true;
                 actionPlayer = FabricPlayerStateAdapter.capture(player);
                 actionGoal = new Vector3(ax + 5.5, ay + 1.0, az + 0.5);
                 long t0 = System.nanoTime();
@@ -411,6 +419,7 @@ public final class ClientExecPerfHarness {
                                     ax + 0.5, ay, az + 0.5, 0f, 0f));
                         }
                         actionExecution.release();
+                        actionSubmitted = false;
                         actionPhase = 2;
                         actionTicks = 0;
                     } else if (actionExecution.state() == NavigationExecutionController.State.ARRIVED) {

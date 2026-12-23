@@ -65,10 +65,16 @@ import java.util.List;
  * 13 yaw_keeps_pitch          steering never resets the player's pitch
  * 14 replan_after_refresh     STALE after refresh, fresh plan is usable and ARRIVES
  */
-public final class ClientPhase20Acceptance {
+public class ClientPhase20Acceptance {
     public static boolean enabled() { return System.getProperty("geopath3d.phase20") != null; }
 
-    private static final String[] NAMES = {
+    /** PHASE-21: lets the real-client acceptance subclass reuse this driver with its own scenarios. */
+    protected boolean isEnabled() { return enabled(); }
+
+    /** PHASE-21: lets the real-client acceptance subclass reuse this driver with its own scenarios. */
+    protected ClientPhase20Acceptance() { }
+
+    protected String[] NAMES = {
             "refresh_same_stales", "refresh_obstacle_stales", "unload_reload_replan",
             "refresh_during_collect", "adjacent_fence_change", "history_truncated",
             "hooks_incomplete", "world_switch_history", "continuous_changes",
@@ -76,29 +82,29 @@ public final class ClientPhase20Acceptance {
             "slowdown_no_exponential", "yaw_keeps_pitch", "replan_after_refresh"
     };
 
-    private int scenario, phase, ticks, scenarioTicks, stage, execTicks, setupTicks;
+    protected int scenario, phase, ticks, scenarioTicks, stage, execTicks, setupTicks;
     private final List<String> results = new ArrayList<>();
     private final List<String> events = new ArrayList<>();
     private int eventCount;
-    private FabricWorldStateSource source;
-    private FabricNavigationService service;
-    private FabricWorldSnapshotService collection;
-    private FabricNavigationExecution execution;
-    private PlayerState startPlayer;
-    private Vector3 goal;
-    private final List<Vector3> candidates = new ArrayList<>();
-    private int candidateIndex;
-    private boolean scenarioPassed;
-    private String scenarioDetail = "";
-    private boolean finished, arenaBuilt;
-    private int arenaTicks, arenaBaseX, arenaBaseY, arenaBaseZ, arenaChunkX, arenaChunkZ;
-    private double centerX, centerY, centerZ;
-    private boolean cleaning;
+    protected FabricWorldStateSource source;
+    protected FabricNavigationService service;
+    protected FabricWorldSnapshotService collection;
+    protected FabricNavigationExecution execution;
+    protected PlayerState startPlayer;
+    protected Vector3 goal;
+    protected final List<Vector3> candidates = new ArrayList<>();
+    protected int candidateIndex;
+    protected boolean scenarioPassed;
+    protected String scenarioDetail = "";
+    protected boolean finished, arenaBuilt;
+    protected int arenaTicks, arenaBaseX, arenaBaseY, arenaBaseZ, arenaChunkX, arenaChunkZ;
+    protected double centerX, centerY, centerZ;
+    protected boolean cleaning;
     private int resetTicks, quietTicks, quietWaits, ineligibleTicks;
     private long quietSinceVersion = -1;
     private float startYaw;
     private double maxYawDelta, lastPathLength = -1;
-    private int lastPathWaypoints = -1;
+    protected int lastPathWaypoints = -1;
     private long versionAtFlood;
     private boolean floodSent, refreshSent, unloadSent, teleportedNether;
     private int floodWaitTicks;
@@ -123,7 +129,7 @@ public final class ClientPhase20Acceptance {
     private long baseVersion;
     private boolean started;
 
-    private void event(String msg) {
+    protected void event(String msg) {
         events.add(msg);
         eventCount++;
         if (eventCount % 10 == 0 || msg.startsWith("RESULT") || msg.startsWith("scenario")) {
@@ -134,7 +140,7 @@ public final class ClientPhase20Acceptance {
     }
 
     public void tick(MinecraftClient client) {
-        if (!enabled() || finished) return;
+        if (!isEnabled() || finished) return;
         ticks++;
         if (ticks % 200 == 0) {
             System.out.println("[GeoPath3D][phase20] " + ticks + " phase=" + phase + " scenario="
@@ -166,7 +172,7 @@ public final class ClientPhase20Acceptance {
         }
     }
 
-    private void init(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+    protected void init(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         if (world.getRegistryKey() != World.OVERWORLD) {
             // returning from the nether: wait for the server to bring the player back
             teleportBack(client, player);
@@ -222,7 +228,7 @@ public final class ClientPhase20Acceptance {
         if (sp != null) server.execute(() -> sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f));
     }
 
-    private void buildArena(MinecraftClient client, PlayerState ps) {
+    protected void buildArena(MinecraftClient client, PlayerState ps) {
         int cx = (int) Math.floor(ps.x()), cy = (int) Math.floor(ps.y()), cz = (int) Math.floor(ps.z());
         arenaChunkX = cx >> 4; arenaChunkZ = cz >> 4;
         arenaBaseX = arenaChunkX * 16 + 15;
@@ -252,7 +258,7 @@ public final class ClientPhase20Acceptance {
         }
     }
 
-    private void arenaWait(MinecraftClient client, ClientPlayerEntity player) {
+    protected void arenaWait(MinecraftClient client, ClientPlayerEntity player) {
         arenaTicks++;
         if (arenaTicks < 25) return;
         boolean atCenter = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.6;
@@ -263,12 +269,12 @@ public final class ClientPhase20Acceptance {
         beginReset(client, player);
     }
 
-    private void beginReset(MinecraftClient client, ClientPlayerEntity player) {
+    protected void beginReset(MinecraftClient client, ClientPlayerEntity player) {
         cleaning = true; resetTicks = 0; quietTicks = 0; quietWaits = 0; quietSinceVersion = -1;
         phase = 1;
     }
 
-    private void settle(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+    protected void settle(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         scenarioTicks++;
         if (cleaning) {
             resetTicks++;
@@ -307,7 +313,7 @@ public final class ClientPhase20Acceptance {
         for (int[] d : dirs) candidates.add(new Vector3(centerX + d[0], centerY, centerZ + d[1]));
     }
 
-    private void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+    protected void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         setupTicks++;
         switch (scenario) {
             case 6 -> { doHooksIncomplete(client, world); return; }
@@ -341,11 +347,11 @@ public final class ClientPhase20Acceptance {
         beginPlan(client, player);
     }
 
-    private int arenaX(int d) { return arenaBaseX + d; }
-    private int arenaY() { return arenaBaseY; }
-    private int arenaZ(int d) { return arenaBaseZ + d; }
+    protected int arenaX(int d) { return arenaBaseX + d; }
+    protected int arenaY() { return arenaBaseY; }
+    protected int arenaZ(int d) { return arenaBaseZ + d; }
 
-    private void beginPlan(MinecraftClient client, ClientPlayerEntity player) {
+    protected void beginPlan(MinecraftClient client, ClientPlayerEntity player) {
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
         startPlayer = ps;
         int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
@@ -357,7 +363,7 @@ public final class ClientPhase20Acceptance {
         phase = 3;
     }
 
-    private void collect(MinecraftClient client, ClientPlayerEntity player) {
+    protected void collect(MinecraftClient client, ClientPlayerEntity player) {
         scenarioTicks++;
         if (scenario == 3 && refreshSent && refreshVersion >= 0
                 && source.environmentVersion() == refreshVersion) {
@@ -397,7 +403,7 @@ public final class ClientPhase20Acceptance {
         submitPlan(client);
     }
 
-    private void submitPlan(MinecraftClient client) {
+    protected void submitPlan(MinecraftClient client) {
         service.submit(collection, startPlayer, goal, 0.5,
                 SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
                 .thenAccept(res -> client.execute(() -> {
@@ -430,7 +436,7 @@ public final class ClientPhase20Acceptance {
                 }));
     }
 
-    private void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+    protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         execTicks++;
         if (execTicks > 1800) { failScenario(client, "exec-timeout"); return; }
         switch (scenario) {
@@ -567,7 +573,7 @@ public final class ClientPhase20Acceptance {
         if (!active) evaluateEnd(client);
     }
 
-    private void extra(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+    protected void extra(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         // used for arena wait and for the unload/reload check after STALE
         if (!arenaBuilt) { arenaWait(client, player); return; }
         if (scenario == 2 && stage == 1 && !reloadSent) {
@@ -634,7 +640,7 @@ public final class ClientPhase20Acceptance {
         }
     }
 
-    private void evaluateEnd(MinecraftClient client) {
+    protected void evaluateEnd(MinecraftClient client) {
         NavigationExecutionController.State st = execution.state();
         event("ended " + st + ": " + execution.status());
         boolean released = !execution.inputAdapter().isActive();
@@ -835,7 +841,7 @@ public final class ClientPhase20Acceptance {
     }
 
     // ---- real server-side world helpers ----
-    private void placeBlock(MinecraftClient client, int x, int y, int z, String blockId) {
+    protected void placeBlock(MinecraftClient client, int x, int y, int z, String blockId) {
         if (client.getServer() == null) return;
         var server = client.getServer();
         Block block = Registries.BLOCK.get(Identifier.ofVanilla(blockId));
@@ -848,9 +854,9 @@ public final class ClientPhase20Acceptance {
         });
     }
 
-    private final List<BlockPos> placed = new ArrayList<>();
+    protected final List<BlockPos> placed = new ArrayList<>();
 
-    private void clearPlaced(MinecraftClient client) {
+    protected void clearPlaced(MinecraftClient client) {
         if (client.getServer() == null) return;
         var server = client.getServer();
         List<BlockPos> copy = new ArrayList<>(placed);
@@ -865,7 +871,7 @@ public final class ClientPhase20Acceptance {
     }
 
     /** Real ChunkDataS2CPacket from the integrated server's chunk (same content). */
-    private void refreshChunk(MinecraftClient client, int cx, int cz) {
+    protected void refreshChunk(MinecraftClient client, int cx, int cz) {
         if (client.getServer() == null) return;
         var server = client.getServer();
         server.execute(() -> {
@@ -971,26 +977,26 @@ public final class ClientPhase20Acceptance {
         return kinds + (range.complete() ? "" : " (incomplete: " + range.note() + ")");
     }
 
-    private void recordResult(MinecraftClient client) {
+    protected void recordResult(MinecraftClient client) {
         results.add("{\"scenario\":\"" + NAMES[scenario] + "\",\"passed\":" + scenarioPassed
                 + ",\"detail\":\"" + escape(scenarioDetail) + "\"}");
         event("RESULT " + NAMES[scenario] + " passed=" + scenarioPassed + " " + scenarioDetail);
     }
 
-    private void nextScenario(MinecraftClient client) {
+    protected void nextScenario(MinecraftClient client) {
         scenario++;
         if (scenario >= NAMES.length) finish(client, "done");
         else { phase = 0; stage = 0; }
     }
 
-    private void failScenario(MinecraftClient client, String why) {
+    protected void failScenario(MinecraftClient client, String why) {
         scenarioPassed = false;
         scenarioDetail = why;
         recordResult(client);
         nextScenario(client);
     }
 
-    private void finish(MinecraftClient client, String kind) {
+    protected void finish(MinecraftClient client, String kind) {
         if (finished) return;
         finished = true;
         if (execution != null) execution.release();
@@ -998,7 +1004,7 @@ public final class ClientPhase20Acceptance {
         client.scheduleStop();
     }
 
-    private void write(String kind, MinecraftClient client) {
+    protected void write(String kind, MinecraftClient client) {
         String out = System.getProperty("geopath3d.phase20.out", "phase20.json");
         try (PrintWriter w = new PrintWriter(new FileWriter(out))) {
             w.println("{");
@@ -1023,7 +1029,7 @@ public final class ClientPhase20Acceptance {
         }
     }
 
-    private static String escape(String s) { return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\""); }
-    private static String fmt(double x, double y, double z) { return "(" + x + "," + y + "," + z + ")"; }
-    private static double round(double v) { return Math.round(v * 1000.0) / 1000.0; }
+    protected static String escape(String s) { return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\""); }
+    protected static String fmt(double x, double y, double z) { return "(" + x + "," + y + "," + z + ")"; }
+    protected static double round(double v) { return Math.round(v * 1000.0) / 1000.0; }
 }

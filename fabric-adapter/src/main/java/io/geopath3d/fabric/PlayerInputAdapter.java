@@ -51,6 +51,7 @@ public final class PlayerInputAdapter {
     private ClientPlayerEntity bound;
     private boolean active;
     private boolean manualTakeover;
+    private Boolean savedAutoJump;
     private float appliedYaw = Float.NaN, appliedPitch = Float.NaN;
     private static final float VIEW_TAKEOVER_TOLERANCE_DEGREES = 3f;
 
@@ -65,6 +66,14 @@ public final class PlayerInputAdapter {
         active = true;
         manualTakeover = false;
         appliedYaw = Float.NaN; appliedPitch = Float.NaN;
+        // PHASE-21: the vanilla auto-jump sets input.jumping from ticksToNextAutojump inside
+        // tickMovement. During controlled action execution it would press jump on its own, so
+        // the option is switched off for the duration of the control and restored on release.
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client != null && client.options != null) {
+            savedAutoJump = client.options.getAutoJump().getValue();
+            if (Boolean.TRUE.equals(savedAutoJump)) client.options.getAutoJump().setValue(false);
+        }
         clearFields();
     }
 
@@ -105,6 +114,12 @@ public final class PlayerInputAdapter {
             active = false;
             bound = null;
             original = null;
+            if (savedAutoJump != null) {
+                MinecraftClient client = MinecraftClient.getInstance();
+                if (client != null && client.options != null)
+                    client.options.getAutoJump().setValue(savedAutoJump);
+                savedAutoJump = null;
+            }
         }
     }
 

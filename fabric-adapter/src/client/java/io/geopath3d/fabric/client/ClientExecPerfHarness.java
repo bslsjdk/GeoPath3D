@@ -53,6 +53,8 @@ public final class ClientExecPerfHarness {
     private int actionRuns;
     private int actionTicks;
     private boolean actionSubmitted;
+    private long actionQuietVersion = -1;
+    private int actionQuietTicks;
     private FabricWorldStateSource actionSource;
     private FabricNavigationService actionService;
     private FabricWorldSnapshotService actionCollection;
@@ -364,10 +366,16 @@ public final class ClientExecPerfHarness {
             }
             case 2 -> {
                 actionTicks++;
-                if (actionTicks < 60) return;
+                if (actionTicks < 40) return;
                 boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
                 if (!stationary) return;
                 if (actionSource == null) { actionSource = new FabricWorldStateSource(world); actionService = new FabricNavigationService(); actionExecution = new FabricNavigationExecution(); }
+                // wait until the world version is quiet so the snapshot/plan window is not
+                // polluted by chunk loads from the arena setup (they would stale the plan gate)
+                long v = actionSource.environmentVersion();
+                if (v != actionQuietVersion) { actionQuietVersion = v; actionQuietTicks = 0; return; }
+                actionQuietTicks++;
+                if (actionQuietTicks < 25) return;
                 actionCollection = actionService.startCollection(actionSource, ax - 8, ay - 3, az - 8,
                         ax + 10, ay + 6, az + 8, 0.5, 1024, player);
                 actionPhase = 3;

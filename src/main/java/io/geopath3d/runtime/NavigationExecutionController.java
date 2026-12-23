@@ -469,9 +469,14 @@ public final class NavigationExecutionController {
         // action was simulated with. Tick 0 is the start sample; actionTick counts issued ticks.
         double sideways = 0.0;
         boolean sampleJump = false;
+        // Controller tick k emits the input that transitions action sample k -> k+1, so it uses
+        // sample[k+1].control() (sample[0] is the start state and carries no input). Past the end
+        // of the trajectory no input is applied while waiting for arrival (never a stale default).
+        forward = 0.0;
         io.geopath3d.action.ActionTrajectory.Sample controlSample = null;
-        if (actionTick < action.trajectory().samples().size())
-            controlSample = action.trajectory().samples().get(actionTick);
+        int nextSample = actionTick + 1;
+        if (nextSample >= 0 && nextSample < action.trajectory().samples().size())
+            controlSample = action.trajectory().samples().get(nextSample);
         if (controlSample != null) {
             forward = controlSample.control().forward();
             sideways = controlSample.control().sideways();

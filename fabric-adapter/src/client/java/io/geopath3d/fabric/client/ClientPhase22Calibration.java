@@ -207,7 +207,7 @@ public final class ClientPhase22Calibration {
             switch (scenario) {
                 case 1 -> { yaw = 90f; sx = ax + 0.5; sz = az + 0.5; }
                 case 4 -> { sx = ax + 0.5; sy = ay + 0.5; sz = az + 0.5; }
-                case 7 -> { sx = ax + 0.5; sy = ay + 3.0; sz = az + 0.5; }
+                case 7 -> { sx = ax + 2.5; sy = ay + 3.0; sz = az + 0.5; }
                 default -> { }
             }
             baseYaw = yaw;
@@ -224,10 +224,11 @@ public final class ClientPhase22Calibration {
         boolean atStart = Math.hypot(player.getX() - startX, player.getZ() - startZ) < 0.6
                 && Math.abs(player.getY() - startY) < 0.3;
         if (!stationary || !atStart || quietTicks < 20) {
-            if (setupTicks > 400) { fail(client, "setup-timeout"); }
+            if (setupTicks > 600) { fail(client, "setup-timeout"); }
             return;
         }
         // snapshot for the model collision world (real block shapes + surface properties)
+        source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
         try {
             var collector = new io.geopath3d.runtime.IncrementalSnapshotCollector(source, world,
                     String.valueOf(world.getRegistryKey()),

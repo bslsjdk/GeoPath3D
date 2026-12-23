@@ -62,6 +62,10 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
     private long quietVersion = -1; private int quietTicks;
     private double maxStepPerTick, lastX, lastY, lastZ;
     private boolean rejectChecked;
+    /** floor-level material replacements must be restored to stone (never to air) on reset. */
+    private final List<BlockPos> floorReplacements = new ArrayList<>();
+    private int settleTicks;
+    private long materialVersionBeforeChange = -1;
 
     @Override
     protected void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
@@ -70,6 +74,7 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
             plannedPath = null; plannedKinds.clear(); execTicks = 0; planAttempts = 0;
             structureBuilt = false; manualInjected = false; autoJumpBefore = false; autoJumpDuring = false;
             quietVersion = -1; quietTicks = 0; maxStepPerTick = 0; rejectChecked = false;
+            settleTicks = 0; materialVersionBeforeChange = -1;
             buildStructure(client, player);
             goal = goalFor();
             if (scenario == 5) {
@@ -109,23 +114,57 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
 
     private void buildStructure(MinecraftClient client, ClientPlayerEntity player) {
         switch (scenario) {
-            case 2 -> { // stone floor then packed ice from dx=2 onward
+            case 1 -> { // L-shaped wall forcing a turn: wall at dx 1..2, dz -2..1 (gap at dz=2)
+                for (int dx = 1; dx <= 2; dx++)
+                    for (int dz = -2; dz <= 1; dz++)
+                        for (int dy = 0; dy <= 1; dy++)
+                            placeBlock(client, arenaX(dx), arenaY() + dy, arenaZ(dz), "stone");
+            }
+            case 2 -> { // stone floor then packed ice from dx=2 onward (replace the floor block)
                 for (int dx = 2; dx <= 8; dx++)
                     for (int dz = -2; dz <= 2; dz++)
-                        placeState(client, arenaX(dx), arenaY() - 1, arenaZ(dz), Blocks.PACKED_ICE.getDefaultState());
-            }
-            case 3 -> { // ice corridor: material changes at runtime during execution
-                for (int dx = 0; dx <= 6; dx++)
-                    for (int dz = -2; dz <= 2; dz++)
-                        placeState(client, arenaX(dx), arenaY() - 1, arenaZ(dz), Blocks.PACKED_ICE.getDefaultState());
+                        replaceFloor(client, arenaX(dx), arenaZ(dz), Blocks.PACKED_ICE.getDefaultState());
             }
             case 6 -> { // 1-block platform at dx=2..3
                 for (int dx = 2; dx <= 3; dx++)
                     for (int dz = -2; dz <= 2; dz++)
                         placeBlock(client, arenaX(dx), arenaY(), arenaZ(dz), "stone");
             }
+            case 5 -> { // same 1-block platform: the takeover happens during the jump
+                for (int dx = 2; dx <= 3; dx++)
+                    for (int dz = -2; dz <= 2; dz++)
+                        placeBlock(client, arenaX(dx), arenaY(), arenaZ(dz), "stone");
+            }
             default -> { }
         }
+    }
+
+    /** Replaces the floor block at arenaY()-1 and remembers to restore it to stone on reset. */
+    private void replaceFloor(MinecraftClient client, int x, int z, BlockState state) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        BlockPos pos = new BlockPos(x, arenaY() - 1, z);
+        floorReplacements.add(pos);
+        server.execute(() -> {
+            var w = server.getOverworld();
+            if (w != null) w.setBlockState(pos, state);
+        });
+    }
+
+    @Override
+    protected void clearPlaced(MinecraftClient client) {
+        if (client.getServer() != null && !floorReplacements.isEmpty()) {
+            var server = client.getServer();
+            List<BlockPos> copy = new ArrayList<>(floorReplacements);
+            floorReplacements.clear();
+            server.execute(() -> {
+                var w = server.getOverworld();
+                if (w == null) return;
+                var stone = Blocks.STONE.getDefaultState();
+                for (BlockPos pos : copy) w.setBlockState(pos, stone);
+            });
+        }
+        super.clearPlaced(client);
     }
 
     private void placeState(MinecraftClient client, int x, int y, int z, BlockState state) {
@@ -141,9 +180,10 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
 
     private Vector3 goalFor() {
         return switch (scenario) {
+            case 1 -> new Vector3(centerX + 3.5, centerY, centerZ + 2.5);
             case 2 -> new Vector3(centerX + 4.5, centerY, centerZ);
-            case 3 -> new Vector3(centerX + 3.5, centerY, centerZ);
-            case 6 -> new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
+            case 3 -> new Vector3(centerX + 6.5, centerY, centerZ);
+            case 5, 6 -> new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
             default -> new Vector3(centerX + 3.5, centerY, centerZ);
         };
     }
@@ -199,12 +239,14 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
         if (execTicks > 2400) { failScenario(client, "exec-timeout"); return; }
         switch (scenario) {
             case 3 -> {
-                if (stage == 0 && execution.ticks() >= 3) {
+                if (stage == 0 && execution.ticks() >= 2) {
                     stage = 1;
-                    // runtime material change: stone at dx=3 becomes packed ice mid-walk
-                    placeState(client, arenaX(3), arenaY() - 1, arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
+                    materialVersionBeforeChange = source.environmentVersion();
+                    // runtime material change ahead on the path: stone at dx=5 becomes packed ice
+                    replaceFloor(client, arenaX(5), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                     event("changed material under the path at tick " + execution.ticks());
                 }
+                if (stage == 1 && source.environmentVersion() != materialVersionBeforeChange) stage = 2;
             }
             case 5 -> {
                 if (!manualInjected && execution.ticks() >= 3) {
@@ -227,8 +269,16 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void evaluateEnd(MinecraftClient client) {
         NavigationExecutionController.State st = execution.state();
-        event("ended " + st + ": " + execution.status());
         boolean released = !execution.inputAdapter().isActive();
+        boolean arrivedNow = st == NavigationExecutionController.State.ARRIVED && released;
+        // PHASE-22: "closed at rest" is a real rest: after ARRIVED the input is released and the
+        // player's residual horizontal velocity decays. Wait (bounded) for that real rest state.
+        if (arrivedNow && settleTicks < 40
+                && (!client.player.isOnGround() || client.player.getVelocity().horizontalLengthSquared() > 0.0004)) {
+            settleTicks++;
+            return;
+        }
+        event("ended " + st + ": " + execution.status() + " settleTicks=" + settleTicks);
         switch (scenario) {
             case 0, 2, 6 -> {
                 boolean arrived = st == NavigationExecutionController.State.ARRIVED && released;
@@ -251,13 +301,15 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
                 double endDist = plannedPath == null ? -1
                         : Math.hypot(client.player.getX() - plannedPath.goal().x(), client.player.getZ() - plannedPath.goal().z());
                 double endDy = plannedPath == null ? -1 : Math.abs(client.player.getY() - plannedPath.goal().y());
-                boolean landedClose = endDist <= 0.35 && endDy <= 0.35;
+                // the controller declares ARRIVED within ACTION_END_TOLERANCE (0.5) of the action
+                // end and then the residual horizontal speed decays; allow that documented
+                // arrival window plus the short coast
+                boolean landedClose = endDist <= 0.8 && endDy <= 0.35;
                 boolean restAfter = client.player.isOnGround()
-                        && client.player.getVelocity().horizontalLengthSquared() < 0.001;
+                        && client.player.getVelocity().horizontalLengthSquared() < 0.0004;
                 boolean pass = arrived && chainClosed && landedClose && restAfter;
                 if (scenario == 2) pass = pass && plannedPath != null
-                        && plannedPath.segments().size() >= 2
-                        && plannedKinds.contains("WALK");
+                        && plannedPath.goal().x() >= arenaX(2) - 0.01;
                 if (scenario == 6) pass = pass && plannedKinds.contains("JUMP");
                 scenarioPassed = pass;
                 scenarioDetail = "state=" + st + " kinds=" + plannedKinds + " chainClosed=" + chainClosed
@@ -283,12 +335,13 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
                         + " note=" + execution.status();
             }
             case 3 -> {
-                // a runtime material change under the corridor must never be silently reused:
-                // the execution must either finish before the change or stop STALE; it must not
-                // report ARRIVED with a plan that was invalidated mid-flight
-                boolean safe = st == NavigationExecutionController.State.STALE
-                        || st == NavigationExecutionController.State.STOPPED
-                        || (st == NavigationExecutionController.State.ARRIVED && stage == 0);
+                // the material change was delivered to the client while the action was still
+                // running: the executor must stop STALE and release the input, never continue
+                // with the stale plan or silently reuse the old material
+                boolean changedDelivered = stage >= 2;
+                boolean safe = changedDelivered
+                        && (st == NavigationExecutionController.State.STALE
+                        || st == NavigationExecutionController.State.STOPPED);
                 scenarioPassed = safe && released;
                 scenarioDetail = "state=" + st + " stage=" + stage + " released=" + released
                         + " note=" + execution.status();

@@ -35,7 +35,7 @@ class Phase23RecoveryTest {
     private static final MovementProfile PROFILE = Phase21Fixture.profile(P);
 
     /** Live fake world: flat floor with surface properties and a mutable environment version. */
-    private static final class World implements WorldStateSource {
+    static final class World implements WorldStateSource {
         final Map<Long, Shape3D> blocks = new LinkedHashMap<>();
         final Map<Long, SurfaceProperties> surfaces = new LinkedHashMap<>();
         long env = 1;

@@ -88,10 +88,21 @@ public final class BrakePlanner {
                     && Math.abs(state.velocity().x()) < motion.velocityZeroThreshold()
                     && Math.abs(state.velocity().z()) < motion.velocityZeroThreshold();
             if (rest) {
+                // one more zero-input tick: vanilla's 0.003 clamp zeroes the residual horizontal
+                // velocity at the start of the tick (position unchanged), giving the exact rest
+                // state the action contract uses as its macro boundary
+                JumpDynamics.StepResult settle = JumpDynamics.step(motion, world, bodyShape, state,
+                        JumpDynamics.TickInput.NONE, limit, envQuery);
+                if (!settle.ok())
+                    return Result.reject(ReplanFailureReason.UNKNOWN_SURFACE_PROPERTIES,
+                            "brake rest settle unsupported: " + settle.reason());
+                state = settle.state();
+                samples.add(new ActionTrajectory.Sample(t + 1, state.position(), state.velocity(),
+                        state.onGround(), ActionTrajectory.Control.NONE));
                 if (profile.requiresGroundSupport() && !support.isSupported(profile, state.position()))
                     return Result.reject(ReplanFailureReason.NO_SAFE_BRAKING_ROUTE,
                             "brake came to rest without ground support at " + state.position());
-                return new Result(new BrakePlan(List.copyOf(samples), state, t), null, "");
+                return new Result(new BrakePlan(List.copyOf(samples), state, t + 1), null, "");
             }
             if (step.groundCollision() && t >= 2
                     && Math.abs(state.velocity().x()) < motion.velocityZeroThreshold()

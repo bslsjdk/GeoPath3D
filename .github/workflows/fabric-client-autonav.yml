@@ -412,7 +412,7 @@ jobs:
 
   phase23:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -454,7 +454,7 @@ jobs:
           ./gradlew -p fabric-adapter runClient --no-daemon \
             -Pphase23=1 -PquickPlayWorld=world > /tmp/client-phase23.log 2>&1 &
           GRADLE_PID=$!
-          for i in $(seq 1 1500); do
+          for i in $(seq 1 900); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             sleep 2
           done

@@ -27,6 +27,9 @@ public final class FabricNavigationService {
         public boolean usable() { return status == NavigationCoordinator.Status.USABLE; }
     }
 
+    /** PHASE-22: request mode. PHYSICS_ACTIONS_REQUIRED never degrades to straight-line paths. */
+    public enum Mode { GEOMETRIC_ONLY, PHYSICS_ACTIONS_REQUIRED }
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "geopath3d-planner");
         t.setDaemon(true);
@@ -59,10 +62,79 @@ public final class FabricNavigationService {
         return svc;
     }
 
-    /** Client thread: starts planning on a completed snapshot; cancels any previous request. */
+    /**
+     * Legacy submit: keeps the Phase-21 compatible behaviour (action model when the live motion
+     * parameters can be read, geometric fallback otherwise). Callers that require the action
+     * model must use {@link #submitRequired}.
+     */
     public CompletableFuture<Result> submit(FabricWorldSnapshotService collected,
                                             PlayerState player, Vector3 goal,
                                             double gridResolution, SearchBudget budget) {
+        return submit(collected, player, goal, gridResolution, budget, null);
+    }
+
+    /** Client thread: explicit mode. GEOMETRIC_ONLY never reads action parameters. */
+    public CompletableFuture<Result> submit(FabricWorldSnapshotService collected,
+                                            PlayerState player, Vector3 goal,
+                                            double gridResolution, SearchBudget budget, Mode mode) {
+        if (mode == Mode.GEOMETRIC_ONLY) return submitInternal(collected, player, goal, gridResolution, budget, null);
+        if (mode == Mode.PHYSICS_ACTIONS_REQUIRED) {
+            MotionRead read = readMotion();
+            if (!read.ok()) return rejectedMotion(read.reason());
+            return submitInternal(collected, player, goal, gridResolution, budget, read.motion());
+        }
+        return submitInternal(collected, player, goal, gridResolution, budget, readMotionOrNull());
+    }
+
+    /**
+     * PHASE-22: requires the real action model. Any missing/unreadable required parameter is a
+     * REJECTED result naming the parameter; the request is never silently downgraded to a
+     * straight-line path.
+     */
+    public CompletableFuture<Result> submitRequired(FabricWorldSnapshotService collected,
+                                                    PlayerState player, Vector3 goal,
+                                                    double gridResolution, SearchBudget budget) {
+        return submit(collected, player, goal, gridResolution, budget, Mode.PHYSICS_ACTIONS_REQUIRED);
+    }
+
+    private record MotionRead(io.geopath3d.action.MotionParameters motion, String reason) {
+        boolean ok() { return motion != null; }
+    }
+
+    /** Client thread: reads the real action parameters, capturing the exact failure reason. */
+    private MotionRead readMotion() {
+        ClientPlayerEntity live = lastPlayer;
+        ClientWorld world = boundWorld;
+        if (live == null || world == null)
+            return new MotionRead(null, "required physics parameter source unavailable: player/world not bound");
+        try {
+            io.geopath3d.action.MotionParameters motion = MinecraftMotionParameters.fromPlayer(live, world);
+            if (motion == null) return new MotionRead(null, "required physics parameters unavailable: reader returned null");
+            // verify every required parameter is finite and in range
+            if (!Double.isFinite(motion.gravity()) || !Double.isFinite(motion.jumpVelocity())
+                    || !Double.isFinite(motion.groundSlipperiness()) || !Double.isFinite(motion.stepHeight()))
+                return new MotionRead(null, "required physics parameters invalid (non-finite): gravity/jumpVelocity/slipperiness/stepHeight");
+            return new MotionRead(motion, null);
+        } catch (RuntimeException e) {
+            return new MotionRead(null, "required physics parameters unavailable: " + e.getClass().getSimpleName()
+                    + ": " + e.getMessage());
+        }
+    }
+
+    private io.geopath3d.action.MotionParameters readMotionOrNull() {
+        MotionRead read = readMotion();
+        return read.ok() ? read.motion() : null;
+    }
+
+    private static CompletableFuture<Result> rejectedMotion(String reason) {
+        return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
+                null, reason, 0, 0, 0, false, false, null));
+    }
+
+    private CompletableFuture<Result> submitInternal(FabricWorldSnapshotService collected,
+                                                     PlayerState player, Vector3 goal,
+                                                     double gridResolution, SearchBudget budget,
+                                                     io.geopath3d.action.MotionParameters motion) {
         if (collected == null || player == null || goal == null)
             throw new IllegalArgumentException("collected snapshot, player and goal required");
         if (!collected.isComplete())
@@ -76,17 +148,6 @@ public final class FabricNavigationService {
             return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
                     null, "player state not eligible for ground navigation", 0, 0, 0, false, false, null));
         lastSnapshotRevision = collected.contentRevision();
-        // PHASE-21: per-tick motion parameters read from the live player/world when available.
-        io.geopath3d.action.MotionParameters motion = null;
-        ClientPlayerEntity live = lastPlayer;
-        ClientWorld world = boundWorld;
-        if (live != null && world != null) {
-            try {
-                motion = MinecraftMotionParameters.fromPlayer(live, world);
-            } catch (RuntimeException e) {
-                motion = null; // fall back to earlier straight-line behaviour, never crash planning
-            }
-        }
         return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget, motion)
                 .thenApply(r -> new Result(r.requestId(), r.status(), r.path(), r.note(),
                         r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),

@@ -15,6 +15,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
@@ -73,6 +74,13 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         ClientChunkEvents.CHUNK_UNLOAD.register((world, chunk) ->
                 FabricWorldEventHooks.onChunkUnload(world, chunk.getPos().x, chunk.getPos().z));
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+        // PHASE-22: client lifecycle termination restores the player's original auto-jump setting.
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            execution.release();
+            if (execution.inputAdapter().autoJumpRestoreFailures() > 0) {
+                io.geopath3d.fabric.FabricClientDiagnostics.record("client-stopping", execution.inputAdapter());
+            }
+        });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
             var root = ClientCommandManager.literal("geopath");
             root.then(ClientCommandManager.literal("goto")
@@ -111,6 +119,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private void onWorldChanged(ClientWorld world) {
         lastWorldChange = System.nanoTime();
         execution.release();
+        reportAutoJumpRestore();
         lastAcceptedRequest = -1;
         lastAcceptedVersion = null;
         lastAcceptedCoverage = null;
@@ -145,6 +154,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         int maxY = (int) Math.ceil(Math.max(player.y(), goal.y())) + 4;
         if (execution.isActive()) {
             execution.stop();
+            reportAutoJumpRestore();
             send(client, "new navigation request: previous auto-walk stopped, input released");
         }
         pendingGoal = goal;
@@ -160,8 +170,18 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
 
     private void stopAuto(MinecraftClient client) {
         execution.stop();
+        reportAutoJumpRestore();
         PathRenderer.setStatus("stopped");
         send(client, "auto navigation stopped; input released");
+    }
+
+    /** PHASE-22: surfaces any auto-jump restore failure instead of silently losing the value. */
+    private void reportAutoJumpRestore() {
+        String diag = execution.inputAdapter().autoJumpRestoreDiagnostic();
+        if (diag != null) {
+            io.geopath3d.fabric.FabricClientDiagnostics.record("auto-jump", execution.inputAdapter());
+            send(MinecraftClient.getInstance(), diag);
+        }
     }
 
     private void resumeAuto(MinecraftClient client) {
@@ -184,6 +204,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         // PHASE-19: death / leaving world / dimension change must stop and release input at once.
         if (client.world == null || client.player == null) {
             execution.release();
+            reportAutoJumpRestore();
             if (source != null) onWorldChanged(null);
             return;
         }
@@ -223,7 +244,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         Vector3 goal = pendingGoal;
         pendingGoal = null;
         long reqId = pendingRequest;
-        service.submit(doneCollection, player, goal, 0.5, SearchBudget.unlimited()).thenAccept(res -> {
+        service.submitRequired(doneCollection, player, goal, 0.5, SearchBudget.unlimited()).thenAccept(res -> {
             // completion is delivered on the planner thread; final gate runs on the client thread
             client.execute(() -> {
                 if (client.world == null || client.player == null) return;

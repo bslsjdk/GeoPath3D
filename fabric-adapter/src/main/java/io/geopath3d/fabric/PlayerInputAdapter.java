@@ -21,6 +21,31 @@ import net.minecraft.client.network.ClientPlayerEntity;
  */
 public final class PlayerInputAdapter {
     /**
+     * PHASE-22: abstraction over the client's auto-jump option so the restore lifecycle can be
+     * unit-tested without a running Minecraft client. The default implementation reads/writes
+     * MinecraftClient.options.getAutoJump(); tests inject a fake store.
+     */
+    interface AutoJumpStore {
+        Boolean get();
+        void set(boolean value);
+    }
+
+    private static volatile AutoJumpStore autoJumpStore = new AutoJumpStore() {
+        @Override public Boolean get() {
+            MinecraftClient client = MinecraftClient.getInstance();
+            return client == null || client.options == null ? null : client.options.getAutoJump().getValue();
+        }
+        @Override public void set(boolean value) {
+            MinecraftClient client = MinecraftClient.getInstance();
+            if (client == null || client.options == null) throw new IllegalStateException("client options unavailable");
+            client.options.getAutoJump().setValue(value);
+        }
+    };
+
+    static void setAutoJumpStore(AutoJumpStore store) { autoJumpStore = store; }
+    static AutoJumpStore autoJumpStore() { return autoJumpStore; }
+
+    /**
      * Injected input: replaces the keyboard refresh but reproduces its per-tick semantics.
      * The controller sets base values; every tick (including vanilla's SlowDown, e.g. using an
      * item) the fields are RECOMPUTED from those bases instead of scaling the previous tick's
@@ -52,6 +77,8 @@ public final class PlayerInputAdapter {
     private boolean active;
     private boolean manualTakeover;
     private Boolean savedAutoJump;
+    private String autoJumpRestoreDiagnostic;
+    private int autoJumpRestoreFailures;
     private float appliedYaw = Float.NaN, appliedPitch = Float.NaN;
     private static final float VIEW_TAKEOVER_TOLERANCE_DEGREES = 3f;
 
@@ -69,11 +96,7 @@ public final class PlayerInputAdapter {
         // PHASE-21: the vanilla auto-jump sets input.jumping from ticksToNextAutojump inside
         // tickMovement. During controlled action execution it would press jump on its own, so
         // the option is switched off for the duration of the control and restored on release.
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client != null && client.options != null) {
-            savedAutoJump = client.options.getAutoJump().getValue();
-            if (Boolean.TRUE.equals(savedAutoJump)) client.options.getAutoJump().setValue(false);
-        }
+        captureAutoJump();
         clearFields();
     }
 
@@ -104,9 +127,26 @@ public final class PlayerInputAdapter {
         injected.sneaking = false;
     }
 
+    /** PHASE-22: captures the original auto-jump value and disables it during control. */
+    void captureAutoJump() {
+        try {
+            savedAutoJump = autoJumpStore.get();
+            if (savedAutoJump == null) {
+                // cannot read the original setting: record it instead of pretending it was restored
+                autoJumpRestoreDiagnostic = "autoJump original value could not be captured (client/options unavailable)";
+            } else if (savedAutoJump) {
+                autoJumpStore.set(false);
+            }
+        } catch (RuntimeException e) {
+            savedAutoJump = null;
+            autoJumpRestoreDiagnostic = "autoJump original value could not be captured: "
+                    + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
     /** Stops control: restores the real input and releases all movement keys. */
     public void release() {
-        if (!active) return;
+        if (!active && savedAutoJump == null) return;
         try {
             clearFields();
             if (bound != null && bound.input == injected && original != null) bound.input = original;
@@ -114,14 +154,38 @@ public final class PlayerInputAdapter {
             active = false;
             bound = null;
             original = null;
-            if (savedAutoJump != null) {
-                MinecraftClient client = MinecraftClient.getInstance();
-                if (client != null && client.options != null)
-                    client.options.getAutoJump().setValue(savedAutoJump);
-                savedAutoJump = null;
-            }
+            restoreAutoJump();
         }
     }
+
+    /**
+     * PHASE-22: restores the original auto-jump setting on every exit path. When the setting
+     * cannot be written the saved value is kept and a concrete diagnostic is recorded (never a
+     * silent loss). Idempotent: a second call after a successful restore does nothing.
+     */
+    void restoreAutoJump() {
+        if (savedAutoJump == null) return;
+        try {
+            autoJumpStore.set(savedAutoJump);
+            Boolean actual = autoJumpStore.get();
+            if (!Boolean.valueOf(savedAutoJump).equals(actual)) {
+                autoJumpRestoreFailures++;
+                autoJumpRestoreDiagnostic = "autoJump restore mismatch: saved=" + savedAutoJump + " actual=" + actual;
+                return;
+            }
+            savedAutoJump = null;
+            autoJumpRestoreDiagnostic = null;
+        } catch (RuntimeException e) {
+            autoJumpRestoreFailures++;
+            autoJumpRestoreDiagnostic = "autoJump restore failed: " + e.getClass().getSimpleName() + ": "
+                    + e.getMessage() + ", saved=" + savedAutoJump;
+        }
+    }
+
+    /** PHASE-22: last auto-jump restore diagnostic, null when restored cleanly. */
+    public String autoJumpRestoreDiagnostic() { return autoJumpRestoreDiagnostic; }
+    public int autoJumpRestoreFailures() { return autoJumpRestoreFailures; }
+    public Boolean savedAutoJump() { return savedAutoJump; }
 
     private void clearFields() {
         injected.baseForward = 0;

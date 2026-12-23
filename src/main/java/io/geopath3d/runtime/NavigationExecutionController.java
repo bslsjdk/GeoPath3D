@@ -138,6 +138,7 @@ public final class NavigationExecutionController {
     private int actionTick;
     private boolean actionJumpIssued, actionLeftGround, actionLandingChecked;
     private int actionFailTicks;
+    private int actionRestWaitTicks;
     private boolean actionJumpEnabled = true;
     private static final int JUMP_WINDOW_MAX_TICKS = 3;
     private static final int ACTION_DEVIATION_FAIL_TICKS = 12;
@@ -192,6 +193,7 @@ public final class NavigationExecutionController {
         actionTick = 0;
         actionJumpIssued = false; actionLeftGround = false; actionLandingChecked = false;
         actionFailTicks = 0;
+        actionRestWaitTicks = 0;
         state = State.READY;
         lastNote = "ready";
     }
@@ -435,7 +437,8 @@ public final class NavigationExecutionController {
         io.geopath3d.action.Action action = seg.action();
         if (action == null) { fail(State.FAILED, "segment " + segmentIndex + " has no action"); return out(); }
         if (action != currentAction) { currentAction = action; actionTick = 0; actionJumpIssued = false;
-            actionLeftGround = false; actionLandingChecked = false; actionFailTicks = 0; }
+            actionLeftGround = false; actionLandingChecked = false; actionFailTicks = 0;
+            actionRestWaitTicks = 0; }
 
         Vector3 end = action.end();
         Vector3 start = action.start();
@@ -445,6 +448,26 @@ public final class NavigationExecutionController {
             fail(State.FAILED, "action start mismatch: dist=" + round(distStart) + " dy=" + round(dyStart));
             return out();
         }
+        // PHASE-22: every action is a real rest-to-rest macro. Before issuing the first control
+        // of a new action the real player must actually be at rest on the ground (residual
+        // horizontal speed clamped, |v|<0.003); otherwise the next action would be executed
+        // from a different velocity than the one it was simulated with. No input is issued
+        // while waiting (the previous action's braking tail is zeros), bounded by ACTION_OVERRUN_TICKS.
+        boolean atRest = p.onGround()
+                && Math.abs(in.velocityX()) < 0.003 && Math.abs(in.velocityZ()) < 0.003;
+        if (actionTick == 0 && !atRest) {
+            actionRestWaitTicks++;
+            if (actionRestWaitTicks > ACTION_OVERRUN_TICKS) {
+                fail(State.FAILED, "action start never reached rest: vx=" + round(in.velocityX())
+                        + " vz=" + round(in.velocityZ()));
+                return out();
+            }
+            lastForward = 0; lastSideways = 0; lastPlayer = p;
+            lastNote = "waiting for rest before action " + action.kind();
+            return new Output(state, 0, 0, yaw, end, waypointIndex, false, lastNote,
+                    false, ActionPhase.PREP, action.kind().name());
+        }
+        if (actionTick == 0) actionRestWaitTicks = 0;
         double distEnd = Math.hypot(end.x() - p.x(), end.z() - p.z());
         double dyEnd = Math.abs(end.y() - p.y());
         if (p.onGround() && distEnd <= ACTION_END_TOLERANCE && dyEnd <= 0.35 && in.supported()) {

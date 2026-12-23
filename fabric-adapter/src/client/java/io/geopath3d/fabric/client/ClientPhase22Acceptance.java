@@ -182,7 +182,7 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
         return switch (scenario) {
             case 1 -> new Vector3(centerX + 3.5, centerY, centerZ + 2.5);
             case 2 -> new Vector3(centerX + 4.5, centerY, centerZ);
-            case 3 -> new Vector3(centerX + 6.5, centerY, centerZ);
+            case 3 -> new Vector3(centerX + 5.5, centerY, centerZ);
             case 5, 6 -> new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
             default -> new Vector3(centerX + 3.5, centerY, centerZ);
         };
@@ -243,7 +243,7 @@ public final class ClientPhase22Acceptance extends ClientPhase20Acceptance {
                     stage = 1;
                     materialVersionBeforeChange = source.environmentVersion();
                     // runtime material change ahead on the path: stone at dx=5 becomes packed ice
-                    replaceFloor(client, arenaX(5), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
+                    replaceFloor(client, arenaX(3), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                     event("changed material under the path at tick " + execution.ticks());
                 }
                 if (stage == 1 && source.environmentVersion() != materialVersionBeforeChange) stage = 2;

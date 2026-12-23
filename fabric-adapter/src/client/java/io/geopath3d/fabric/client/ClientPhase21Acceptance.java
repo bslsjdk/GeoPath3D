@@ -115,7 +115,8 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                 if (sp != null) server.execute(() -> sp.teleport(server.getOverworld(), tx, ty, tz, 0f, 0f));
             }
             teleportPlanned = true;
-            setupTicks = 0;
+            // do NOT reset setupTicks: setupTicks == 1 is the one-time structure-build entry;
+            // resetting it would rebuild the arena and re-enter the teleport branch forever.
             return;
         }
         if (scenario == 3) {

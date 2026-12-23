@@ -21,8 +21,11 @@ public final class MinecraftMotionParameters {
         if (player == null || world == null) throw new IllegalArgumentException("player and world required");
         double gravity = player.getFinalGravity();
         double stepHeight = player.getStepHeight();
-        // LivingEntity.getJumpVelocity() is protected; the attribute is its source.
+        // LivingEntity.getJumpVelocity() is protected; it is the jump-strength attribute plus
+        // the jump-boost status modifier (0.1 * (amplifier+1)). The default player multiplier is 1.
         double jumpVelocity = player.getAttributeValue(EntityAttributes.GENERIC_JUMP_STRENGTH);
+        var boost = player.getStatusEffect(net.minecraft.entity.effect.StatusEffects.JUMP_BOOST);
+        if (boost != null) jumpVelocity += 0.1 * (boost.getAmplifier() + 1);
         double movementSpeed = player.getAttributeValue(EntityAttributes.GENERIC_MOVEMENT_SPEED);
         double slipperiness = slipperinessUnder(player, world);
         // PlayerEntity.getOffGroundSpeed(): sprinting 0.026, otherwise 0.02 (flying is rejected).

@@ -345,6 +345,8 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         });
     }
 
+    private static double round6(double v) { return Math.round(v * 1_000_000.0) / 1_000_000.0; }
+
     @Override
     protected void evaluateEnd(MinecraftClient client) {
         NavigationExecutionController.State st = execution.state();
@@ -356,8 +358,8 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         boolean arrived = st == NavigationExecutionController.State.ARRIVED;
         String metrics = " episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
                 + " detail=" + execution.lastRecoveryFailureDetail()
-                + " preTicks=" + preTicks + " preMaxPos=" + round(preMaxPos) + " preMaxVel=" + round(preMaxVel)
-                + " postTicks=" + postTicks + " postMaxPos=" + round(postMaxPos) + " postMaxVel=" + round(postMaxVel)
+                + " preTicks=" + preTicks + " preMaxPos=" + round6(preMaxPos) + " preMaxVel=" + round6(preMaxVel)
+                + " postTicks=" + postTicks + " postMaxPos=" + round6(postMaxPos) + " postMaxVel=" + round6(postMaxVel)
                 + " genAfter=" + generationAfter + " recoveryTicks=" + recoveryObservedTicks
                 + " maxRecoveryTicks=" + maxRecoveryTicks
                 + " tickAvgMs=" + round(tickSamples == 0 ? 0 : totalTickNanos / 1e6 / tickSamples)

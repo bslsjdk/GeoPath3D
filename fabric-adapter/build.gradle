@@ -85,6 +85,10 @@ loom {
                 property 'geopath3d.phase21', '1'
                 property 'geopath3d.phase21.out', "${projectDir}/build/phase21.json"
             }
+            if (project.findProperty('phase22cal') != null) {
+                property 'geopath3d.phase22cal', '1'
+                property 'geopath3d.phase22cal.out', "${projectDir}/build/phase22cal.json"
+            }
             if (project.findProperty('execperf') != null) {
                 property 'geopath3d.execperf', '1'
                 property 'geopath3d.execperf.out', "${projectDir}/build/execperf.json"

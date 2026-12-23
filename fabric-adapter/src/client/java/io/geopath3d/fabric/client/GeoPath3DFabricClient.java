@@ -51,6 +51,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private final ClientPhase20Acceptance phase20 = new ClientPhase20Acceptance();
     private final ClientPhase21Acceptance phase21 = new ClientPhase21Acceptance();
     private final ClientExecPerfHarness execPerf = new ClientExecPerfHarness();
+    private final ClientPhase22Calibration phase22cal = new ClientPhase22Calibration();
     private final FabricNavigationExecution execution = new FabricNavigationExecution();
     /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
     private boolean autoWalkEnabled = false;
@@ -197,6 +198,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         phase20.tick(client);
         phase21.tick(client);
         execPerf.tick(client);
+        phase22cal.tick(client);
         if (ClientPerfHarness.enabled()) {
             perf.tick(client);
             if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }

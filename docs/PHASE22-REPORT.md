@@ -1,6 +1,6 @@
 # GeoPath3D 第二十二阶段报告（动作宏状态契约、地形参数、真实客户端校准与性能）
 
-代码 HEAD：`9117bb2`（分支 `phase22`，已快进 `bootstrap` 触发全部 workflow）。云端 CI run `51387836383`（fabric-client-autonav）及 build/benchmark/benchmark-phase2/fabric-adapter/fabric-client-selftest/mc-adapter 同 commit 全 success。本报告区分“已实现/核心测试通过/独立差分通过/真实客户端校准/真实客户端验收/仅模拟/未验证/暂不支持”。
+代码 HEAD：`d572d00`（报告提交；代码提交 `9117bb2`，分支 `phase22`，已快进 `bootstrap` 触发全部 workflow）。云端 CI run `51387836383`（fabric-client-autonav）及 build/benchmark/benchmark-phase2/fabric-adapter/fabric-client-selftest/mc-adapter 同 commit 全 success。本报告区分“已实现/核心测试通过/独立差分通过/真实客户端校准/真实客户端验收/仅模拟/未验证/暂不支持”。
 
 ## 0. 结论速览
 
@@ -29,7 +29,7 @@
 - `GridSearchPlanner`：action 模式下节点位置 = 动作真实终点（`node.pos` 随 g 改进一起更新）；重建路径直接使用搜索时保存的 `node.parentAction` 链，不再按节点坐标重新生成（重新生成会因制动策略不同得到不同边）；内部节点要求 `act.end().equals(node.pos)`，仅最终 goal 边允许到达容差；any-angle 快捷边不用于 action 模式。
 - 新增 `Phase22NodeContractTest`（10）：单直线、连续两段 WALK、WALK→STEP_UP、STEP_UP→WALK、JUMP→WALK、WALK 转向、JUMP 转向、容差边界、多动作反复转向、搜索边=重建边。每条链断言 `A_i.end=A_{i+1}.start`、`terminalVelocity=initialVelocity`、`endState=startState`、路径验证通过。
 
-## 3. P1 物理参数随地形变化（已实现，核心测试通过；Fabric 读取已实现，真实客户端场景已接入未跑）
+## 3. P1 物理参数随地形变化（已实现，核心测试通过；Fabric 读取已实现，真实客户端验收已通过）
 
 - 核心新增 `SurfaceProperties`（known/slipperiness/velocityMultiplier/jumpVelocityMultiplier/stepHeight）、`SurfacePropertyMap`（位置索引，缺失=UNKNOWN）、`EnvironmentMotionQuery`（`atFeet` / `velocityMultiplierAt`）、`SnapshotMotionQuery`（核心实现，按 vanilla `getVelocityAffectingPos = floor(y-0.500001)` 与脚下方块规则；未知拒绝，绝不沿用起点摩擦）。
 - `JumpDynamics.step(..., EnvironmentMotionQuery)`：每 tick 按移动前脚下位置取 slipperiness/地面速度/jump 乘子，按移动后位置取 velocityMultiplier；未知/未加载返回 UNSUPPORTED。旧 6 参重载用 `constant(p)` 保持兼容。

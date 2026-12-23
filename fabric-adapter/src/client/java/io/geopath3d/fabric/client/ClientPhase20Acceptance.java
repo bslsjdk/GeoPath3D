@@ -71,6 +71,11 @@ public class ClientPhase20Acceptance {
     /** PHASE-21: lets the real-client acceptance subclass reuse this driver with its own scenarios. */
     protected boolean isEnabled() { return enabled(); }
 
+    /** PHASE-21: output JSON path; the subclass points this at its own property. */
+    protected String outPath() {
+        return System.getProperty("geopath3d.phase20.out", "phase20.json");
+    }
+
     /** PHASE-21: lets the real-client acceptance subclass reuse this driver with its own scenarios. */
     protected ClientPhase20Acceptance() { }
 
@@ -133,7 +138,7 @@ public class ClientPhase20Acceptance {
         events.add(msg);
         eventCount++;
         if (eventCount % 10 == 0 || msg.startsWith("RESULT") || msg.startsWith("scenario")) {
-            try (FileWriter fw = new FileWriter(System.getProperty("geopath3d.phase20.out", "phase20.json") + ".progress", true)) {
+            try (FileWriter fw = new FileWriter(outPath() + ".progress", true)) {
                 fw.write(ticks + " " + msg + "\n");
             } catch (Exception ignored) { }
         }
@@ -1005,7 +1010,7 @@ public class ClientPhase20Acceptance {
     }
 
     protected void write(String kind, MinecraftClient client) {
-        String out = System.getProperty("geopath3d.phase20.out", "phase20.json");
+        String out = outPath();
         try (PrintWriter w = new PrintWriter(new FileWriter(out))) {
             w.println("{");
             w.println("  \"kind\": \"" + kind + "\",");

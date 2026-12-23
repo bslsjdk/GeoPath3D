@@ -57,6 +57,10 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
 
     @Override protected boolean isEnabled() { return enabled(); }
 
+    @Override protected String outPath() {
+        return System.getProperty("geopath3d.phase21.out", "phase21.json");
+    }
+
     private Path plannedPath;
     private final TreeSet<String> plannedKinds = new TreeSet<>();
     private int jumpPressTicks;

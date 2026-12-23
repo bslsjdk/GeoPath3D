@@ -41,6 +41,8 @@ public final class ActionGenerator {
     private final double tolerance;
     private final int maxTicks;
     private final EnvironmentMotionQuery environment;
+    private final io.geopath3d.movement.SupportModel supportModel;
+    private ActionStats stats;
 
     public ActionGenerator(MovementProfile profile, CollisionWorld world) {
         this(profile, world, DEFAULT_TOLERANCE, 80);
@@ -62,9 +64,12 @@ public final class ActionGenerator {
             throw new IllegalArgumentException("profile requires environment parameters but has no environment query");
         this.environment = profile.environmentQuery() != null
                 ? profile.environmentQuery() : EnvironmentMotionQuery.constant(profile.motion());
+        this.supportModel = new io.geopath3d.movement.SupportModel(world, world.defaultPolicy());
     }
 
     public EnvironmentMotionQuery environment() { return environment; }
+    /** PHASE-22: per-request cost counters (optional). */
+    public void setStats(ActionStats stats) { this.stats = stats; }
 
     /**
      * Generates the best macro action from {@code from} to {@code to}. Ground moves are tried
@@ -106,8 +111,16 @@ public final class ActionGenerator {
     }
 
     private Result walk(Vector3 from, Vector3 to, float yaw, double horizontal, boolean forceFall) {
+        if (stats != null) { if (forceFall) stats.incFall(); else stats.incWalk(); }
         if (!profile.requiresGroundSupport() || !supported(from))
             return Result.reject("start lacks ground support");
+        // PHASE-22 candidate filter: a ground move must have real ground support near the target
+        // (existing support surfaces, unknown regions never count as safe). This skips the
+        // full per-tick simulation for candidates that can never become a valid action end.
+        if (!forceFall && ActionOptimization.candidateFilterEnabled() && !hasTargetSupport(to, horizontal)) {
+            if (stats != null) stats.incCandidateFiltered();
+            return Result.reject("no support surface at target");
+        }
         JumpDynamics.State s = new JumpDynamics.State(from, JumpDynamics.restVelocity(motion), true, yaw, false);
         List<ActionTrajectory.Sample> samples = new ArrayList<>();
         samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround(),
@@ -147,7 +160,9 @@ public final class ActionGenerator {
                 }
             }
             JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, false);
+            long tSim0 = System.nanoTime();
             JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment);
+            if (stats != null) { stats.addSimTicks(1); stats.addSimulationNanos(System.nanoTime() - tSim0); }
             if (!r.ok()) return Result.reject("walk step unsupported: " + r.reason());
             if (r.steppedUp()) steppedUp = true;
             s = r.state();
@@ -196,8 +211,13 @@ public final class ActionGenerator {
     }
 
     private Result jump(Vector3 from, Vector3 to, float yaw, double horizontal) {
+        if (stats != null) stats.incJump();
         if (!profile.requiresGroundSupport() || !supported(from))
             return Result.reject("start lacks ground support");
+        if (ActionOptimization.candidateFilterEnabled() && !hasTargetSupport(to, horizontal)) {
+            if (stats != null) stats.incCandidateFiltered();
+            return Result.reject("no support surface at target");
+        }
         JumpDynamics.State s = new JumpDynamics.State(from, JumpDynamics.restVelocity(motion), true, yaw, false);
         List<ActionTrajectory.Sample> samples = new ArrayList<>();
         samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround(),
@@ -229,7 +249,9 @@ public final class ActionGenerator {
             }
             boolean jumping = t == 1;
             JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, jumping);
+            long tSim0 = System.nanoTime();
             JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment);
+            if (stats != null) { stats.addSimTicks(1); stats.addSimulationNanos(System.nanoTime() - tSim0); }
             if (!r.ok()) return Result.reject("jump step unsupported: " + r.reason());
             s = r.state();
             if (!s.onGround()) leftGround = true;
@@ -292,7 +314,9 @@ public final class ActionGenerator {
         Action action = new Action(kind, from, end, ticks, initial, terminal,
                 MotionState.GROUNDED, MotionState.GROUNDED, new ActionTrajectory(samples),
                 params, ticks);
+        long tVer0 = System.nanoTime();
         ActionTrajectoryVerifier.Result vr = verifier.verify(action);
+        if (stats != null) { stats.addVerificationNanos(System.nanoTime() - tVer0); stats.addVerifyTicks(vr.ticksChecked()); }
         if (vr.status() == ActionTrajectoryVerifier.Status.UNSUPPORTED)
             return Result.reject("verifier unsupported: " + vr.reason());
         if (!vr.valid()) return Result.reject("verifier rejected: " + vr.reason());
@@ -300,7 +324,42 @@ public final class ActionGenerator {
     }
 
     private boolean supported(Vector3 pos) {
-        return new io.geopath3d.movement.SupportModel(world, world.defaultPolicy()).isSupported(profile, pos);
+        return supportModel.isSupported(profile, pos);
+    }
+
+    /**
+     * PHASE-22 candidate filter: no valid action end can exist without a real support surface
+     * near the requested target. Stage 1 (cheap broad phase): query the snapshot's existing
+     * support-surface index for a surface whose top is within the action's arrival height
+     * tolerance and whose bounds overlap the target footprint+tolerance. Stage 2 (precise): when
+     * such a surface exists, check the existing SupportModel at a small grid of points within
+     * the horizontal/vertical arrival tolerance. Unknown regions have no support surface and
+     * never pass. The filter can only skip candidates that cannot become a valid action.
+     */
+    private boolean hasTargetSupport(Vector3 to, double horizontal) {
+        if (supportModel.isSupported(profile, to)) return true;
+        io.geopath3d.environment.EnvironmentSnapshot snap = world.snapshot();
+        io.geopath3d.movement.SupportSurfaceIndex index = snap.supportIndex(
+                () -> io.geopath3d.movement.SupportSurfaceIndex.build(
+                        io.geopath3d.movement.SupportModel.deriveSurfaces(snap)));
+        double tol = horizontal < 1e-9 ? 0.0 : Math.max(tolerance, LANDING_TOLERANCE);
+        double halfW = profile.shape().worldBounds(io.geopath3d.math.Transform3D.IDENTITY).sizeX() / 2.0;
+        double h = 0.12 + 1e-3;
+        AABB region = AABB.of(to.x() - tol - halfW, to.y() - h, to.z() - tol - halfW,
+                to.x() + tol + halfW, to.y() + h, to.z() + tol + halfW);
+        java.util.List<io.geopath3d.support.SupportSurface> near = index.query(region);
+        boolean broad = false;
+        for (io.geopath3d.support.SupportSurface s : near) {
+            double top = s.bounds().maxY();
+            if (top >= to.y() - 0.12 - 1e-3 && top <= to.y() + 0.12 + 1e-3) { broad = true; break; }
+        }
+        if (!broad) return false;
+        double[] offsets = {-tol, -tol * 0.5, 0, tol * 0.5, tol};
+        for (double dy : new double[]{-0.12, 0, 0.12}) for (double dx : offsets) for (double dz : offsets) {
+            Vector3 p = new Vector3(to.x() + dx, to.y() + dy, to.z() + dz);
+            if (supportModel.isSupported(profile, p)) return true;
+        }
+        return false;
     }
 
     /** Approximate steady-state walking speed for cost estimates. */

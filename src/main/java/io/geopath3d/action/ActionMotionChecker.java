@@ -30,6 +30,10 @@ public final class ActionMotionChecker implements MotionChecker {
     private final ActionGenerator generator;
     private final SupportModel support;
     private final Map<String, Action> cache = new ConcurrentHashMap<>();
+    /** PHASE-22: failed edge results bound to the snapshot revision (same request lifetime). */
+    private final Map<String, String> failureCache = new ConcurrentHashMap<>();
+    private final ActionStats stats = new ActionStats();
+    private final long snapshotRevision;
     private final boolean allowJump;
 
     public ActionMotionChecker(CollisionWorld world, MovementProfile profile) {
@@ -44,12 +48,22 @@ public final class ActionMotionChecker implements MotionChecker {
         this.world = world;
         this.profile = profile;
         this.generator = new ActionGenerator(profile, world);
+        this.generator.setStats(stats);
         this.support = new SupportModel(world, world.defaultPolicy());
         this.allowJump = allowJump;
+        this.snapshotRevision = world.snapshot().revision();
     }
 
     public ActionGenerator generator() { return generator; }
     public CollisionWorld world() { return world; }
+    /** PHASE-22: cost counters for this planning request. */
+    public ActionStats stats() { return stats; }
+    /** Cache lifetime: the snapshot revision this checker was bound to. */
+    public long snapshotRevision() { return snapshotRevision; }
+
+    private String cacheKey(Vector3 from, Vector3 to) {
+        return snapshotRevision + "|" + key(from, to);
+    }
 
     @Override
     public MoveCheck check(Vector3 from, Vector3 to) {
@@ -62,27 +76,55 @@ public final class ActionMotionChecker implements MotionChecker {
                 return MoveCheck.reject("position lacks ground support", 1);
             return MoveCheck.allow(0.0, 1);
         }
+        long t0 = System.nanoTime();
+        stats.incGenerated();
+        String ck = cacheKey(from, to);
+        Action success = cache.get(ck);
+        if (success != null) {
+            stats.incSuccessCacheHit();
+            return MoveCheck.allow(success.cost(), 1, success);
+        }
+        String failed = ActionOptimization.failureCacheEnabled() ? failureCache.get(ck) : null;
+        if (failed != null) {
+            stats.incFailureCacheHit();
+            return MoveCheck.reject(failed, 1);
+        }
         ActionGenerator.Result res = generator.generate(from, to, allowJump);
-        if (!res.ok()) return MoveCheck.reject(res.reason(), 1);
+        stats.addCandidateNanos(System.nanoTime() - t0);
+        if (!res.ok()) {
+            stats.incRejected();
+            if (ActionOptimization.failureCacheEnabled()) failureCache.put(ck, res.reason());
+            return MoveCheck.reject(res.reason(), 1);
+        }
+        stats.incAccepted();
         Action action = res.action();
-        cache.put(key(from, to), action);
+        cache.put(ck, action);
         // PHASE-22: report the real action so the planner's node is its true terminal state.
         return MoveCheck.allow(action.cost(), 1, action);
     }
 
     /** Returns the action generated for the last accepted move from {@code from} to {@code to}. */
     public Action actionFor(Vector3 from, Vector3 to) {
-        return cache.get(key(from, to));
+        return cache.get(cacheKey(from, to));
     }
 
     /** Regenerates (or retrieves) the action for the edge; null when no valid action exists. */
     public Action checkAction(Vector3 from, Vector3 to) {
         if (from == null || to == null || from.equals(to)) return null;
-        Action cached = cache.get(key(from, to));
-        if (cached != null) return cached;
+        String ck = cacheKey(from, to);
+        stats.incGenerated();
+        Action cached = cache.get(ck);
+        if (cached != null) { stats.incSuccessCacheHit(); return cached; }
+        String failed = ActionOptimization.failureCacheEnabled() ? failureCache.get(ck) : null;
+        if (failed != null) { stats.incFailureCacheHit(); return null; }
         ActionGenerator.Result res = generator.generate(from, to, allowJump);
-        if (!res.ok()) return null;
-        cache.put(key(from, to), res.action());
+        if (!res.ok()) {
+            stats.incRejected();
+            if (ActionOptimization.failureCacheEnabled()) failureCache.put(ck, res.reason());
+            return null;
+        }
+        stats.incAccepted();
+        cache.put(ck, res.action());
         return res.action();
     }
 

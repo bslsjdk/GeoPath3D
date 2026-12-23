@@ -113,6 +113,7 @@ public final class GridSearchPlanner {
             if (p != null) {
                 ValidationResult vr = validator.validate(p);
                 if (vr.valid()) {
+                    if (ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker m) stats.addActionStats(m.stats());
                     ctx.finish();
                     return PathResult.success(p.withValidation(vr), stats, revision, List.of("direct path"));
                 }
@@ -129,6 +130,7 @@ public final class GridSearchPlanner {
         boolean lazy = !actionModel && algorithm == SearchAlgorithm.LAZY_THETA_STAR;
         boolean useH = algorithm != SearchAlgorithm.DIJKSTRA;
 
+        long searchStartNanos = System.nanoTime();
         Map<String, Node> nodes = new HashMap<>();
         Node startNode = new Node(start, null);
         startNode.virtual = true;
@@ -342,6 +344,8 @@ public final class GridSearchPlanner {
             }
             if (aborted) break;
         }
+        stats.addSearchNanos(System.nanoTime() - searchStartNanos);
+        stats.setNodeCount(nodes.size());
         if (aborted) return abort(ctx, stats, revision, t0, bestGoal, start, goal, profile, validator);
         if (bestGoal == null) {
             ctx.finish();
@@ -350,7 +354,10 @@ public final class GridSearchPlanner {
         }
         // reconstruct via the shared helper (same validation path as abort's PARTIAL)
         io.geopath3d.action.ActionMotionChecker amc = ctx.checker() instanceof io.geopath3d.action.ActionMotionChecker m ? m : null;
+        long reconstructStartNanos = System.nanoTime();
         PathResult done = reconstruct(bestGoal, start, goal, profile, validator, stats, revision, true, goalAction, amc);
+        stats.addReconstructNanos(System.nanoTime() - reconstructStartNanos);
+        if (amc != null) stats.addActionStats(amc.stats());
         ctx.finish();
         if (done == null) {
             return PathResult.failure(PathStatus.INTERNAL_ERROR, null, stats, revision,

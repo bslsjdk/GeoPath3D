@@ -85,14 +85,17 @@ public final class ClientExecPerfHarness {
     private int arenaX, arenaY, arenaZ;
 
     public void tick(MinecraftClient client) {
-        if (enabled()) {
-            // PHASE-21: this harness measures the action model (stairs + jump) in its own arena;
-            // the Phase-19/20 flat-walk measurements are recorded by the same harness in the
-            // earlier commits and are not mixed into one run.
-            if (actionPhase == 0) actionPhase = 1;
-            if (actionPhase < 6) tickActionPerf(client);
-            return;
-        }
+        if (!enabled()) return;
+        // PHASE-21: this harness measures the action model (stairs + jump) in its own arena;
+        // the Phase-19/20 flat-walk measurements are recorded by the same harness in the
+        // earlier commits and are not mixed into one run.
+        if (actionPhase == 0) actionPhase = 1;
+        if (actionPhase < 6) tickActionPerf(client);
+        return;
+    }
+
+    /** Original Phase-19/20 flat-walk measurement flow (kept for reference; unused in Phase 21). */
+    private void tickLegacy(MinecraftClient client) {
         if (phase == 7) return;
         ticks++;
         if (ticks > 30000) { finish(client, "timeout"); return; }

@@ -290,9 +290,11 @@ public final class ClientPhase22Calibration {
     private void run(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         scenarioTicks++;
         if (scenarioTicks > 600) { fail(client, "run-timeout"); return; }
-        // The input applied at the end of tick k-1 drives the vanilla movement of tick k, so the
-        // state observed now (after tick k) pairs with lastApplied. Tick 0 is the initial state.
-        record(player, scenarioTicks - 1, lastForward, lastSideways, lastJump);
+        // Record the input values that the vanilla movement of THIS tick actually consumed
+        // (reported by the injected input), never the scripted intent: that removes any one-tick
+        // skew between when the harness applies input and when the client runs movement.
+        double[] used = input.lastUsed();
+        record(player, scenarioTicks - 1, used[0], used[1], used[2] > 0);
         int t = runTicks;
         if (t >= scenarioLength()) {
             finishScenario(client, world, player);

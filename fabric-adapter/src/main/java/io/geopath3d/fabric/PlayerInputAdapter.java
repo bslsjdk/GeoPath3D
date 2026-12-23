@@ -55,9 +55,13 @@ public final class PlayerInputAdapter {
         float baseForward, baseSideways;
         /** PHASE-21: true only in the controller's jump window tick (single tick, never held). */
         boolean baseJumping;
+        /** PHASE-22: the exact values consumed by this tick's movement (for calibration records). */
+        float usedForward, usedSideways;
+        boolean usedJumping;
         @Override public void tick(boolean slowDown, float factor) {
             float f = io.geopath3d.runtime.InputShaping.shape(baseForward, slowDown, factor);
             float s = io.geopath3d.runtime.InputShaping.shape(baseSideways, slowDown, factor);
+            usedForward = f; usedSideways = s; usedJumping = baseJumping;
             movementForward = f;
             movementSideways = s;
             pressingForward = baseForward > 0;
@@ -239,6 +243,11 @@ public final class PlayerInputAdapter {
         player.setYaw(yawDegrees);
         appliedYaw = player.getYaw();
         appliedPitch = player.getPitch();
+    }
+
+    /** PHASE-22: the forward/sideways/jump values actually consumed by the last movement tick. */
+    public double[] lastUsed() {
+        return new double[]{injected.usedForward, injected.usedSideways, injected.usedJumping ? 1 : 0};
     }
 
     /** Real player velocity, client thread. */

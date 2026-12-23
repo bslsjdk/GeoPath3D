@@ -118,7 +118,7 @@ public final class ClientPhase22Calibration {
             var stone = Blocks.STONE.getDefaultState();
             var air = Blocks.AIR.getDefaultState();
             for (int dx = -8; dx <= 12; dx++)
-                for (int dz = -6; dz <= 6; dz++) {
+                for (int dz = -8; dz <= 16; dz++) {
                     for (int dy = 0; dy <= 6; dy++)
                         w.setBlockState(new BlockPos(ax + dx, ay + dy, az + dz), air);
                     w.setBlockState(new BlockPos(ax + dx, ay - 1, az + dz), stone);
@@ -135,56 +135,47 @@ public final class ClientPhase22Calibration {
             var stone = Blocks.STONE.getDefaultState();
             var air = Blocks.AIR.getDefaultState();
             var ice = Blocks.PACKED_ICE.getDefaultState();
+            var slab = Blocks.STONE_SLAB.getDefaultState().with(SlabBlock.TYPE, SlabType.BOTTOM);
             // reset the capture area to flat stone, air above
             for (int dx = -8; dx <= 12; dx++)
-                for (int dz = -6; dz <= 6; dz++) {
+                for (int dz = -8; dz <= 16; dz++) {
                     for (int dy = 0; dy <= 6; dy++)
                         w.setBlockState(new BlockPos(ax + dx, ay + dy, az + dz), air);
                     w.setBlockState(new BlockPos(ax + dx, ay - 1, az + dz), stone);
                 }
+            // The player starts at (ax+0.5, ay, az+0.5) with yaw 0 and walks along +z, so every
+            // structure is placed in the x=ax column at increasing z (the walk direction).
             switch (scenario) {
-                case 3 -> { // slab step up at dx=2 (bottom slab, top +0.5)
-                    for (int dz = -2; dz <= 2; dz++) {
-                        w.setBlockState(new BlockPos(ax + 2, ay, az + dz),
-                                Blocks.STONE_SLAB.getDefaultState().with(SlabBlock.TYPE, SlabType.BOTTOM));
-                        w.setBlockState(new BlockPos(ax + 3, ay, az + dz),
-                                Blocks.STONE_SLAB.getDefaultState().with(SlabBlock.TYPE, SlabType.BOTTOM));
-                    }
+                case 3 -> { // bottom slab step up at z=2..3 (top +0.5)
+                    w.setBlockState(new BlockPos(ax, ay, az + 2), slab);
+                    w.setBlockState(new BlockPos(ax, ay, az + 3), slab);
                 }
-                case 4 -> { // slab platform (top +0.5) at dx 0..2, player stands on it, steps down
-                    for (int dx = 0; dx <= 2; dx++)
-                        for (int dz = -2; dz <= 2; dz++)
-                            w.setBlockState(new BlockPos(ax + dx, ay, az + dz),
-                                    Blocks.STONE_SLAB.getDefaultState().with(SlabBlock.TYPE, SlabType.BOTTOM));
+                case 4 -> { // slab platform (top +0.5) at z=0..1, player stands on it, steps down
+                    w.setBlockState(new BlockPos(ax, ay, az), slab);
+                    w.setBlockState(new BlockPos(ax, ay, az + 1), slab);
                 }
-                case 5 -> { // 3 stairs: +0.5, +1.0, +1.5
-                    for (int dz = -2; dz <= 2; dz++) {
-                        w.setBlockState(new BlockPos(ax + 2, ay, az + dz),
-                                Blocks.STONE_SLAB.getDefaultState().with(SlabBlock.TYPE, SlabType.BOTTOM));
-                        w.setBlockState(new BlockPos(ax + 3, ay, az + dz), stone);
-                        w.setBlockState(new BlockPos(ax + 4, ay + 1, az + dz), stone);
-                    }
+                case 5 -> { // 3 stairs along +z: +0.5, +1.0, +1.5
+                    w.setBlockState(new BlockPos(ax, ay, az + 2), slab);
+                    w.setBlockState(new BlockPos(ax, ay, az + 3), stone);
+                    w.setBlockState(new BlockPos(ax, ay, az + 4), stone);
+                    w.setBlockState(new BlockPos(ax, ay + 1, az + 4), slab);
                 }
-                case 6 -> { // single block platform at dx=2..3
-                    for (int dx = 2; dx <= 3; dx++)
-                        for (int dz = -2; dz <= 2; dz++)
-                            w.setBlockState(new BlockPos(ax + dx, ay, az + dz), stone);
+                case 6 -> { // single block platform at z=2..3 (top +1.0)
+                    w.setBlockState(new BlockPos(ax, ay, az + 2), stone);
+                    w.setBlockState(new BlockPos(ax, ay, az + 3), stone);
                 }
-                case 7 -> { // raised platform (3 blocks high) for a real fall: dx 2..4 top at +3
-                    for (int dx = 2; dx <= 4; dx++)
-                        for (int dz = -2; dz <= 2; dz++)
-                            for (int dy = 0; dy <= 2; dy++)
-                                w.setBlockState(new BlockPos(ax + dx, ay + dy, az + dz), stone);
+                case 7 -> { // raised platform 3 high at z=2..3, player starts on top at z=2.5
+                    for (int dz = 2; dz <= 3; dz++)
+                        for (int dy = 0; dy <= 2; dy++)
+                            w.setBlockState(new BlockPos(ax, ay + dy, az + dz), stone);
                 }
-                case 8 -> { // stone at dx<=0, packed ice at dx>=1
-                    for (int dx = 1; dx <= 8; dx++)
-                        for (int dz = -2; dz <= 2; dz++)
-                            w.setBlockState(new BlockPos(ax + dx, ay - 1, az + dz), ice);
+                case 8 -> { // stone floor under z<=0, packed ice from z=1 onward
+                    for (int dz = 1; dz <= 8; dz++)
+                        w.setBlockState(new BlockPos(ax, ay - 1, az + dz), ice);
                 }
-                case 9 -> { // ceiling at ay+2 over dx 1..4
-                    for (int dx = 1; dx <= 4; dx++)
-                        for (int dz = -2; dz <= 2; dz++)
-                            w.setBlockState(new BlockPos(ax + dx, ay + 2, az + dz), stone);
+                case 9 -> { // ceiling at ay+2 over z=1..4
+                    for (int dz = 1; dz <= 4; dz++)
+                        w.setBlockState(new BlockPos(ax, ay + 2, az + dz), stone);
                 }
                 default -> { }
             }
@@ -207,7 +198,7 @@ public final class ClientPhase22Calibration {
             switch (scenario) {
                 case 1 -> { yaw = 90f; sx = ax + 0.5; sz = az + 0.5; }
                 case 4 -> { sx = ax + 0.5; sy = ay + 0.5; sz = az + 0.5; }
-                case 7 -> { sx = ax + 2.5; sy = ay + 3.0; sz = az + 0.5; }
+                case 7 -> { sx = ax + 0.5; sy = ay + 3.0; sz = az + 2.5; }
                 default -> { }
             }
             baseYaw = yaw;
@@ -261,7 +252,7 @@ public final class ClientPhase22Calibration {
             case 2 -> forward = t < 8 ? 1.0 : 0.0;
             case 3 -> forward = t < 15 ? 1.0 : 0.0;
             case 4 -> forward = t < 10 ? 1.0 : 0.0;
-            case 5 -> forward = t < 30 ? 1.0 : 0.0;
+            case 5 -> forward = t < 24 ? 1.0 : 0.0;
             case 6 -> { forward = t < 20 ? 1.0 : 0.0; jump = t == 0; }
             case 7 -> forward = t < 10 ? 1.0 : 0.0;
             case 8 -> forward = t < 25 ? 1.0 : 0.0;
@@ -278,7 +269,7 @@ public final class ClientPhase22Calibration {
             case 3, 4 -> 26;
             case 5 -> 40;
             case 6, 9 -> 30;
-            case 7 -> 26;
+            case 7 -> 40;
             case 8 -> 34;
             default -> 30;
         };

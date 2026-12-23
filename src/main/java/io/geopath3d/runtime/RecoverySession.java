@@ -188,7 +188,13 @@ public final class RecoverySession {
 
     /** Advances recovery by one tick using the real observed player state. */
     public Output tick(long tick, RealState real, Ports ports) {
-        if (machine.state() == RecoveryState.RUNNING || machine.state() == RecoveryState.FAILED)
+        if (machine.state() == RecoveryState.RUNNING) {
+            // still running the original path: the adapter keeps executing it; the session
+            // itself does not issue inputs outside recovery
+            return new Output(RecoveryState.RUNNING, 0, 0, Float.NaN, false, false, null,
+                    transaction.current(), null, null, 0, requestId, null, "");
+        }
+        if (machine.state() == RecoveryState.FAILED)
             return Output.of(machine.state(), true, failureDetail);
         totalRecoveryTicks++;
         // global guards: manual takeover / world switch always win

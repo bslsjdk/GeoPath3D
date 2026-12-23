@@ -66,6 +66,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
+        execution.setRecoveryService(service);
         // Hook capabilities: these listeners are installed here (registration itself proves the
         // event is wired); the network-handler mixin marks itself from its static initializer.
         FabricWorldEventHooks.markWorldEventsRegistered();

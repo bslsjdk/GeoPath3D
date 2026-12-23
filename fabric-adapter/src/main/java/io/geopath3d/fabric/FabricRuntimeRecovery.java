@@ -1,0 +1,265 @@
+package io.geopath3d.fabric;
+
+import io.geopath3d.action.Action;
+import io.geopath3d.action.ActionTrajectory;
+import io.geopath3d.action.MotionParameters;
+import io.geopath3d.environment.EnvironmentSnapshot;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.path.Path;
+import io.geopath3d.path.PathSegment;
+import io.geopath3d.runtime.ChunkCoverage;
+import io.geopath3d.runtime.NavigationCoordinator;
+import io.geopath3d.runtime.PlayerState;
+import io.geopath3d.runtime.RecoverySession;
+import io.geopath3d.runtime.RecoveryState;
+import io.geopath3d.runtime.RegionVersion;
+import io.geopath3d.runtime.ReplanFailureReason;
+import io.geopath3d.runtime.WorldStateSource;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * PHASE-23: Fabric binding of {@link RecoverySession}. Client thread only for all live reads
+ * (world, player, snapshots, input); the planner worker only ever receives the immutable
+ * snapshot built by the client-thread collector.
+ *
+ * On a valid invalidation the original input is released at once and the session decides from
+ * the REAL player state: rest -> fresh snapshot -> plan; moving on ground -> validated braking
+ * -> fresh snapshot -> plan; airborne -> only a still-safe landing trajectory continues. The
+ * new plan is committed only after R_start == R_publish, real rest, generation still current
+ * and no manual takeover; otherwise input stays released and the concrete reason is reported.
+ */
+public final class FabricRuntimeRecovery {
+    private final RecoverySession session;
+    private final FabricNavigationService service;
+    private FabricWorldStateSource source;
+    private ClientWorld world;
+    private String dimension;
+    private long requestId;
+    private Vector3 goal;
+    private MotionParameters motion;
+    private long tick;
+    private RecoverySession.PlanHandle activePlan;
+    private RecoverySession.SnapshotSession activeSnapshot;
+    private long planGeneration;
+    private CompletableFuture<FabricNavigationService.Result> future;
+    private volatile FabricNavigationService.Result planResult;
+    private Path readyPath;
+    private RegionVersion readyVersion;
+    private ChunkCoverage readyCoverage;
+    private long readyRevision;
+    private String lastNote = "";
+    private int recoveryCount, generationStale;
+    private long recoveryStartTick = -1, lastRecoveryTicks;
+    private long maxRecoveryTicks;
+
+    public FabricRuntimeRecovery(FabricNavigationService service, int maxAttempts, int coalesceTicks) {
+        if (service == null) throw new IllegalArgumentException("service required");
+        this.service = service;
+        this.session = new RecoverySession(maxAttempts, coalesceTicks, 4096, 60);
+    }
+
+    public RecoveryState state() { return session.state(); }
+    public boolean isRecovering() { return session.isRecovering(); }
+    public ReplanFailureReason failure() { return session.failure(); }
+    public String failureDetail() { return session.failureDetail(); }
+    public String note() { return lastNote; }
+    public long generation() { return session.generation(); }
+    public int recoveryCount() { return recoveryCount; }
+    public int generationStaleCount() { return session.generationStaleCount(); }
+    public long lastRecoveryTicks() { return lastRecoveryTicks; }
+    public long maxRecoveryTicks() { return maxRecoveryTicks; }
+    public Path readyPath() { return readyPath; }
+    public RegionVersion readyVersion() { return readyVersion; }
+    public ChunkCoverage readyCoverage() { return readyCoverage; }
+    public long readyRevision() { return readyRevision; }
+    public long requestId() { return requestId; }
+
+    /** Starts a recovery episode for the given invalidation; releases original control input. */
+    public void begin(FabricWorldStateSource source, ClientWorld world, String dimension, long requestId,
+                      Vector3 goal, MotionParameters motion, Action inFlight, int actionTick,
+                      PlayerInputAdapter input, String reason) {
+        if (source == null || world == null || goal == null || motion == null)
+            throw new IllegalArgumentException("source, world, goal and motion required");
+        this.source = source;
+        this.world = world;
+        this.dimension = dimension;
+        this.requestId = requestId;
+        this.goal = goal;
+        this.motion = motion;
+        this.readyPath = null;
+        this.readyVersion = null;
+        this.readyCoverage = null;
+        this.activePlan = null;
+        this.activeSnapshot = null;
+        this.planResult = null;
+        this.future = null;
+        this.recoveryStartTick = -1;
+        session.setMotion(motion);
+        session.beginExecution(goal, requestId, world, dimension);
+        // invalidate bumps the generation and records the in-flight action
+        session.invalidate(0, reason, inFlight, actionTick);
+        // stop issuing the original path's controls at once; the real player may still coast
+        if (input != null) input.apply(0, 0, false);
+    }
+
+    /** Client thread: one tick of the recovery. Returns the real control output to apply. */
+    public RecoverySession.Output tick(ClientPlayerEntity player, ClientWorld currentWorld,
+                                       PlayerInputAdapter input) {
+        if (session.state() == RecoveryState.RUNNING) {
+            return new RecoverySession.Output(RecoveryState.RUNNING, 0, 0, Float.NaN, false, false,
+                    readyPath, session.generation(), readyVersion, readyCoverage, readyRevision,
+                    requestId, null, "");
+        }
+        if (session.state() == RecoveryState.FAILED) {
+            return new RecoverySession.Output(RecoveryState.FAILED, 0, 0, Float.NaN, false, true,
+                    null, session.generation(), null, null, 0, requestId, session.failure(), session.failureDetail());
+        }
+        if (player == null || currentWorld == null || currentWorld != world) {
+            session.abort("world gone or changed");
+            return failed("world gone or changed");
+        }
+        tick++;
+        if (recoveryStartTick < 0) recoveryStartTick = tick;
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        var vel = player.getVelocity();
+        boolean manual = input != null && input.pollManualTakeover();
+        RecoverySession.RealState real = new RecoverySession.RealState(ps, vel.x, vel.y, vel.z,
+                player.getYaw(), manual, world, dimension);
+        RecoverySession.Ports ports = new RecoverySession.Ports() {
+            @Override public EnvironmentSnapshot localSnapshot(PlayerState p) {
+                return collectLocal(player);
+            }
+            @Override public RecoverySession.SnapshotSession startSnapshot(int minX, int minY, int minZ,
+                                                                          int maxX, int maxY, int maxZ) {
+                return startCollect(player, minX, minY, minZ, maxX, maxY, maxZ);
+            }
+            @Override public RecoverySession.PlanHandle submitPlan(long generation, RecoverySession.SnapshotSession snap,
+                                                                   PlayerState start, Vector3 g) {
+                return submit(generation, snap, start, g);
+            }
+            @Override public RegionVersion liveVersion(int minX, int minZ, int maxX, int maxZ) {
+                return RegionVersion.capture(source, world, dimension, minX, minZ, maxX, maxZ);
+            }
+        };
+        RecoverySession.Output out = session.tick(tick, real, ports);
+        lastNote = out.detail() == null ? "" : out.detail();
+        if (out.state() == RecoveryState.READY_TO_RESUME || out.state() == RecoveryState.RUNNING) {
+            if (out.readyPath() != null) {
+                readyPath = out.readyPath();
+                readyVersion = out.version();
+                readyCoverage = out.coverage();
+                readyRevision = out.revision();
+            }
+        }
+        if (out.state() == RecoveryState.FAILED) {
+            lastRecoveryTicks = tick - recoveryStartTick;
+            maxRecoveryTicks = Math.max(maxRecoveryTicks, lastRecoveryTicks);
+            if (activePlan != null) activePlan.cancel();
+            activePlan = null;
+            if (input != null) input.release();
+        }
+        if (out.state() == RecoveryState.RUNNING) {
+            lastRecoveryTicks = tick - recoveryStartTick;
+            maxRecoveryTicks = Math.max(maxRecoveryTicks, lastRecoveryTicks);
+            recoveryCount++;
+        }
+        return out;
+    }
+
+    private RecoverySession.Output failed(String why) {
+        return new RecoverySession.Output(RecoveryState.FAILED, 0, 0, Float.NaN, false, true,
+                null, session.generation(), null, null, 0, requestId,
+                ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, why);
+    }
+
+    private EnvironmentSnapshot collectLocal(ClientPlayerEntity player) {
+        source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        int minX = (int) Math.floor(ps.x()) - 6, maxX = (int) Math.floor(ps.x()) + 6;
+        int minZ = (int) Math.floor(ps.z()) - 6, maxZ = (int) Math.floor(ps.z()) + 6;
+        int minY = (int) Math.floor(ps.y()) - 8, maxY = (int) Math.floor(ps.y()) + 6;
+        var svc = new FabricWorldSnapshotService(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096);
+        svc.setPlayerContext(player);
+        for (int i = 0; i < 2000 && !svc.isComplete(); i++) svc.collectSlice(4096);
+        if (!svc.isComplete()) return null;
+        return svc.buildResult().snapshot();
+    }
+
+    private RecoverySession.SnapshotSession startCollect(ClientPlayerEntity player, int minX, int minY, int minZ,
+                                                         int maxX, int maxY, int maxZ) {
+        source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
+        var svc = new FabricWorldSnapshotService(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096);
+        svc.setPlayerContext(player);
+        return new FabricSnapshotSession(svc, minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /** Snapshot session backed by a FabricWorldSnapshotService (client thread). */
+    private static final class FabricSnapshotSession implements RecoverySession.SnapshotSession, SnapshotHolder {
+        final FabricWorldSnapshotService svc;
+        final int minX, minY, minZ, maxX, maxY, maxZ;
+        FabricSnapshotSession(FabricWorldSnapshotService svc, int minX, int minY, int minZ,
+                              int maxX, int maxY, int maxZ) {
+            this.svc = svc;
+            this.minX = minX; this.minY = minY; this.minZ = minZ;
+            this.maxX = maxX; this.maxY = maxY; this.maxZ = maxZ;
+        }
+        @Override public boolean collectSlice(int blocks) { return svc.collectSlice(blocks); }
+        @Override public boolean isComplete() { return svc.isComplete(); }
+        @Override public String inconsistency() { return svc.inconsistency(); }
+        @Override public EnvironmentSnapshot snapshot() { return svc.buildResult().snapshot(); }
+        @Override public ChunkCoverage coverage() { return svc.coverage(); }
+        @Override public RegionVersion completedVersion() { return svc.completedVersion(); }
+        @Override public long contentRevision() { return svc.contentRevision(); }
+        @Override public void cancel() { svc.cancel(); }
+        @Override public int minX() { return minX; } @Override public int minY() { return minY; }
+        @Override public int minZ() { return minZ; } @Override public int maxX() { return maxX; }
+        @Override public int maxY() { return maxY; } @Override public int maxZ() { return maxZ; }
+        @Override public FabricWorldSnapshotService service() { return svc; }
+    }
+
+    private RecoverySession.PlanHandle submit(long generation, RecoverySession.SnapshotSession snap,
+                                              PlayerState start, Vector3 g) {
+        planGeneration = generation;
+        planResult = null;
+        // rebuild a FabricWorldSnapshotService around the already-collected snapshot: the
+        // collector object is held inside the SnapshotSession; we submit through the service's
+        // coordinator using the immutable snapshot built by the collector.
+        // The adapter's snapshot session owns the collector; extract it through the concrete type.
+        FabricWorldSnapshotService svc = snapshotService(snap);
+        if (svc == null) return null;
+        future = service.submitRequired(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited());
+        future.thenAccept(res -> planResult = res);
+        return new RecoverySession.PlanHandle() {
+            @Override public boolean done() { return planResult != null; }
+            @Override public boolean usable() { return planResult != null && planResult.usable(); }
+            @Override public Path path() { return planResult == null ? null : planResult.path(); }
+            @Override public String note() { return planResult == null ? "" : planResult.note(); }
+            @Override public RegionVersion version() { return planResult == null ? null : planResult.regionVersion(); }
+            @Override public long revision() { return planResult == null ? 0 : planResult.snapshotRevision(); }
+            @Override public void cancel() { service.cancelActive(); }
+        };
+    }
+
+    private FabricWorldSnapshotService snapshotService(RecoverySession.SnapshotSession snap) {
+        if (snap instanceof SnapshotHolder h) return h.service();
+        return null;
+    }
+
+    /** Internal holder so the snapshot session can expose its FabricWorldSnapshotService. */
+    interface SnapshotHolder { FabricWorldSnapshotService service(); }
+
+    /** Abort from outside (stop/takeover/world switch/disconnect): no input, old work invalid. */
+    public void abort(String reason) {
+        session.abort(reason);
+        if (activePlan != null) activePlan.cancel();
+        activePlan = null;
+        if (activeSnapshot != null) activeSnapshot.cancel();
+        activeSnapshot = null;
+        service.cancelActive();
+        lastNote = reason;
+    }
+}

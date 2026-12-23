@@ -153,6 +153,9 @@ public final class NavigationExecutionController {
     private String lastNote = "";
 
     public State state() { return state; }
+    /** PHASE-23: the action currently being executed (null outside action segments). */
+    public io.geopath3d.action.Action currentAction() { return currentAction; }
+    public int actionTick() { return actionTick; }
     public String note() { return lastNote; }
     public ExecutionHandle handle() { return handle; }
     public int currentWaypointIndex() { return waypointIndex; }

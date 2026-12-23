@@ -7,6 +7,9 @@ import io.geopath3d.runtime.ChunkKey;
 import io.geopath3d.runtime.NavigationExecutionController;
 import io.geopath3d.runtime.PlayerState;
 import io.geopath3d.runtime.RegionVersion;
+import io.geopath3d.runtime.RecoverySession;
+import io.geopath3d.runtime.RecoveryState;
+import io.geopath3d.runtime.ReplanFailureReason;
 import io.geopath3d.runtime.WorldStateSource;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -39,6 +42,14 @@ public final class FabricNavigationExecution {
     private boolean pausedNeedsRevalidate;
     private String lastStatus = "idle";
     private int ticks;
+    // PHASE-23: runtime recovery after a valid invalidation (brake / airborne / replan)
+    private FabricRuntimeRecovery recovery;
+    private FabricNavigationService recoveryService;
+    private int recoveryEpisodes;
+    private int recoveryResumes;
+    private ReplanFailureReason lastRecoveryFailure;
+    private String lastRecoveryFailureDetail = "";
+    private long lastRecoveryGeneration;
 
     public NavigationExecutionController.State state() { return controller.state(); }
     public String status() { return lastStatus; }
@@ -46,8 +57,16 @@ public final class FabricNavigationExecution {
     public Vector3 currentWaypoint() { return controller.currentWaypoint(); }
     public NavigationExecutionController controller() { return controller; }
     public int ticks() { return ticks; }
+    public void setRecoveryService(FabricNavigationService service) { this.recoveryService = service; }
+    public boolean isRecovering() { return recovery != null && recovery.isRecovering(); }
+    public RecoveryState recoveryState() { return recovery == null ? RecoveryState.RUNNING : recovery.state(); }
+    public ReplanFailureReason lastRecoveryFailure() { return lastRecoveryFailure; }
+    public String lastRecoveryFailureDetail() { return lastRecoveryFailureDetail; }
+    public int recoveryEpisodes() { return recoveryEpisodes; }
+    public int recoveryResumes() { return recoveryResumes; }
+    public long recoveryGeneration() { return recovery == null ? 0 : recovery.generation(); }
 
-    public boolean isActive() { return controller.isActive(); }
+    public boolean isActive() { return controller.isActive() || isRecovering(); }
 
     /**
      * Client thread: starts execution of a validated path accepted for the current world.
@@ -100,6 +119,19 @@ public final class FabricNavigationExecution {
 
     /** Client thread: one control tick. Returns true while execution is active. */
     public boolean tick(ClientPlayerEntity player, ClientWorld currentWorld) {
+        // PHASE-23: a recovery episode drives the real input itself until the new plan is safely
+        // committed or the recovery fails explicitly.
+        if (recovery != null && recovery.isRecovering()) {
+            return tickRecovery(player, currentWorld);
+        }
+        if (recovery != null && recovery.state() == RecoveryState.FAILED) {
+            lastRecoveryFailure = recovery.failure();
+            lastRecoveryFailureDetail = recovery.failureDetail();
+            lastStatus = "recovery failed: " + recovery.failure() + " " + recovery.failureDetail();
+            recovery = null;
+            input.release();
+            return false;
+        }
         if (controller.state() == NavigationExecutionController.State.IDLE
                 || controller.state() == NavigationExecutionController.State.ARRIVED
                 || controller.state() == NavigationExecutionController.State.FAILED
@@ -144,7 +176,103 @@ public final class FabricNavigationExecution {
                 // keep state for reporting; input already released
             }
         }
-        return controller.isActive();
+        // PHASE-23: a valid invalidation (STALE) with an unchanged world starts a recovery
+        // episode. A world/dimension change or manual takeover never recovers.
+        if (out.state() == NavigationExecutionController.State.STALE
+                && recoveryService != null
+                && currentWorld == world
+                && !manual
+                && player != null) {
+            beginRecovery(player, currentWorld, out.note());
+        }
+        return controller.isActive() || isRecovering();
+    }
+
+    private void beginRecovery(ClientPlayerEntity player, ClientWorld currentWorld, String reason) {
+        io.geopath3d.action.MotionParameters motion;
+        try {
+            motion = MinecraftMotionParameters.fromPlayer(player, currentWorld);
+        } catch (RuntimeException e) {
+            lastRecoveryFailure = ReplanFailureReason.PLAYER_STATE_UNSTABLE;
+            lastRecoveryFailureDetail = "motion parameters unavailable: " + e;
+            lastStatus = "recovery failed: " + lastRecoveryFailureDetail;
+            input.release();
+            return;
+        }
+        if (motion == null) {
+            lastRecoveryFailure = ReplanFailureReason.PLAYER_STATE_UNSTABLE;
+            lastRecoveryFailureDetail = "motion parameters unavailable";
+            lastStatus = "recovery failed: " + lastRecoveryFailureDetail;
+            input.release();
+            return;
+        }
+        recovery = new FabricRuntimeRecovery(recoveryService, 3, 1);
+        io.geopath3d.action.Action inFlight = controller.currentAction();
+        int actionTick = controller.actionTick();
+        recovery.begin(source, currentWorld, dimension, requestId, handle() == null ? null : handle().path().goal(),
+                motion, inFlight, actionTick, input, reason == null ? "path invalidated" : reason);
+        recoveryEpisodes++;
+        lastRecoveryFailure = null;
+        lastRecoveryFailureDetail = "";
+        lastStatus = "invalidated: " + reason;
+    }
+
+    private boolean tickRecovery(ClientPlayerEntity player, ClientWorld currentWorld) {
+        if (player == null || currentWorld == null || currentWorld != world) {
+            if (recovery != null) recovery.abort("world gone or changed");
+            lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
+            lastRecoveryFailureDetail = "world gone or changed";
+            input.release();
+            return false;
+        }
+        RecoverySession.Output out = recovery.tick(player, currentWorld, input);
+        lastStatus = recovery.note();
+        if (out.state() == RecoveryState.RUNNING && out.readyPath() != null) {
+            // safe commit: the new path replaces the old execution from the REAL rest state
+            try {
+                release();
+                boolean started = start(player, out.readyPath(), requestId, source,
+                        out.version(), out.coverage(), out.revision());
+                if (!started) {
+                    lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
+                    lastRecoveryFailureDetail = "start rejected: " + lastStatus;
+                    lastStatus = "recovery commit rejected: " + lastStatus;
+                    recovery = null;
+                    return false;
+                }
+                lastRecoveryGeneration = out.generation();
+                recoveryResumes++;
+                recovery = null;
+                lastStatus = "recovered generation " + out.generation();
+                return true;
+            } catch (RuntimeException e) {
+                lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
+                lastRecoveryFailureDetail = "start failed: " + e;
+                lastStatus = "recovery commit failed: " + e;
+                recovery = null;
+                input.release();
+                return false;
+            }
+        }
+        if (out.state() == RecoveryState.FAILED || out.state() == RecoveryState.REPLAN_FAILED) {
+            lastRecoveryFailure = recovery.failure();
+            lastRecoveryFailureDetail = recovery.failureDetail();
+            lastStatus = "recovery failed: " + lastRecoveryFailure + " " + lastRecoveryFailureDetail;
+            recovery = null;
+            input.release();
+            return false;
+        }
+        if (out.state() == RecoveryState.AIRBORNE_RECOVERY && !out.releaseInput()) {
+            // continuing the already validated landing trajectory: apply the recorded control
+            input.setYaw(player, player.getYaw());
+            input.apply(out.forward(), out.sideways(), out.jump());
+        } else if (out.state() == RecoveryState.BRAKING || out.state() == RecoveryState.PLANNING
+                || out.state() == RecoveryState.SNAPSHOT_REFRESH || out.state() == RecoveryState.INVALIDATED
+                || out.state() == RecoveryState.READY_TO_RESUME) {
+            // no original-path input; the real player coasts under vanilla physics while braking
+            input.apply(0, 0, false);
+        }
+        return recovery != null && recovery.isRecovering();
     }
 
     /** Client thread: pause and release input. */
@@ -189,6 +317,7 @@ public final class FabricNavigationExecution {
     }
 
     public void stop() {
+        if (recovery != null) { recovery.abort("stopped"); recovery = null; }
         if (controller.state() != NavigationExecutionController.State.IDLE) {
             controller.stop();
         }
@@ -198,11 +327,13 @@ public final class FabricNavigationExecution {
 
     /** Must be called on world change / disconnect / death: releases input immediately. */
     public void release() {
+        if (recovery != null) { recovery.abort("released"); recovery = null; }
         input.release();
         if (controller.isActive()) controller.abort(NavigationExecutionController.State.STALE, "released");
     }
 
     public PlayerInputAdapter inputAdapter() { return input; }
+    private NavigationExecutionController.ExecutionHandle handle() { return controller.handle(); }
     public long requestId() { return requestId; }
     public boolean pausedNeedsRevalidate() { return pausedNeedsRevalidate; }
 

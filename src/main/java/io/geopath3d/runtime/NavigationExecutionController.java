@@ -143,7 +143,10 @@ public final class NavigationExecutionController {
     private static final int ACTION_DEVIATION_FAIL_TICKS = 12;
     private static final int ACTION_OVERRUN_TICKS = 20;
     private static final double ACTION_DEVIATION_TOLERANCE = 0.9;
-    private static final double ACTION_START_TOLERANCE = 0.6;
+    // A segment starts where the previous one ended, but the player may be up to the end
+    // tolerance away and keeps moving for one more tick before the next segment begins, so the
+    // start check must allow that much slack. More than a block away is genuinely lost.
+    private static final double ACTION_START_TOLERANCE = 1.0;
     private static final double ACTION_END_TOLERANCE = 0.5;
     private double progressAnchorX, progressAnchorZ;
     private String lastNote = "";

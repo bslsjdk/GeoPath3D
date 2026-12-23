@@ -66,6 +66,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
 
     private final List<BlockPos> floorReplacements = new ArrayList<>();
     private int recEpisodesAtStart, recResumesAtStart;
+    private int planAttempts;
     private ReplanFailureReason failureAtStart;
     private int execTicks;
     private long quietVersion = -1;
@@ -88,6 +89,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         setupTicks++;
         if (setupTicks == 1) {
             if (execution != null && service != null) execution.setRecoveryService(service);
+            planAttempts = 0;
             recEpisodesAtStart = execution == null ? 0 : execution.recoveryEpisodes();
             recResumesAtStart = execution == null ? 0 : execution.recoveryResumes();
             failureAtStart = execution == null ? null : execution.lastRecoveryFailure();
@@ -184,6 +186,13 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                             String.valueOf(client.world.getRegistryKey()));
                     event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
                     if (!accepted.usable()) {
+                        // a live chunk/version update racing the initial collection is transient:
+                        // re-collect and plan again (bounded), like the earlier acceptance flow
+                        int attempts = ++planAttempts;
+                        boolean transientRace = attempts < 4 && accepted.note() != null
+                                && (accepted.note().contains("live region version")
+                                || accepted.note().contains("newer request"));
+                        if (transientRace) { beginPlan(client, client.player); return; }
                         failScenario(client, "not-usable:" + accepted.status() + ":" + accepted.note());
                         return;
                     }

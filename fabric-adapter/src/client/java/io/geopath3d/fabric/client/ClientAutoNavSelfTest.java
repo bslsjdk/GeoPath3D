@@ -51,6 +51,10 @@ public final class ClientAutoNavSelfTest {
     private String finalState = "";
     private double maxDistance = 0;
     private int planAttempts;
+    private boolean arenaBuilt;
+    private int arenaTicks;
+    private int arenaBaseX, arenaBaseY, arenaBaseZ;
+    private double centerX, centerY, centerZ;
 
     public void tick(MinecraftClient client) {
         if (!enabled() || phase == 5) return;
@@ -73,14 +77,24 @@ public final class ClientAutoNavSelfTest {
                     if (landWait > 300) finish(client, "player-ineligible");
                     return;
                 }
+                if (!arenaBuilt) {
+                    buildArena(client, ps);
+                    arenaTicks = 0;
+                    return;
+                }
+                arenaTicks++;
+                if (arenaTicks < 25) return;
+                boolean atCenter = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.6;
+                boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
+                if ((!atCenter || !stationary) && arenaTicks < 300) return;
                 source = new FabricWorldStateSource(world);
                 service = new FabricNavigationService();
                 execution = new FabricNavigationExecution();
-                startPlayer = ps;
-                int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
-                int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3},{6,0},{0,6}};
+                startPlayer = FabricPlayerStateAdapter.capture(player);
+                int px = arenaBaseX, pz = arenaBaseZ;
+                int[][] dirs = {{4,0},{-4,0},{0,4},{0,-4},{3,3},{-3,3},{3,-3},{-3,-3}};
                 candidates.clear();
-                for (int[] d : dirs) candidates.add(new Vector3(px + d[0] + 0.5, ps.y(), pz + d[1] + 0.5));
+                for (int[] d : dirs) candidates.add(new Vector3(centerX + d[0], centerY, centerZ + d[1]));
                 goal = candidates.get(0);
                 phase = 1;
                 return;
@@ -136,6 +150,43 @@ public final class ClientAutoNavSelfTest {
             events.add("error: " + t);
             finish(client, "error:" + t);
         }
+    }
+
+    /**
+     * PHASE-20: deterministic fixture. The random world spawn can be inside terrain or next to
+     * a tree, making every candidate goal GOAL_BLOCKED/NO_PATH. Build the same 13x13 stone
+     * platform the acceptance harness uses and teleport the real player to its centre; the
+     * walk itself still uses only the normal input adapter (no teleport after start).
+     */
+    private void buildArena(MinecraftClient client, PlayerState ps) {
+        int cx = (int) Math.floor(ps.x()), cy = (int) Math.floor(ps.y()), cz = (int) Math.floor(ps.z());
+        arenaBaseX = cx;
+        arenaBaseY = cy;
+        arenaBaseZ = cz;
+        centerX = arenaBaseX + 0.5;
+        centerY = arenaBaseY;
+        centerZ = arenaBaseZ + 0.5;
+        if (client.getServer() != null) {
+            var server = client.getServer();
+            server.execute(() -> {
+                var w = server.getOverworld();
+                if (w == null) return;
+                server.setDifficulty(net.minecraft.world.Difficulty.PEACEFUL, true);
+                var stone = net.minecraft.block.Blocks.STONE.getDefaultState();
+                var air = net.minecraft.block.Blocks.AIR.getDefaultState();
+                for (int dx = -6; dx <= 6; dx++)
+                    for (int dz = -6; dz <= 6; dz++) {
+                        for (int dy = 0; dy <= 5; dy++)
+                            w.setBlockState(new net.minecraft.util.math.BlockPos(arenaBaseX + dx, arenaBaseY + dy, arenaBaseZ + dz), air);
+                        w.setBlockState(new net.minecraft.util.math.BlockPos(arenaBaseX + dx, arenaBaseY - 1, arenaBaseZ + dz), stone);
+                        for (int dy = -2; dy >= -4; dy--)
+                            w.setBlockState(new net.minecraft.util.math.BlockPos(arenaBaseX + dx, arenaBaseY + dy, arenaBaseZ + dz), stone);
+                    }
+                var sp = server.getPlayerManager().getPlayer(client.player.getUuid());
+                if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
+            });
+        }
+        arenaBuilt = true;
     }
 
     private void beginCollect(MinecraftClient client, ClientPlayerEntity player) {

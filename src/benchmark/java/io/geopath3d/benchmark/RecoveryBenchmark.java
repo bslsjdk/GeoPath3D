@@ -176,6 +176,14 @@ public final class RecoveryBenchmark {
         for (String scenario : new String[]{"rest_replan", "moving_brake_replan", "snapshot_plan"}) {
             rep.append(runScenario(scenario)).append("\n");
         }
+        Runtime rt = Runtime.getRuntime();
+        var mem = java.lang.management.ManagementFactory.getMemoryMXBean();
+        var gc = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans();
+        long gcCount = 0, gcTime = 0;
+        for (var b : gc) { gcCount += b.getCollectionCount(); gcTime += b.getCollectionTime(); }
+        rep.append(String.format("jvm: maxHeapMB=%.1f usedHeapMB=%.1f committedHeapMB=%.1f gcCount=%d gcTimeMs=%d%n",
+                rt.maxMemory() / 1048576.0, mem.getHeapMemoryUsage().getUsed() / 1048576.0,
+                mem.getHeapMemoryUsage().getCommitted() / 1048576.0, gcCount, gcTime));
         Files.writeString(out.resolve("recovery-benchmark.md"), rep.toString());
         System.out.println(rep);
     }

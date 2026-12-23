@@ -1,7 +1,7 @@
 # GeoPath3D 第二十阶段报告：世界变更追踪盲区、真实碰撞支撑与输入适配
 
 日期：2026-12-23。基线 `fb502c8f9b46ec2ee7b486f8755a1541fd929b16`（bootstrap 远端，七 workflow 全 success）。
-工作分支 `phase20`，完成后快进合并回 bootstrap；最终 bootstrap HEAD `2e20ffd`（报告提交；代码与真实客户端验证提交 `5624d96`）。
+工作分支 `phase20`，完成后快进合并回 bootstrap；最终 bootstrap HEAD `1ccae84`（仅报告文字更新；代码与真实客户端验证提交 `5624d96`，报告 CI 记录提交 `2e20ffd`）。
 
 原则：真实客户端未跑通的不写成已验证；未测的数据不编；单元测试不冒充 ClientWorld 集成测试；只在模拟环境验证的单独标注。
 

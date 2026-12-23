@@ -100,9 +100,10 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
             buildStructure(client, player);
             goal = goalFor();
             if (scenario == 5 || scenario == 6) expectNoPath = true;
-            if (scenario == 10) {
-                autoJumpBefore = Boolean.TRUE.equals(client.options.getAutoJump().getValue());
+            if (scenario == 10 || scenario == 11) {
+                // the user's setting before auto control: forced on so the disable/restore path is exercised
                 client.options.getAutoJump().setValue(true);
+                autoJumpBefore = true;
             }
             return;
         }
@@ -155,10 +156,12 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
             case 4, 7, 8, 11, 12 -> placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
             case 5 -> {
                 placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
-                // ceiling two blocks above the floor: the standing player fits, a jump does not
+                // ceiling with bottom 3 blocks above the floor: standing on the platform fits
+                // (head at +2.8), but a jump apex would need +4.05 and hits the ceiling, so the
+                // 1-block platform cannot be reached by jumping either.
                 for (int dx = 1; dx <= 3; dx++)
                     for (int dz = -1; dz <= 1; dz++)
-                        placeBlock(client, arenaX(dx), arenaY() + 2, arenaZ(dz), "stone");
+                        placeBlock(client, arenaX(dx), arenaY() + 3, arenaZ(dz), "stone");
             }
             case 6 -> {
                 // 3-high pillar: a vanilla jump reaches 1.2522, so the top is unreachable
@@ -200,6 +203,18 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
 
     private void placeAir(MinecraftClient client, int x, int y, int z) {
         placeState(client, x, y, z, Blocks.AIR.getDefaultState());
+    }
+
+    @Override
+    protected void collect(MinecraftClient client, ClientPlayerEntity player) {
+        long before = collection.scannedBlocks();
+        boolean done = collection.collectSlice(512);
+        if (!done) {
+            if (collection.inconsistency() != null) beginPlan(client, player);
+            return;
+        }
+        phase = 4;
+        submitPlan(client);
     }
 
     @Override

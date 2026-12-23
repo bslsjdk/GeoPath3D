@@ -156,12 +156,13 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
             case 4, 7, 8, 11, 12 -> placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
             case 5 -> {
                 placeBlock(client, arenaX(2), arenaY(), arenaZ(0), "stone");
-                // ceiling with bottom 3 blocks above the floor: standing on the platform fits
-                // (head at +2.8), but a jump apex would need +4.05 and hits the ceiling, so the
-                // 1-block platform cannot be reached by jumping either.
+                // ceiling two blocks above the floor over the platform: a standing player fits on
+                // the floor, but the body on top of the 1-block platform (head at +2.8) does not
+                // fit under the ceiling, and a jump apex would hit it too. No plan may claim a
+                // jump onto that platform.
                 for (int dx = 1; dx <= 3; dx++)
                     for (int dz = -1; dz <= 1; dz++)
-                        placeBlock(client, arenaX(dx), arenaY() + 3, arenaZ(dz), "stone");
+                        placeBlock(client, arenaX(dx), arenaY() + 2, arenaZ(dz), "stone");
             }
             case 6 -> {
                 // 3-high pillar: a vanilla jump reaches 1.2522, so the top is unreachable

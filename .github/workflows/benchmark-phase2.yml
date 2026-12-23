@@ -18,6 +18,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
       - name: Run phase-2 benchmark
         run: ./gradlew benchmarkPhase2 --no-daemon
+      - name: Run phase-22 action planning benchmark
+        run: ./gradlew benchmarkPhase22 --no-daemon
       - name: Collect environment
         run: |
           {

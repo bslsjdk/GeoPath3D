@@ -276,6 +276,140 @@ jobs:
             /tmp/server.log
           if-no-files-found: ignore
 
+  phase22:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb, Mesa software GL and narrator native libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Create a singleplayer world with the Fabric server
+        run: |
+          set -euo pipefail
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/server.log 2>&1 &) || true
+          for i in $(seq 1 120); do
+            if grep -q 'Done (' /tmp/server.log 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep -q 'Done (' /tmp/server.log || { tail -50 /tmp/server.log; exit 1; }
+          pkill -f 'fabric-adapter' || true
+          sleep 5
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls fabric-adapter/run/saves/world/level.dat
+      - name: Run the Phase 22 real-client action acceptance scenarios under Xvfb
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          ./gradlew -p fabric-adapter runClient --no-daemon \
+            -Pphase22=1 -PquickPlayWorld=world > /tmp/client-phase22.log 2>&1 &
+          GRADLE_PID=$!
+          for i in $(seq 1 720); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "runClient timed out"; tail -100 /tmp/client-phase22.log; kill $GRADLE_PID || true; exit 1
+          fi
+          wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-phase22.log; exit 1; }
+          echo "=== phase22.json ==="
+          cat fabric-adapter/build/phase22.json 2>/dev/null || { echo "no phase22 output"; exit 1; }
+      - name: Upload Phase 22 acceptance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-client-phase22
+          path: |
+            fabric-adapter/build/phase22.json
+            fabric-adapter/build/phase22.json.progress
+            fabric-adapter/run/logs/latest.log
+            /tmp/client-phase22.log
+            /tmp/server.log
+          if-no-files-found: ignore
+
+  phase22cal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb, Mesa software GL and narrator native libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Create a singleplayer world with the Fabric server
+        run: |
+          set -euo pipefail
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/server.log 2>&1 &) || true
+          for i in $(seq 1 120); do
+            if grep -q 'Done (' /tmp/server.log 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep -q 'Done (' /tmp/server.log || { tail -50 /tmp/server.log; exit 1; }
+          pkill -f 'fabric-adapter' || true
+          sleep 5
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls fabric-adapter/run/saves/world/level.dat
+      - name: Run the Phase 22 real-client per-tick calibration under Xvfb
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          ./gradlew -p fabric-adapter runClient --no-daemon \
+            -Pphase22cal=1 -PquickPlayWorld=world > /tmp/client-phase22cal.log 2>&1 &
+          GRADLE_PID=$!
+          for i in $(seq 1 720); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "runClient timed out"; tail -100 /tmp/client-phase22cal.log; kill $GRADLE_PID || true; exit 1
+          fi
+          wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-phase22cal.log; exit 1; }
+          echo "=== phase22cal.json ==="
+          cat fabric-adapter/build/phase22cal.json 2>/dev/null || { echo "no phase22cal output"; exit 1; }
+      - name: Upload Phase 22 calibration artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-client-phase22cal
+          path: |
+            fabric-adapter/build/phase22cal.json
+            fabric-adapter/build/phase22cal.json.progress
+            fabric-adapter/run/logs/latest.log
+            /tmp/client-phase22cal.log
+            /tmp/server.log
+          if-no-files-found: ignore
+
   execperf:
     runs-on: ubuntu-latest
     timeout-minutes: 60

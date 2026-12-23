@@ -42,6 +42,24 @@ public final class ClientExecPerfHarness {
     private final List<Long> affectedRegionNanos = new ArrayList<>();
     private final List<Long> chunkVersionNanos = new ArrayList<>();
     private final List<Long> collectTotalNanos = new ArrayList<>();
+    // PHASE-21: action-model planning/execution measurements on a stair+jump arena
+    private final List<Long> actionPlanNanos = new ArrayList<>();
+    private final List<Long> actionExecTickNanos = new ArrayList<>();
+    private final List<Integer> actionPlanExpanded = new ArrayList<>();
+    private final List<Integer> actionSegments = new ArrayList<>();
+    private final List<String> actionKinds = new ArrayList<>();
+    private final List<Long> actionValidateNanos = new ArrayList<>();
+    private int actionPhase; // 0=off,1=build arena,2=settle,3=collect,4=plan,5=exec,6=done
+    private int actionRuns;
+    private int actionTicks;
+    private FabricWorldStateSource actionSource;
+    private FabricNavigationService actionService;
+    private FabricWorldSnapshotService actionCollection;
+    private FabricNavigationExecution actionExecution;
+    private PlayerState actionPlayer;
+    private Vector3 actionGoal;
+    private boolean actionArenaBuilt;
+    private int ax, ay, az;
     private long tCollectStart, tCollectEnd, tPlanStart, tPlanEnd, tExecStart, tExecEnd;
     private int phase; // 0=init, 1=settle, 2=collect, 3=plan, 4=exec, 5=invalidate, 6=replan, 7=done
     private int ticks;
@@ -66,6 +84,8 @@ public final class ClientExecPerfHarness {
     private int arenaX, arenaY, arenaZ;
 
     public void tick(MinecraftClient client) {
+        if (enabled() && actionPhase == 0) actionPhase = 1;
+        if (enabled() && actionPhase > 0 && actionPhase < 6) { tickActionPerf(client); }
         if (!enabled() || phase == 7) return;
         ticks++;
         if (ticks > 30000) { finish(client, "timeout"); return; }
@@ -291,6 +311,121 @@ public final class ClientExecPerfHarness {
         client.scheduleStop();
     }
 
+    // ---- PHASE-21 action performance: stairs + jump arena ----
+    private void tickActionPerf(MinecraftClient client) {
+        if (client.world == null || client.player == null) return;
+        ClientWorld world = client.world;
+        ClientPlayerEntity player = client.player;
+        switch (actionPhase) {
+            case 1 -> {
+                if (!world.isChunkLoaded((int) Math.floor(player.getX()) >> 4,
+                        (int) Math.floor(player.getZ()) >> 4)) return;
+                if (!player.isOnGround() || player.getVelocity().horizontalLengthSquared() > 0.001) return;
+                ax = (int) Math.floor(player.getX()); ay = (int) Math.floor(player.getY()); az = (int) Math.floor(player.getZ());
+                if (client.getServer() != null) {
+                    var server = client.getServer();
+                    server.setDifficulty(net.minecraft.world.Difficulty.PEACEFUL, true);
+                    server.execute(() -> {
+                        var w = server.getOverworld();
+                        if (w == null) return;
+                        var stone = net.minecraft.block.Blocks.STONE.getDefaultState();
+                        var air = net.minecraft.block.Blocks.AIR.getDefaultState();
+                        for (int dx = -8; dx <= 8; dx++)
+                            for (int dz = -8; dz <= 8; dz++) {
+                                for (int dy = 0; dy <= 5; dy++)
+                                    w.setBlockState(new net.minecraft.util.math.BlockPos(ax + dx, ay + dy, az + dz), air);
+                                w.setBlockState(new net.minecraft.util.math.BlockPos(ax + dx, ay - 1, az + dz), stone);
+                            }
+                        // a 3-step stair of full blocks along +x and a 1-block platform further on
+                        for (int dx = 1; dx <= 3; dx++)
+                            for (int dz = -1; dz <= 1; dz++)
+                                for (int dy = 0; dy < dx; dy++)
+                                    w.setBlockState(new net.minecraft.util.math.BlockPos(ax + dx, ay + dy, az + dz), stone);
+                        for (int dx = 5; dx <= 6; dx++)
+                            for (int dz = -1; dz <= 1; dz++)
+                                w.setBlockState(new net.minecraft.util.math.BlockPos(ax + dx, ay, az + dz), stone);
+                        var sp = server.getPlayerManager().getPlayer(player.getUuid());
+                        if (sp != null) sp.teleport(server.getOverworld(), ax + 0.5, ay, az + 0.5, 0f, 0f);
+                    });
+                }
+                actionArenaBuilt = true;
+                actionPhase = 2;
+                actionTicks = 0;
+            }
+            case 2 -> {
+                actionTicks++;
+                if (actionTicks < 60) return;
+                boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
+                if (!stationary) return;
+                if (actionSource == null) { actionSource = new FabricWorldStateSource(world); actionService = new FabricNavigationService(); actionExecution = new FabricNavigationExecution(); }
+                actionCollection = actionService.startCollection(actionSource, ax - 8, ay - 3, az - 8,
+                        ax + 10, ay + 6, az + 8, 0.5, 1024, player);
+                actionPhase = 3;
+            }
+            case 3 -> {
+                if (!actionCollection.collectSlice(1024)) return;
+                actionPlayer = FabricPlayerStateAdapter.capture(player);
+                actionGoal = new Vector3(ax + 5.5, ay + 1.0, az + 0.5);
+                long t0 = System.nanoTime();
+                actionService.submit(actionCollection, actionPlayer, actionGoal, 0.5,
+                        SearchBudget.of(30_000_000_000L, 3_000_000, 50_000_000, 3_000_000, 3_000_000))
+                        .thenAccept(res -> client.execute(() -> {
+                            actionPlanNanos.add(System.nanoTime() - t0);
+                            PlayerState now = FabricPlayerStateAdapter.capture(client.player);
+                            RegionVersion live = actionService.currentRegionVersion(actionCollection);
+                            var accepted = actionService.acceptResult(res, client.world, now, live,
+                                    String.valueOf(client.world.getRegistryKey()));
+                            if (!accepted.usable()) {
+                                status = "action plan not usable: " + accepted.status() + " " + accepted.note();
+                                finish(client, "action-not-usable");
+                                return;
+                            }
+                            int segs = accepted.path().segments().size();
+                            actionSegments.add(segs);
+                            java.util.TreeSet<String> kinds = new java.util.TreeSet<>();
+                            for (var seg : accepted.path().segments())
+                                if (seg.hasAction()) kinds.add(seg.action().kind().name());
+                            actionKinds.add(kinds.toString());
+                            if (accepted.expandedNodes() >= 0) actionPlanExpanded.add((int) accepted.expandedNodes());
+                            boolean started = actionExecution.start(client.player, accepted.path(), accepted.requestId(),
+                                    actionSource, live, actionCollection.coverage(), actionCollection.contentRevision());
+                            if (!started) { status = "action start rejected: " + actionExecution.status(); finish(client, "action-start-rejected"); return; }
+                            actionPhase = 5;
+                            actionTicks = 0;
+                        }));
+            }
+            case 5 -> {
+                long t0 = System.nanoTime();
+                boolean active = actionExecution.tick(player, world);
+                actionExecTickNanos.add(System.nanoTime() - t0);
+                actionTicks++;
+                if (actionTicks > 2400) { status = "action exec timeout"; finish(client, "action-timeout"); return; }
+                if (!active) {
+                    actionRuns++;
+                    if (actionExecution.state() == NavigationExecutionController.State.ARRIVED && actionRuns < 2) {
+                        // second run: replan the same arena from the start
+                        if (client.getServer() != null) {
+                            var server = client.getServer();
+                            var sp = server.getPlayerManager().getPlayer(player.getUuid());
+                            if (sp != null) server.execute(() -> sp.teleport(server.getOverworld(),
+                                    ax + 0.5, ay, az + 0.5, 0f, 0f));
+                        }
+                        actionExecution.release();
+                        actionPhase = 2;
+                        actionTicks = 0;
+                    } else if (actionExecution.state() == NavigationExecutionController.State.ARRIVED) {
+                        status = "ok";
+                        finish(client, "ok");
+                    } else {
+                        status = "action exec ended " + actionExecution.state() + ": " + actionExecution.status();
+                        finish(client, "action-exec-ended");
+                    }
+                }
+            }
+            default -> { }
+        }
+    }
+
     private void write(String kind, MinecraftClient client) {
         long used = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
         peakHeap = Math.max(peakHeap, used);
@@ -326,6 +461,16 @@ public final class ClientExecPerfHarness {
             w.println("  \"changeHistorySize\": " + (source == null ? -1 : source.changeHistorySize()) + ",");
             w.println("  \"changeHistoryTruncated\": " + (source != null && source.changeHistoryTruncated()) + ",");
             w.println("  \"peakHeapUsedBytes\": " + peakHeap + ",");
+            w.println("  \"actionPlanP50Ms\": " + pct(actionPlanNanos, 0.5) + ",");
+            w.println("  \"actionPlanP95Ms\": " + pct(actionPlanNanos, 0.95) + ",");
+            w.println("  \"actionPlanCount\": " + actionPlanNanos.size() + ",");
+            w.println("  \"actionExecTickP50Ms\": " + pct(actionExecTickNanos, 0.5) + ",");
+            w.println("  \"actionExecTickP95Ms\": " + pct(actionExecTickNanos, 0.95) + ",");
+            w.println("  \"actionExecTickP99Ms\": " + pct(actionExecTickNanos, 0.99) + ",");
+            w.println("  \"actionExecTickCount\": " + actionExecTickNanos.size() + ",");
+            w.println("  \"actionSegments\": \"" + actionSegments + "\",");
+            w.println("  \"actionKinds\": \"" + actionKinds + "\",");
+            w.println("  \"actionRuns\": " + actionRuns + ",");
             w.println("  \"maxHeapBytes\": " + Runtime.getRuntime().maxMemory());
             w.println("}");
         } catch (Exception ignored) { }

@@ -1,6 +1,6 @@
 # GeoPath3D 第二十三阶段报告（运行时重规划状态机、安全恢复闭环、真实客户端验收与性能）
 
-代码 HEAD：`6bc0897`（分支 `phase23`，已快进 `bootstrap` 触发全部 workflow；本报告为之后的文字提交）。本报告区分“已实现/核心测试通过/独立差分通过/真实客户端校准/真实客户端验收/仅模拟/未验证/暂不支持”。
+代码 HEAD：`6bc0897`（分支 `phase23`，已快进 `bootstrap` 触发全部 workflow；本报告文字提交 `f731f36` 同样在 `bootstrap` 上触发七 workflow 且全部 success：build `51416684144`、benchmark `51416684061`、benchmark-phase2 `51416684009`、mc-adapter `51416684173`、fabric-adapter `51416683993`、fabric-client-selftest `51416684165`、fabric-client-autonav `51416684030`，其中 phase23 job `158874425115`）。本报告区分“已实现/核心测试通过/独立差分通过/真实客户端校准/真实客户端验收/仅模拟/未验证/暂不支持”。
 
 ## 0. 结论速览
 

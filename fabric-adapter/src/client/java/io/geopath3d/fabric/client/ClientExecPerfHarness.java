@@ -384,6 +384,16 @@ public final class ClientExecPerfHarness {
                             var accepted = actionService.acceptResult(res, client.world, now, live,
                                     String.valueOf(client.world.getRegistryKey()));
                             if (!accepted.usable()) {
+                                boolean transientRace = actionPlanNanos.size() < 4
+                                        && accepted.note() != null
+                                        && (accepted.note().contains("live region version")
+                                        || accepted.note().contains("newer request"));
+                                if (transientRace) {
+                                    actionPhase = 2;
+                                    actionTicks = 0;
+                                    actionSubmitted = false;
+                                    return;
+                                }
                                 status = "action plan not usable: " + accepted.status() + " " + accepted.note();
                                 finish(client, "action-not-usable");
                                 return;

@@ -57,14 +57,14 @@
 ## 5. 集成测试（CI）
 
 - 本地 `javac` 编译核心+Fabric 适配器通过（无输出）。
-- CI 最终 HEAD `a0c6363` 全部七个 workflow success：
-  - build `51243237231`
-  - benchmark `51243237314`
-  - benchmark-phase2 `51243237247`
-  - mc-adapter `51243237244`
-  - fabric-adapter `51243237158`
-  - fabric-client-selftest `51243237193`
-  - fabric-client-autonav `51243237215`
+- CI 最终 HEAD `2242e9b` 全部七个 workflow success：
+  - build `51244093833`
+  - benchmark `51244093926`
+  - benchmark-phase2 `51244093775`
+  - mc-adapter `51244093758`
+  - fabric-adapter `51244093783`
+  - fabric-client-selftest `51244093856`
+  - fabric-client-autonav `51244093932`（autonav `158287317193`、acceptance `158287317706`、phase20 `158287317696` 首次成功；execperf 首次 `158287317651` 超时失败，重跑 `158296419732` success）
 - 真实客户端验收/性能证据来自代码提交 `5624d96` 的 run `51237101979`（artifact：phase20 `17623301736`、acceptance `17621179491`、autonav `17622756460`、execperf `17621439153`）。
 
 ## 6. 真实客户端验证（GitHub Actions Xvfb + Mesa，MC 1.21.1 Fabric）
@@ -100,7 +100,7 @@
 
 ## 8. 性能（真实客户端 Render Distance 4）
 
-run 51237101979，artifact 17621439153（execperf，2 次 ARRIVED + 1 次走廊失效）：
+run 51237101979，artifact 17621439153（execperf，2 次 ARRIVED + 1 次走廊失效；最终 HEAD `2242e9b` 重跑 artifact 17627820224 数值相近：exec tick P50 0.306ms、version check P50 0.0316ms、history query P50 0.020ms、supportCheck P50 0.043ms、失效 2 tick/142.8ms、堆 549MB、历史截断）：
 - 采集切片：P50 1.23ms，P95/P99 6.00ms，切片数 6；采集总耗时 P50 100.6ms
 - 规划：P50 24.8ms，P95 55.5ms
 - 执行 tick：P50 0.311ms，P95 0.741ms，P99 4.89ms（48 tick）
@@ -127,7 +127,7 @@ Fabric 新增/扩展：`FabricWorldStateSource`、`FabricWorldEventHooks`、`Cli
 
 ## 11. CI 与合并
 
-最终代码 HEAD `a0c6363` 推送全部 success：build 51243237231、benchmark 51243237314、benchmark-phase2 51243237247、mc-adapter 51243237244、fabric-adapter 51243237158、fabric-client-selftest 51243237193、fabric-client-autonav 51243237215。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。本次仅更新本报告中的 run 号，不再改变代码。
+最终 bootstrap HEAD `2242e9b` 推送：build 51244093833、benchmark 51244093926、benchmark-phase2 51244093775、mc-adapter 51244093758、fabric-adapter 51244093783、fabric-client-selftest 51244093856、fabric-client-autonav 51244093932 全部 success；execperf job 首次 `158287317651` 在软件 GL 启动后超时（日志停在 Preparing spawn area，无异常，疑环境抖动），重跑 `158296419732` success，artifact `17627820224`。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。本次仅更新本报告中的 run 号，不再改变代码。
 
 ## 12. 五类判断
 

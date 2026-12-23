@@ -461,8 +461,11 @@ public final class NavigationExecutionController {
 
         float actionYaw = parseFloat(action.params().get("yaw"), yaw);
         double forward = parseDouble(action.params().get("forward"), 1.0);
-        if (Float.isNaN(yaw)) yaw = actionYaw;
-        else yaw = approachAngle(yaw, actionYaw, maxTurnRateDegreesPerTick);
+        // The validated trajectory was produced with exactly this yaw from its first tick. Any
+        // gradual turn would move the player off the planned arc (fatal on narrow stairs), so an
+        // action segment sets the view yaw directly — the same normal mouse-look steering the
+        // earlier path used, just without smoothing.
+        yaw = actionYaw;
 
         boolean jump = false;
         ActionPhase phase = ActionPhase.NONE;

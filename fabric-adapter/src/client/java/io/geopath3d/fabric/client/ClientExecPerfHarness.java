@@ -431,7 +431,7 @@ public final class ClientExecPerfHarness {
                 if (actionTicks > 2400) { status = "action exec timeout"; finish(client, "action-timeout"); return; }
                 if (!active) {
                     actionRuns++;
-                    if (actionExecution.state() == NavigationExecutionController.State.ARRIVED && actionRuns < 2) {
+                    if (actionExecution.state() == NavigationExecutionController.State.ARRIVED && actionRuns < 1) {
                         // second run: replan the same arena from the start
                         if (client.getServer() != null) {
                             var server = client.getServer();

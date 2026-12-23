@@ -66,7 +66,8 @@ public final class ActionMotionChecker implements MotionChecker {
         if (!res.ok()) return MoveCheck.reject(res.reason(), 1);
         Action action = res.action();
         cache.put(key(from, to), action);
-        return MoveCheck.allow(action.cost(), 1);
+        // PHASE-22: report the real action so the planner's node is its true terminal state.
+        return MoveCheck.allow(action.cost(), 1, action);
     }
 
     /** Returns the action generated for the last accepted move from {@code from} to {@code to}. */

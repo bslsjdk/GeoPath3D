@@ -40,7 +40,9 @@ public final class GridSearchPlanner {
     }
 
     private static final class Node {
-        final Vector3 pos;
+        // PHASE-22: an action-model node's position is the real terminal state of the action
+        // that currently achieves its best g; it is updated together with g/parent.
+        Vector3 pos;
         final int[] cell; // null for virtual nodes
         double g = Double.POSITIVE_INFINITY;
         Node parent;
@@ -121,8 +123,10 @@ public final class GridSearchPlanner {
             return PathResult.failure(PathStatus.NO_PATH, null, stats, revision, List.of("direct path not feasible"));
         }
 
-        boolean anyAngle = algorithm == SearchAlgorithm.THETA_STAR || algorithm == SearchAlgorithm.LAZY_THETA_STAR;
-        boolean lazy = algorithm == SearchAlgorithm.LAZY_THETA_STAR;
+        // PHASE-22: action-model edges always end at the action's real terminal state; any-angle
+        // shortcuts use straight-line costs and are not valid for action edges.
+        boolean anyAngle = !actionModel && (algorithm == SearchAlgorithm.THETA_STAR || algorithm == SearchAlgorithm.LAZY_THETA_STAR);
+        boolean lazy = !actionModel && algorithm == SearchAlgorithm.LAZY_THETA_STAR;
         boolean useH = algorithm != SearchAlgorithm.DIJKSTRA;
 
         Map<String, Node> nodes = new HashMap<>();
@@ -138,12 +142,17 @@ public final class GridSearchPlanner {
             if (ctx.checkStop()) return abort(ctx, stats, revision, t0, null, start, goal, profile, validator);
             MoveCheck mc = ctx.checkMove(start, gp);
             if (!mc.allowed()) continue;
-            int[] cell = grid.toCell(gp);
-            Node n = nodes.computeIfAbsent(keyOf(cell), k -> new Node(gp, cell));
+            io.geopath3d.action.Action act = actionModel ? actionFor(ctx, start, gp) : null;
+            if (actionModel && act == null) continue;
+            // PHASE-22: the search node of an action edge is the action's real terminal state.
+            Vector3 nodePos = actionModel ? act.end() : gp;
+            int[] cell = grid.toCell(nodePos);
+            String key = keyOf(cell);
+            Node n = nodes.computeIfAbsent(key, k -> new Node(nodePos, cell));
             if (mc.cost() < n.g) {
                 n.g = mc.cost();
                 n.parent = startNode;
-                n.parentAction = actionFor(ctx, start, gp);
+                n.parentAction = act != null ? act : actionFor(ctx, start, gp);
                 initial.add(n);
             }
         }
@@ -223,7 +232,7 @@ public final class GridSearchPlanner {
                     if (total < bestGoalCost) {
                         bestGoalCost = total;
                         bestGoal = current;
-                        goalAction = actionFor(ctx, current.pos, goal);
+                        goalAction = toGoal.action() != null ? toGoal.action() : actionFor(ctx, current.pos, goal);
                     }
                     // Do NOT stop on first goal connection: the direct goal-edge cost varies,
                     // so the first connection is not necessarily optimal. The loop below stops
@@ -246,8 +255,13 @@ public final class GridSearchPlanner {
                 if (!grid.inBounds(nx, ny, nz)) continue;
                 int[] nc = {nx, ny, nz};
                 Vector3 nw = grid.toWorld(nx, ny, nz);
-                Node n = nodes.computeIfAbsent(keyOf(nc), k -> new Node(nw, nc));
-                neighbors.add(n);
+                if (actionModel) {
+                    // candidates are grid targets; the node is created from the real action end
+                    neighbors.add(new Node(nw, nc));
+                } else {
+                    Node n = nodes.computeIfAbsent(keyOf(nc), k -> new Node(nw, nc));
+                    neighbors.add(n);
+                }
             }
             for (Node neighbor : neighbors) {
                 if (neighbor.closed) continue;
@@ -256,6 +270,36 @@ public final class GridSearchPlanner {
                 // edge validity: base grid edge must be legal (fallback for any-angle)
                 MoveCheck edge = ctx.checkMove(current.pos, neighbor.pos);
                 if (!edge.allowed()) continue;
+                if (actionModel) {
+                    io.geopath3d.action.Action act = edge.action() != null ? edge.action() : actionFor(ctx, current.pos, neighbor.pos);
+                    if (act == null) continue;
+                    // PHASE-22: node position/identity = real action terminal state; actions that
+                    // land within tolerance of the grid target are still the real edges.
+                    Vector3 end = act.end();
+                    int[] endCell = grid.toCell(end);
+                    // PHASE-22: the node's position is the action's real terminal position; the
+                    // cell is only the bounded search key (the same real position always
+                    // regenerates the same deterministic action chain on reconstruction).
+                    String ekey = keyOf(endCell);
+                    Node node = nodes.computeIfAbsent(ekey, k -> new Node(end, endCell));
+                    if (node.closed) continue;
+                    double gCand = current.g + edge.cost();
+                    if (gCand < node.g) {
+                        if (!inOpen.containsKey(node) && node.g == Double.POSITIVE_INFINITY) {
+                            if (!ctx.tryDiscover()) { aborted = true; break; }
+                        }
+                        node.g = gCand;
+                        node.pos = end;
+                        node.parent = current;
+                        node.parentAction = act;
+                        node.closed = false;
+                        node.seq = seq++;
+                        open.add(new OpenEntry(node, gCand + h(node, goal), gCand, node.seq));
+                        inOpen.put(node, true);
+                        if (!ctx.observeFrontier(open.size())) { aborted = true; break; }
+                    }
+                    continue;
+                }
                 double gCandidate;
                 Node parentCandidate = current;
                 io.geopath3d.action.Action edgeAction = actionFor(ctx, current.pos, neighbor.pos);
@@ -382,29 +426,34 @@ public final class GridSearchPlanner {
         if (actionModel) {
             // PHASE-21: rebuild the chain by generating a real macro action for every edge,
             // starting from the previous action's actual end so the segments chain exactly.
-            List<Vector3> nodes = new ArrayList<>();
+            // PHASE-22: rebuild the chain from the exact actions the search used (node.parentAction),
+            // not by regenerating from node positions: a regenerated action toward its own end
+            // would brake differently and no longer be the edge the search graph contained.
+            List<io.geopath3d.action.Action> chain = new ArrayList<>();
             Node cur = bestGoal;
-            while (cur != null) { nodes.add(cur.pos); cur = cur.parent; }
-            Collections.reverse(nodes);
-            if (nodes.isEmpty() || !nodes.get(0).equals(start)) nodes.add(0, start);
-            if (!nodes.get(nodes.size() - 1).equals(goal)) nodes.add(goal);
+            while (cur != null && cur.parent != null) {
+                io.geopath3d.action.Action act = cur.parentAction;
+                if (act == null) return null;
+                chain.add(act);
+                cur = cur.parent;
+            }
+            Collections.reverse(chain);
             if (amc == null) return null;
             List<Vector3> wps = new ArrayList<>();
             List<PathSegment> segs = new ArrayList<>();
             Vector3 here = start;
             wps.add(start);
-            for (int i = 1; i < nodes.size(); i++) {
-                Vector3 b = nodes.get(i);
-                if (here.equals(b)) continue;
-                io.geopath3d.action.Action act = amc.checkAction(here, b);
-                if (act == null) return null;
+            for (io.geopath3d.action.Action act : chain) {
+                if (!act.start().equals(here)) return null;
                 segs.add(PathSegment.ofAction(act));
                 wps.add(act.end());
                 here = act.end();
             }
             if (!here.equals(goal)) {
-                io.geopath3d.action.Action act = amc.checkAction(here, goal);
+                io.geopath3d.action.Action act = goalAction != null && goalAction.start().equals(here)
+                        ? goalAction : amc.checkAction(here, goal);
                 if (act == null) return null;
+                // the final goal edge may end within the generator's arrival tolerance
                 segs.add(PathSegment.ofAction(act));
                 wps.add(act.end());
             }

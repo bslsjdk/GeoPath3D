@@ -1,7 +1,7 @@
 # GeoPath3D 第二十阶段报告：世界变更追踪盲区、真实碰撞支撑与输入适配
 
 日期：2026-12-23。基线 `fb502c8f9b46ec2ee7b486f8755a1541fd929b16`（bootstrap 远端，七 workflow 全 success）。
-工作分支 `phase20`，完成后快进合并回 bootstrap；最终 bootstrap HEAD `1ccae84`（仅报告文字更新；代码与真实客户端验证提交 `5624d96`，报告 CI 记录提交 `2e20ffd`）。
+工作分支 `phase20`，完成后快进合并回 bootstrap；最终 bootstrap HEAD `961d32e`（仅报告文字更新；代码与真实客户端验证提交 `5624d96`）。
 
 原则：真实客户端未跑通的不写成已验证；未测的数据不编；单元测试不冒充 ClientWorld 集成测试；只在模拟环境验证的单独标注。
 
@@ -57,14 +57,14 @@
 ## 5. 集成测试（CI）
 
 - 本地 `javac` 编译核心+Fabric 适配器通过（无输出）。
-- CI 最终 HEAD `2e20ffd` 全部七个 workflow success：
-  - build `51239619863`
-  - benchmark `51239619710`
-  - benchmark-phase2 `51239619648`
-  - mc-adapter `51239619337`
-  - fabric-adapter `51239619434`
-  - fabric-client-selftest `51239619792`
-  - fabric-client-autonav `51239619487`（jobs：autonav `158272597256`、acceptance `158272596586`、phase20 `158272597128`、execperf `158272597008`）
+- CI 最终代码 HEAD `961d32e` 全部七个 workflow success：
+  - build `51241064540`
+  - benchmark `51241064494`
+  - benchmark-phase2 `51241064404`
+  - mc-adapter `51241064443`
+  - fabric-adapter `51241064417`
+  - fabric-client-selftest `51241064350`
+  - fabric-client-autonav `51241064465`（jobs：autonav `158277363685`、acceptance `158277363512`、phase20 `158277363321`、execperf `158277363571`）
 - 真实客户端验收/性能证据来自代码提交 `5624d96` 的 run `51237101979`（artifact：phase20 `17623301736`、acceptance `17621179491`、autonav `17622756460`、execperf `17621439153`）。
 
 ## 6. 真实客户端验证（GitHub Actions Xvfb + Mesa，MC 1.21.1 Fabric）
@@ -127,7 +127,7 @@ Fabric 新增/扩展：`FabricWorldStateSource`、`FabricWorldEventHooks`、`Cli
 
 ## 11. CI 与合并
 
-最终 bootstrap HEAD `2e20ffd` 推送全部 success：build 51239619863、benchmark 51239619710、benchmark-phase2 51239619648、mc-adapter 51239619337、fabric-adapter 51239619434、fabric-client-selftest 51239619792、fabric-client-autonav 51239619487（autonav/acceptance/phase20/execperf 四 job）。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）。
+最终代码 HEAD `961d32e` 推送全部 success：build 51241064540、benchmark 51241064494、benchmark-phase2 51241064404、mc-adapter 51241064443、fabric-adapter 51241064417、fabric-client-selftest 51241064350、fabric-client-autonav 51241064465（autonav/acceptance/phase20/execperf 四 job）。真实客户端验收/性能证据 run 51237101979（HEAD `5624d96`，artifact：phase20 17623301736、acceptance 17621179491、autonav 17622756460、execperf 17621439153）；报告文字最终更新提交在 `961d32e` 之后，不再改变代码。
 
 ## 12. 五类判断
 

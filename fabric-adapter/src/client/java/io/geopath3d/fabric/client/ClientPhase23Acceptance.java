@@ -71,6 +71,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
     private long quietVersion = -1;
     private int quietTicks;
     private boolean eventInjected, planningEventInjected, manualInjected, worldSwitched;
+    private boolean unloadedPathChunk;
     private int changeCount;
     private int recoveryObservedTicks;
     private long maxRecoveryTicks;
@@ -93,6 +94,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             execTicks = 0;
             quietVersion = -1; quietTicks = 0;
             eventInjected = false; planningEventInjected = false; manualInjected = false; worldSwitched = false;
+            unloadedPathChunk = false;
             changeCount = 0; recoveryObservedTicks = 0; maxRecoveryTicks = 0;
             maxTickNanos = 0; totalTickNanos = 0; tickSamples = 0; staleGenerations = 0;
             preTicks = 0; postTicks = 0; preMaxPos = 0; preMaxVel = 0; postMaxPos = 0; postMaxVel = 0;
@@ -210,6 +212,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                     event("chunk refresh during recovery planning");
                 } else if (scenario == 8) {
                     unloadChunk(client, arenaChunkX + 1, arenaChunkZ);
+                    unloadedPathChunk = true;
                     event("chunk unload during recovery planning");
                 }
             }
@@ -349,6 +352,12 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                 + " staleGenerations=" + staleGenerations
                 + " recoveryCount=" + (execution.recoveryEpisodes() - recEpisodesAtStart);
         event("ended state=" + st + " released=" + released + metrics);
+        if (unloadedPathChunk) {
+            // restore the real client chunk that the unload scenario removed so the next
+            // scenarios plan against the full arena again
+            refreshChunk(client, arenaChunkX + 1, arenaChunkZ);
+            unloadedPathChunk = false;
+        }
         switch (scenario) {
             case 0, 1, 2, 3, 4, 5, 7, 12 -> {
                 scenarioPassed = arrived && released && episodes >= 1 && resumes >= 1 && !newFailure;

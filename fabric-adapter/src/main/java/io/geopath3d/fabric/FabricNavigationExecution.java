@@ -234,7 +234,11 @@ public final class FabricNavigationExecution {
         RecoverySession.Output out = recovery.tick(player, currentWorld, input);
         lastStatus = recovery.note();
         if (out.state() == RecoveryState.RUNNING && out.readyPath() != null) {
-            // safe commit: the new path replaces the old execution from the REAL rest state
+            // safe commit: the new path replaces the old execution from the REAL rest state.
+            // Clear the recovery episode first so the release below does not record the normal
+            // handover as a recovery abort/failure.
+            FabricRuntimeRecovery committed = recovery;
+            recovery = null;
             try {
                 release();
                 boolean started = start(player, out.readyPath(), requestId, source,
@@ -243,12 +247,10 @@ public final class FabricNavigationExecution {
                     lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
                     lastRecoveryFailureDetail = "start rejected: " + lastStatus;
                     lastStatus = "recovery commit rejected: " + lastStatus;
-                    recovery = null;
                     return false;
                 }
                 lastRecoveryGeneration = out.generation();
                 recoveryResumes++;
-                recovery = null;
                 lastStatus = "recovered generation " + out.generation();
                 return true;
             } catch (RuntimeException e) {

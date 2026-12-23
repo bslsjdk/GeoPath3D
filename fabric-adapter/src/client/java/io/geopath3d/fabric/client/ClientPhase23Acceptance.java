@@ -222,10 +222,11 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             eventInjected = true;
             injectChange(client, player);
         }
-        if (recovering && execution.recoveryState() == RecoveryState.PLANNING && scenario == 9) {
-            // keep changing the world during recovery to force retry exhaustion
+        if (recovering && scenario == 9) {
+            // keep changing the world in the path corridor on every recovery tick so every
+            // planned result's R_publish differs from R_start and the bounded retry exhausts
             changeCount++;
-            replaceFloor(client, arenaX(2 + (changeCount % 4)), arenaZ(0),
+            replaceFloor(client, arenaX(3), arenaZ(0),
                     (changeCount % 2 == 0) ? Blocks.PACKED_ICE.getDefaultState() : Blocks.STONE.getDefaultState());
         }
         if (recovering && !manualInjected && scenario == 10 && execTicks >= 3) {

@@ -68,6 +68,11 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
     private int preTicks, postTicks;
     private double preMaxPos, preMaxVel, postMaxPos, postMaxVel;
     private long generationBefore = -1, generationAfter = -1;
+    // PHASE-23 runtime timing metrics (real client ticks)
+    private long recoveryStartNanos, firstRecoveryTick, lastRecoveryTick, maxTickNanos;
+    private long totalTickNanos, tickSamples;
+    private int maxRecoveryObservedTicks;
+    private int replanCount, retryExhaustedCount, staleGenerationCount;
 
     @Override
     protected void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
@@ -84,6 +89,9 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             worldSwitched = false;
             preTicks = 0; postTicks = 0; preMaxPos = 0; preMaxVel = 0; postMaxPos = 0; postMaxVel = 0;
             generationBefore = -1; generationAfter = -1;
+            recoveryStartNanos = 0; firstRecoveryTick = -1; lastRecoveryTick = -1; maxTickNanos = 0;
+            totalTickNanos = 0; tickSamples = 0; maxRecoveryObservedTicks = 0;
+            replanCount = 0; retryExhaustedCount = 0; staleGenerationCount = 0;
             buildStructure(client, player);
             goal = goalFor();
             return;
@@ -201,6 +209,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         if (execTicks > 3600) { failScenario(client, "exec-timeout"); return; }
         boolean recovering = execution.isRecovering();
         if (recovering) {
+            if (firstRecoveryTick < 0) { firstRecoveryTick = execTicks; recoveryStartNanos = System.nanoTime(); }
             recoveryObservedTicks++;
             lastRecoveryState = execution.recoveryState().name();
             maxRecoveryTicks = Math.max(maxRecoveryTicks, recoveryObservedTicks);
@@ -243,7 +252,14 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             teleportNether(client);
             event("world switch during recovery");
         }
+        long tickStart = System.nanoTime();
         boolean active = execution.tick(player, world);
+        long tickNanos = System.nanoTime() - tickStart;
+        totalTickNanos += tickNanos; tickSamples++;
+        maxTickNanos = Math.max(maxTickNanos, tickNanos);
+        if (recovering && execution.recoveryState() == RecoveryState.PLANNING) replanCount++;
+        if (recovering && execution.recoveryState() == RecoveryState.REPLAN_FAILED) retryExhaustedCount++;
+        if (execution.lastRecoveryFailure() != null) retryExhaustedCount++;
         recordPredictionTick(player);
         if (scenario == 11 && manualInjected && !execution.isRecovering()) {
             KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
@@ -356,7 +372,12 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                         + " resumes=" + resumes + " failure=" + failure + " note=" + execution.status()
                         + " preTicks=" + preTicks + " preMaxPos=" + round(preMaxPos) + " preMaxVel=" + round(preMaxVel)
                         + " postTicks=" + postTicks + " postMaxPos=" + round(postMaxPos) + " postMaxVel=" + round(postMaxVel)
-                        + " genAfter=" + generationAfter;
+                        + " genAfter=" + generationAfter + " recoveryTicks=" + recoveryObservedTicks
+                        + " maxRecoveryTicks=" + maxRecoveryTicks
+                        + " tickAvgMs=" + round(tickSamples == 0 ? 0 : totalTickNanos / 1e6 / tickSamples)
+                        + " tickMaxMs=" + round(maxTickNanos / 1e6)
+                        + " staleGenerations=" + execution.recoveryStaleGenerations()
+                        + " recoveryCount=" + execution.recoveryEpisodes();
             }
             case 6 -> { // outside-corridor change must not trigger any recovery
                 boolean pass = arrived && released && episodes == 0 && resumes == 0;
@@ -371,7 +392,12 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                         + " resumes=" + resumes + " failure=" + failure + " note=" + execution.status()
                         + " preTicks=" + preTicks + " preMaxPos=" + round(preMaxPos) + " preMaxVel=" + round(preMaxVel)
                         + " postTicks=" + postTicks + " postMaxPos=" + round(postMaxPos) + " postMaxVel=" + round(postMaxVel)
-                        + " genAfter=" + generationAfter;
+                        + " genAfter=" + generationAfter + " recoveryTicks=" + recoveryObservedTicks
+                        + " maxRecoveryTicks=" + maxRecoveryTicks
+                        + " tickAvgMs=" + round(tickSamples == 0 ? 0 : totalTickNanos / 1e6 / tickSamples)
+                        + " tickMaxMs=" + round(maxTickNanos / 1e6)
+                        + " staleGenerations=" + execution.recoveryStaleGenerations()
+                        + " recoveryCount=" + execution.recoveryEpisodes();
             }
             case 9, 10, 13 -> { // unload / continuous changes / blocked goal: explicit failure, no input
                 boolean pass = !arrived && released && episodes >= 1 && newFailure

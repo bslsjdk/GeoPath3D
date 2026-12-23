@@ -65,6 +65,7 @@ public final class FabricNavigationExecution {
     public int recoveryEpisodes() { return recoveryEpisodes; }
     public int recoveryResumes() { return recoveryResumes; }
     public long recoveryGeneration() { return recovery == null ? 0 : recovery.generation(); }
+    public int recoveryStaleGenerations() { return recovery == null ? 0 : recovery.generationStaleCount(); }
 
     public boolean isActive() { return controller.isActive() || isRecovering(); }
 

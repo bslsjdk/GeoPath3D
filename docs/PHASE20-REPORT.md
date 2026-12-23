@@ -57,7 +57,7 @@
 ## 5. 集成测试（CI）
 
 - 本地 `javac` 编译核心+Fabric 适配器通过（无输出）。
-- CI 最终 HEAD `8977db0`（报告文字提交）全部七个 workflow success：
+- CI 最终验证 HEAD `dcbb107` 全部七个 workflow success（其后 `8977db0` 报告文字提交同样七 workflow success，见 §11）：
   - build `51251445669`
   - benchmark `51251445980`
   - benchmark-phase2 `51251445716`

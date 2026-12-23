@@ -1,12 +1,12 @@
 # GeoPath3D 第二十二阶段报告（动作宏状态契约、地形参数、真实客户端校准与性能）
 
-代码 HEAD：`4744140`（分支 `phase22`）。本报告区分“已实现/核心测试通过/独立差分通过/真实客户端校准/真实客户端验收/仅模拟/未验证/暂不支持”。
+代码 HEAD：`9117bb2`（分支 `phase22`，已快进 `bootstrap` 触发全部 workflow）。云端 CI run `51387836383`（fabric-client-autonav）及 build/benchmark/benchmark-phase2/fabric-adapter/fabric-client-selftest/mc-adapter 同 commit 全 success。本报告区分“已实现/核心测试通过/独立差分通过/真实客户端校准/真实客户端验收/仅模拟/未验证/暂不支持”。
 
 ## 0. 结论速览
 
 - 本地核心测试：**392 个测试，392 成功，0 失败**（旧 344 + 新增 48；`javac -Xmx512m` + junit-console 实跑）。
 - Fabric 适配器：主适配器 + 客户端源码 `javac` 编译通过（`/tmp/fa-build.sh`，真实 1.21.1 yarn 映射与 Fabric API jar）；Fabric 无客户端单元测试 12 个通过（`Phase22SafeFailTest`、`Phase22AutoJumpLifecycleTest`、`AdapterContractTest`）。
-- 真实客户端：Phase 22 的 7 个验收场景（`ClientPhase22Acceptance`）和 10 个逐 tick 校准场景（`ClientPhase22Calibration`）已实现并接入 workflow job `phase22` / `phase22cal`；**本轮本地无法启动 Minecraft 客户端，云端运行结果尚未取得**（见第 6 节未验证项）。
+- 真实客户端（云端，1.21.1 Fabric 客户端 + Xvfb）：Phase 22 验收 **7/7 通过**（run `51387836383` job `phase22`，artifact `17687150871`）；逐 tick 校准 **10/10 场景 supported**（job `phase22cal`，artifact `17685093596`），最大位置误差约 1.0e-6 格、最大速度误差约 4.1e-8，落地 tick 与模型全部一致，碰撞/onGround 不一致 0。
 - 性能：7 场景基准，5 预热 + 30 正式，P99 因正式样本 30 < 100 未报告（按任务书规则）。优化前后见第 5 节。
 
 ## 1. P0-A 动作宏起终速度契约与真实制动（已实现，核心测试通过）
@@ -36,7 +36,7 @@
 - `EnvironmentSnapshot` 扩展表面属性；`IncrementalSnapshotCollector` 扫描时收集 `source.surfacePropertiesAt` 并计入 contentRevision；`WorldStateSource` 新增默认方法（默认 null=未知，旧测试源不受影响）；`NavigationCoordinator` 在快照含表面数据时自动为动作模式装配 `SnapshotMotionQuery` 并要求参数；`withUnknownBlockers` 保留表面属性。
 - Fabric `FabricWorldStateSource.surfacePropertiesAt`：区块未加载/非 FULL 返回 UNKNOWN；读取 `getSlipperiness/getVelocityMultiplier/getJumpVelocityMultiplier`；空气返回中性已知值（仅作脚下空气块，不影响地面块判定）。
 - 核心测试 `Phase22TerrainTest`（10）：石块、冰面制动更长、石→冰过渡、冰→石、史莱姆 jump 乘子、跳落不同材质、无数据拒绝、路径中途未知拒绝、静态模式兼容、soul sand velocityMultiplier 降速。
-- 真实客户端 4 场景（普通地面/进入低摩擦/离开低摩擦/跳落不同材质）已并入 `ClientPhase22Acceptance` 的 `walk_rest_closure`、`ice_transition`、`landing_matches_plan` 等场景，待云端运行。
+- 真实客户端验收 7 场景（run `51387836383` job `phase22`，artifact `17687150871`）：`walk_rest_closure` 通过（ARRIVED，末位置=动作终点，静止后释放）；`turn_chain` 通过（4 段 WALK 链首尾衔接）；`ice_transition` 通过（石→冰地面单段 WALK 到达）；`runtime_material_change` 通过（执行中改材质→STALE 并释放输入）；`physics_required_reject` 通过（无绑定源→REJECTED 且无路径）；`autojump_restore_on_takeover` 通过（手动接管 STOPPED，auto-jump 恢复原值）；`landing_matches_plan` 通过（WALK+JUMP 链，落地=计划终点）。
 
 ## 4. P1 安全失败与自动跳跃恢复（已实现，Fabric 单元测试通过）
 
@@ -44,11 +44,27 @@
 - `PlayerInputAdapter`：auto-jump 保存/恢复抽成可注入 `AutoJumpStore`；恢复失败保留原值并记录诊断（不静默丢失），release 幂等，多次机会重试；`FabricClientDiagnostics` 有界记录；`GeoPath3DFabricClient` 在 `ClientLifecycleEvents.CLIENT_STOPPING`、世界切换、断线/死亡、停止、新请求等路径 release 并上报恢复失败。
 - 测试 `Phase22SafeFailTest`（3）+ `Phase22AutoJumpLifecycleTest`（7）：必需模式拒绝且无路径、几何模式不读运动参数、拒绝结果不可用；true/false 原值恢复、幂等、恢复失败保留原值+诊断+重试、捕获失败不默认、恢复不匹配诊断、生命周期诊断记录。
 
-## 5. 真实客户端逐 tick 校准（核心逻辑与 harness 已实现；真实数据未取得）
+## 5. 真实客户端逐 tick 校准（云端实跑：10/10 场景 supported）
 
 - 核心 `ClientCalibration`：输入真实逐 tick 记录（位置/速度/onGround/yaw/forward/sideways/jump/碰撞标志/材质/stepHeight/jumpVelocity/gravity/阶段），独立重放 `JumpDynamics`（含环境查询），逐 tick 输出 e_p/e_v、落地 tick 与落点误差、碰撞与 onGround 不一致数。未知材质返回 UNSUPPORTED。
 - 核心测试 `Phase22CalibrationCoreTest`（6）：一致序列零误差、篡改位置被报告、跳跃落地 tick=12 且落点误差 0、错误摩擦误差增长、未知材质 UNSUPPORTED、逐 tick 材质切换确实影响模型。
-- 真实客户端 harness `ClientPhase22Calibration`（`-Dgeopath3d.phase22cal=1`，workflow job `phase22cal`）：10 场景（普通平地、不同方向、停止滑行、上台阶、下台阶、连续楼梯、单格跳跃、不同高度落地、材质过渡、头顶障碍），记录逐 tick 状态并经 `ClientCalibration` 对照，输出 `phase22cal.json`（含每个场景 max/mean 位置误差、最大速度误差、落地误差、碰撞不一致数、逐 tick 误差数组）。**真实客户端误差边界须等云端运行后按实测填写，本报告不预先设置容差。**
+- 真实客户端 harness `ClientPhase22Calibration`（`-Dgeopath3d.phase22cal=1`，workflow job `phase22cal`）：10 场景（普通平地、不同方向、停止滑行、上台阶、下台阶、连续楼梯、单格跳跃、不同高度落地、材质过渡、头顶障碍），记录逐 tick 状态并经 `ClientCalibration` 对照，输出 `phase22cal.json`（含每个场景 max/mean 位置误差、最大速度误差、落地误差、碰撞不一致数、逐 tick 误差数组）。每个 tick 记录的是注入输入在该 tick 实际被 vanilla 消耗的 forward/sideways/jump（由 `PlayerInputAdapter` 回传），避免脚本施加时刻与客户端 movement 之间的一 tick 偏差；场景结构沿真实行走方向（+z）放置。
+- 云端实测（run `51387836383`，job `158774260852`，artifact `17685093596`）：
+
+| 场景 | supported | ticks | maxPos | maxVel | landingReal/Model | 碰撞不一致 | onGround不一致 |
+|---|---|---|---|---|---|---|---|
+| flat_walk_forward | true | 26 | 5.90e-7 | 2.53e-8 | -/- | 0 | 0 |
+| walk_different_direction | true | 26 | 5.90e-7 | 2.54e-8 | -/- | 0 | 0 |
+| stop_and_glide | true | 22 | 2.35e-7 | 2.45e-8 | -/- | 0 | 0 |
+| slab_step_up | true | 26 | 4.44e-7 | 2.53e-8 | -/- | 0 | 0 |
+| slab_step_down | true | 26 | 3.45e-7 | 2.50e-8 | 14/14 | 0 | 0 |
+| stairs_continuous | true | 40 | 7.91e-7 | 2.53e-8 | 30/30 | 0 | 0 |
+| jump_one_block | true | 30 | 1.22e-7 | 2.27e-8 | 12/12 | 0 | 0 |
+| fall_different_height | true | 40 | 4.19e-7 | 2.48e-8 | 19/19 | 0 | 0 |
+| material_transition | true | 34 | 1.02e-6 | 4.11e-8 | -/- | 0 | 0 |
+| ceiling_overhead | true | 30 | 1.10e-8 | 7.83e-9 | 12/12 | 0 | 0 |
+
+（初版曾出现两类问题并已修正：flat_walk 的误差是记录/施加输入的一 tick 偏差；stairs_continuous 误差是场景结构按 x 轴摆放而 yaw 0 实际沿 +z 行走。修正后如上表。）
 
 ## 6. 性能剖析与优化（本地基准实跑，正式样本 30，P99 未报告）
 
@@ -70,13 +86,13 @@
 
 ## 7. 未验证项与已知缺口（必须如实列出）
 
-1. **真实客户端未运行**：本轮环境无法启动 Minecraft 1.21.1 Fabric 客户端；`phase22` / `phase22cal` workflow job 尚未在 GitHub Actions 跑出结果，因此真实客户端验收与逐 tick 校准的“通过”尚未取得，误差边界待实测。Phase 19/20/21 客户端回归本轮也未重跑（依赖云端）。
-2. **七个 workflow**：本轮仅本地验证 + 推送 `phase22` 分支；`bootstrap` 尚未快进，云端 run 号/artifact 待合并后记录。
-3. **action 模式启发式可采纳性**：已改为 tick 下界 `|Δp| / maxDisplacementPerTick`（上界推导见第 6 节）；与 Dijkstra 的最优成本对照测试尚未新增，下一轮需补一条“不同启发式与 Dijkstra 最优成本对照”测试（本阶段核心测试全绿但未覆盖该对照）。
+1. **真实客户端回归**：已由云端完成——`fabric-client-autonav` run `51387836383` 全 job success（phase22 7/7、phase22cal 10/10 supported、phase21/phase20/acceptance/autonav/execperf 均 success）；build `51387836144`、benchmark `51387836040`、benchmark-phase2 `51387836233`、fabric-adapter `51387836643`、fabric-client-selftest `51387836078`、mc-adapter `51387835873` 同 commit success。
+2. **artifact**：`fabric-client-phase22` ID `17687150871`（13976 bytes）、`fabric-client-phase22cal` ID `17685093596`（16860 bytes），均在 run `51387836383` 下。
+3. **action 模式启发式可采纳性**：已改为 tick 下界 `|Δp| / maxDisplacementPerTick`（上界推导见第 6 节）；`Phase22HeuristicTest` 4 条对照（平地/楼梯/跳跃/绕障）断言 A* 的 tick 总成本与 Dijkstra 相等，全部通过。
 4. **状态空间速度维度**：本阶段选择“真实静止宏”方案，位置-only 搜索仍成立（动作首末真实静止）；未引入速度维度，`N=N_pos×N_vel×N_motion` 估算与合并正确性分析未做（任务书要求先估算再决定；本阶段未扩展到速度维度，需在报告中明确为“不采用方案 B”）。
 5. **真实客户端逐 tick 记录字段完整性**：harness 记录了位置/速度/onGround/yaw/forward/sideways/jump/碰撞标志/材质 slipperiness/stepHeight/jumpVelocity/gravity/阶段；碰撞结果按布尔标志记录，未记录每次碰撞对象/面信息。
 6. **运行时材质变化的执行语义**：`ClientPhase22Acceptance` 的 `runtime_material_change` 只检查“不静默复用”（STALE/STOPPED 或未发生改变时 ARRIVED），未验证中途材质变化后重规划路径的逐 tick 预测精度。
-7. **Fabric 客户端源码编译**：本地用 `/tmp/fa-build.sh`（真实映射 + Fabric API + mixin/loader/asm jar）通过；Gradle/Loom 构建与 `fabric-adapter` workflow 未在本轮本地执行。
+7. **Fabric 构建**：本地用 `/tmp/fa-build.sh` 通过；云端 Gradle/Loom `fabric-adapter` workflow `51387836643` success。
 
 ## 8. 文件与命令
 

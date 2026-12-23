@@ -271,13 +271,13 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             postTicks++;
             postMaxPos = Math.max(postMaxPos, ep);
             postMaxVel = Math.max(postMaxVel, ev);
-            if (generationAfter < 0) generationAfter = execution.recoveryGeneration();
+            if (generationAfter < 0) generationAfter = execution.lastRecoveryGeneration();
         }
     }
 
     private void injectChange(MinecraftClient client, ClientPlayerEntity player) {
         switch (scenario) {
-            case 0, 7, 12 -> replaceFloor(client, arenaX(3), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
+            case 0, 7, 8, 9, 10, 11, 12 -> replaceFloor(client, arenaX(3), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
             case 1 -> replaceFloor(client, arenaX(3), arenaZ(0), Blocks.STONE.getDefaultState());
             case 2 -> replaceFloor(client, (int) Math.floor(player.getX()), (int) Math.floor(player.getZ()),
                     Blocks.PACKED_ICE.getDefaultState());

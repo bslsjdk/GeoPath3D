@@ -517,8 +517,20 @@ public final class RecoverySession {
                 snapshot == null ? (int) Math.floor(real.player().z()) + 4 : snapshot.maxZ());
         var pub = transaction.verifyPublish(planToken, live, readyChunks);
         if (!pub.accepted()) {
-            return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION,
-                    "plan invalid after revalidation: " + pub.detail());
+            // the world changed between READY_TO_RESUME and the final commit: the plan can never
+            // be executed. Retry from a fresh snapshot while the bounded retry budget allows,
+            // otherwise fail explicitly.
+            if (pub.failure() == ReplanFailureReason.WORLD_VERSION_UNRELIABLE)
+                return replanFailed(pub.failure(), pub.detail());
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
+                        pub.detail() + " after " + retry.attempts() + " attempts");
+            cancelPending();
+            readyPath = null;
+            retry.onInvalidation(tick, tick);
+            machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true,
+                    "plan invalid after revalidation: " + pub.detail() + "; retrying");
         }
         machine.transition(RecoveryState.RUNNING);
         Path p = readyPath;

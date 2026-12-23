@@ -65,6 +65,7 @@ public final class FabricNavigationExecution {
     public int recoveryEpisodes() { return recoveryEpisodes; }
     public int recoveryResumes() { return recoveryResumes; }
     public long recoveryGeneration() { return recovery == null ? 0 : recovery.generation(); }
+    public long lastRecoveryGeneration() { return lastRecoveryGeneration; }
     public int recoveryStaleGenerations() { return recovery == null ? 0 : recovery.generationStaleCount(); }
 
     public boolean isActive() { return controller.isActive() || isRecovering(); }
@@ -332,7 +333,12 @@ public final class FabricNavigationExecution {
 
     /** Must be called on world change / disconnect / death: releases input immediately. */
     public void release() {
-        if (recovery != null) { recovery.abort("released"); recovery = null; }
+        if (recovery != null) {
+            recovery.abort("released");
+            lastRecoveryFailure = recovery.failure();
+            lastRecoveryFailureDetail = recovery.failureDetail();
+            recovery = null;
+        }
         input.release();
         if (controller.isActive()) controller.abort(NavigationExecutionController.State.STALE, "released");
     }

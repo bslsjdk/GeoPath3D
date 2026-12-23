@@ -345,6 +345,31 @@ class Phase23RecoveryTest {
                 "state=" + s.state() + " detail=" + out.detail());
     }
 
+    @Test void worldChangeBeforeResumeRetriesAndResumes() {
+        World world = new World(true);
+        Ports ports = new Ports(world);
+        RecoverySession s = session(world, ports);
+        s.invalidate(1, "changed", null, 0);
+        s.tick(2, rest(world, 0.5, F, 0.5), ports); // snapshot + plan gen 1
+        ports.advancePlans();
+        var ready = s.tick(3, rest(world, 0.5, F, 0.5), ports);
+        assertEquals(RecoveryState.READY_TO_RESUME, ready.state(), ready.detail());
+        // the world changes between READY_TO_RESUME and the final commit
+        world.setFloor(3, 0, SurfaceProperties.of(0.98));
+        var retry = s.tick(4, rest(world, 0.5, F, 0.5), ports);
+        assertEquals(RecoveryState.INVALIDATED, retry.state(), retry.detail());
+        assertEquals(1, s.attempts());
+        long t = 5;
+        for (int i = 0; i < 12 && s.state() != RecoveryState.RUNNING; i++) {
+            s.tick(t++, rest(world, 0.5, F, 0.5), ports);
+            ports.advancePlans();
+            if (s.state() == RecoveryState.READY_TO_RESUME) s.tick(t++, rest(world, 0.5, F, 0.5), ports);
+        }
+        assertEquals(RecoveryState.RUNNING, s.state(), s.failureDetail());
+        assertEquals(2, s.attempts());
+        assertEquals(2, ports.plans.size());
+    }
+
     @Test void retryExhaustionIsExplicit() {
         World world = new World(true);
         Ports ports = new Ports(world);

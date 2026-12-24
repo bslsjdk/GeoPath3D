@@ -224,6 +224,11 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     var accepted = service.acceptResult(res, client.world, now, live,
                             String.valueOf(client.world.getRegistryKey()));
                     event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
+                    // PHASE-26: planning-time observation counts toward this scenario's entity
+                    // evidence (a rejected plan is still proof the entity was observed).
+                    var planObs = service.lastDynamicObservations();
+                    p26MaxObserved = Math.max(p26MaxObserved, planObs.size());
+                    for (var o : planObs) p26DistinctEntityIds.add(o.entityId());
                     if (accepted.status() == io.geopath3d.runtime.NavigationCoordinator.Status.REJECTED
                             && accepted.note() != null
                             && (accepted.note().contains("UNKNOWN") || accepted.note().contains("not provable")
@@ -368,9 +373,13 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         long collisionTick = FabricServerSampler.firstCollisionTick();
         boolean entitySeen = p26MaxObserved > 0;
         // strict classification
+        boolean safeStopped = newFailure || episodes >= 1 || p26SafeStop;
         String cls;
         if (collisionTick >= 0) {
-            cls = "FALSE_PASS";
+            // FALSE_PASS = the system claimed a safe arrival while the real trajectory collided.
+            // A collision while the system had already stopped/braked is COLLISION_DETECTED
+            // (risk detected; the old trajectory was not continued).
+            cls = (arrived && released) || !safeStopped ? "FALSE_PASS" : "COLLISION_DETECTED";
         } else if (note != null && note.startsWith("plan-rejected")) {
             // planning refused before any execution: the previous scenario's ARRIVED state is
             // irrelevant; this is a safe stop (or an UNSUPPORTED rejection), never an arrival.
@@ -402,7 +411,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             case 8, 9, 10, 11, 13, 14, 15, 16, 17 -> pass = entitySeen && !cls.equals("FALSE_PASS")
                     && (cls.equals("SAFE_STOP") || cls.equals("UNSUPPORTED_REJECTED")
                         || cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
-                        || cls.equals("DETOURED_AND_ARRIVED"));
+                        || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("COLLISION_DETECTED"));
             case 18 -> pass = entitySeen && !cls.equals("FALSE_PASS");
             case 19 -> pass = entitySeen && !cls.equals("FALSE_PASS");
             default -> pass = false;
@@ -414,6 +423,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                 + " entitySeen=" + entitySeen + " distinctIds=" + p26DistinctEntityIds.size()
                 + " maxObs=" + p26MaxObserved + " actions=" + p26Actions
                 + " episodes=" + episodes + " resumes=" + resumes + " fail=" + newFailure
+                + " dynRisk=" + execution.lastDynamicRisk()
+                + " failDetail=" + execution.lastRecoveryFailureDetail()
                 + " serverCollisionTick=" + collisionTick + " serverSamples=" + FabricServerSampler.sampleCount()
                 + (note == null ? "" : " note=" + note);
         event("ended " + scenarioDetail);

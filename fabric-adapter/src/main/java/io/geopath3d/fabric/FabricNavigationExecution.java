@@ -89,6 +89,10 @@ public final class FabricNavigationExecution {
     private long acceptedDynamicRevision = -1;
     private String lastDynamicRisk = "";
     public String lastDynamicRisk() { return lastDynamicRisk; }
+    /** PHASE-26: the action macro currently executing (null when none). */
+    public io.geopath3d.action.Action currentAction() { return controller.currentAction(); }
+    /** PHASE-26: dynamic revision captured when the current execution was accepted. */
+    public long acceptedDynamicRevision() { return acceptedDynamicRevision; }
 
     public NavigationExecutionController.State state() { return controller.state(); }
     public String status() { return lastStatus; }

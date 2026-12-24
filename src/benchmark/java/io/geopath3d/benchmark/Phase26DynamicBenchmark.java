@@ -29,10 +29,11 @@ import java.util.List;
  *    measured directly by the benchmark harness (obstacle construction and planner inputs).
  */
 public final class Phase26DynamicBenchmark {
-    private static final int WARMUP = 10, MEASURED = 100;
+    private static final int WARMUP = Integer.getInteger("bench.warmup", 10);
+    private static final int MEASURED = Integer.getInteger("bench.measured", 100);
     private static final double F = 64.0;
     private static final io.geopath3d.action.MotionParameters P = io.geopath3d.action.MotionParameters.minecraftDefaults();
-    private static final int MAX_EXP = 6000;
+    private static final int MAX_EXP = Integer.getInteger("bench.maxExp", 3000);
     private static final int WINDOW = 400;
 
     private static EnvironmentSnapshot corridor() {

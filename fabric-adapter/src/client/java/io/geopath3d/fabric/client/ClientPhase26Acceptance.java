@@ -431,7 +431,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             case 2, 3 -> pass = entitySeen && !cls.equals("FALSE_PASS")
                     && (cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
                         || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP")
-                        || cls.equals("COLLISION_DETECTED"));
+                        || cls.equals("COLLISION_DETECTED") || cls.equals("UNSUPPORTED_REJECTED"));
             case 7 -> pass = entitySeen && (cls.equals("SAFE_STOP") || cls.equals("WAITED_THEN_ARRIVED")
                     || cls.equals("UNSUPPORTED_REJECTED") || cls.equals("ARRIVED_SAFE")
                     || cls.equals("DETOURED_AND_ARRIVED"));

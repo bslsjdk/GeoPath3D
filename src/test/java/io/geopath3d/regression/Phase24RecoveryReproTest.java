@@ -200,7 +200,12 @@ class Phase24RecoveryReproTest {
         @Override public RegionVersion liveVersion(int minX, int minZ, int maxX, int maxZ) {
             return RegionVersion.capture(world, "world-A", "overworld", minX, minZ, maxX, maxZ);
         }
-        @Override public boolean supportsChangeTracking() { return false; }
+        @Override public boolean supportsChangeTracking() { return true; }
+        @Override public WorldStateSource.ChangeRange changesBetween(long since) {
+            // fake world for this test never mutates blocks mid-brake; a complete empty range
+            // matches the real FabricWorldStateSource contract for unchanged versions
+            return new WorldStateSource.ChangeRange(since, world.env, java.util.List.of(), true, "");
+        }
 
         void advancePlans() { for (Plan p : plans) p.step(); }
     }

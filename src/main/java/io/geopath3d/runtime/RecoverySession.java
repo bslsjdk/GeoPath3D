@@ -91,6 +91,18 @@ public final class RecoverySession {
         /** PHASE-24: change range since environment version; null when tracking unsupported. */
         default WorldStateSource.ChangeRange changesBetween(long sinceEnvironmentVersion) { return null; }
         default boolean supportsChangeTracking() { return false; }
+
+        // PHASE-25: dynamic entity gate (default: no observations = no dynamic risk).
+        /** Latest dynamic environment revision at the adapter; null when unsupported. */
+        default Long currentDynamicRevision() { return null; }
+        /**
+         * True when any dynamic entity's (error-inflated) swept volume intersects the player's
+         * remaining recovery trajectory volume on the ABSOLUTE tick axis. Implementations must
+         * use error inflation and reject UNKNOWN capability as risk (return true).
+         */
+        default boolean dynamicRiskInEnvelope(long nowTick, java.util.List<io.geopath3d.geometry.AABB> remainingVolumes) {
+            return false;
+        }
     }
 
     public record Output(RecoveryState state, double forward, double sideways, float yawDegrees,
@@ -533,6 +545,17 @@ public final class RecoverySession {
                     // treating unverified version change as relevant (safe default).
                     return secondaryInvalidation(tick, null, "envelope version changed (no position records)");
                 }
+            }
+        }
+        // PHASE-25: dynamic entity gate — any risk inside the remaining envelope invalidates the
+        // old trajectory exactly like a static envelope change (generation bump, no old input).
+        Long dynRev = ports.currentDynamicRevision();
+        if (dynRev != null) {
+            if (!DynamicRevision.isCurrent(dynRev)) {
+                return secondaryInvalidation(tick, null, "dynamic observation stale (revision " + dynRev + ")");
+            }
+            if (ports.dynamicRiskInEnvelope(tick, envelope.remainingVolumes)) {
+                return secondaryInvalidation(tick, null, "dynamic entity risk inside remaining recovery envelope");
             }
         }
         // shrink envelope window with progress index so passed positions drop out

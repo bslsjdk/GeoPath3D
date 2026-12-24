@@ -665,6 +665,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     private long lastVersionSeen = Long.MIN_VALUE;
     private int quietTicks;
     private long ticks;
+    private long scenarioStartTick;
     private int nonExecTicks;
     private String phaseLabel = "";
 
@@ -997,13 +998,25 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             unloadedThisScenario = false;
         }
         scenarioDetail = "state=" + st + " released=" + released + metrics;
+        KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
+        client.options.forwardKey.setPressed(false);
+        client.options.backKey.setPressed(false);
+        client.options.jumpKey.setPressed(false);
+        execution.release();
         recordResult(client);
         writePartialResults(client);
         nextScenario(client);
     }
 
     @Override protected void nextScenario(MinecraftClient client) {
+        if (client.options != null) {
+            KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
+            client.options.forwardKey.setPressed(false);
+            client.options.backKey.setPressed(false);
+            client.options.jumpKey.setPressed(false);
+        }
         writePartialResults(client);
+        scenarioStartTick = ticks;
         super.nextScenario(client);
     }
 

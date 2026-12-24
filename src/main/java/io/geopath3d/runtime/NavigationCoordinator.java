@@ -3,7 +3,9 @@ package io.geopath3d.runtime;
 import io.geopath3d.api.GeoPath3D;
 import io.geopath3d.api.PlannerRequest;
 import io.geopath3d.collision.ContactPolicy;
+import io.geopath3d.dynamic.DynamicObstacle;
 import io.geopath3d.environment.CollisionObject;
+import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.environment.EnvironmentSnapshot;
 import io.geopath3d.geometry.AABB;
 import io.geopath3d.geometry.BoxShape;
@@ -160,6 +162,86 @@ public final class NavigationCoordinator {
             return new Result(id, ok ? Status.USABLE : Status.REJECTED, path,
                     "validator.valid=" + vr.valid() + " coverage=" + cov,
                     revision, expanded, elapsed, vr.valid(), cov, versionToken);
+        }, executor).thenApply(res -> {
+            if (res.requestId() == id && active != null && active.id() == id) lastResult = res;
+            return res;
+        });
+    }
+
+    /**
+     * PHASE-26: dynamic-aware submit. When {@code obstacles} is non-null the request is planned
+     * with the time-expanded dynamic planner (real action macros, absolute tick axis, safe WAIT);
+     * an empty list means "dynamic observations were successfully collected and there are no
+     * entities", whereas {@code null} keeps the legacy static planner. An UNKNOWN/EXPIRED
+     * obstacle never degrades to static: the dynamic planner rejects edges it cannot prove.
+     */
+    public CompletableFuture<Result> submit(IncrementalSnapshotCollector collected,
+                                            PlayerState player, Vector3 goal,
+                                            double gridResolution, SearchBudget budget,
+                                            io.geopath3d.action.MotionParameters motion,
+                                            List<DynamicObstacle> obstacles, long startTick,
+                                            long predictionWindowEnd) {
+        if (collected == null || player == null || goal == null)
+            throw new IllegalArgumentException("collected snapshot, player and goal required");
+        if (!collected.isComplete())
+            return CompletableFuture.completedFuture(new Result(0, Status.INCOMPLETE, null,
+                    "snapshot collection incomplete; not planning", 0, 0, 0, false, false));
+        if (!collected.isConsistent())
+            return CompletableFuture.completedFuture(new Result(0, Status.INCOMPLETE, null,
+                    "snapshot inconsistent (" + collected.inconsistency() + "); not planning",
+                    0, 0, 0, false, false));
+        if (collected.completedVersion() == null)
+            return CompletableFuture.completedFuture(new Result(0, Status.INCOMPLETE, null,
+                    "snapshot version not confirmed; not planning", 0, 0, 0, false, false));
+        if (!player.groundNavigationEligible())
+            return CompletableFuture.completedFuture(new Result(0, Status.REJECTED, null,
+                    "player state not eligible for ground navigation", 0, 0, 0, false, false));
+        if (obstacles == null)
+            return submit(collected, player, goal, gridResolution, budget, motion);
+        long id = newRequestId();
+        Request req = new Request(id, player.feet(), goal,
+                collected.minX(), collected.minY(), collected.minZ(),
+                collected.maxX(), collected.maxY(), collected.maxZ(), gridResolution, budget);
+        cancelActive();
+        CancellationToken token = new CancellationToken();
+        active = req;
+        activeCancel = token;
+        RegionVersion versionToken = collected.completedVersion();
+        IncrementalSnapshotCollector.SnapshotResult snap = collected.build();
+        EnvironmentSnapshot env = withUnknownBlockers(snap.snapshot(), snap.coverage());
+        io.geopath3d.action.EnvironmentMotionQuery envQuery = motion != null && env.hasSurfaceProperties()
+                ? new io.geopath3d.action.SnapshotMotionQuery(env) : null;
+        MovementProfile profile = MinecraftPlayerProfiles.fromState(player, motion, envQuery,
+                motion != null && env.hasSurfaceProperties());
+        Object worldToken = collected.worldToken();
+        long revision = snap.revision();
+        return CompletableFuture.supplyAsync(() -> {
+            if (token.isCancelled()) return new Result(id, Status.CANCELLED, null, "cancelled", revision, 0, 0, false, false, versionToken);
+            long t0 = System.nanoTime();
+            if (motion == null || !env.hasSurfaceProperties())
+                return new Result(id, Status.REJECTED, null,
+                        "dynamic planning requires real motion parameters and surface properties",
+                        revision, 0, 0, false, false, versionToken);
+            CollisionWorld world = new CollisionWorld(env);
+            var checker = new io.geopath3d.action.ActionMotionChecker(world, profile, true);
+            var cfg = new TemporalActionPlanner.Config(TemporalActionPlanner.Mode.ASTAR, 12000, 60, 5, 0.2, true);
+            var planner = new TemporalActionPlanner(checker, profile, env, cfg);
+            var plan = planner.plan(req.start(), req.goal(), startTick, obstacles, predictionWindowEnd);
+            long elapsed = System.nanoTime() - t0;
+            if (token.isCancelled() || active == null || active.id() != id)
+                return new Result(id, Status.CANCELLED, null, "superseded/cancelled", revision, 0, elapsed, false, false, versionToken);
+            if (!plan.success())
+                return new Result(id, Status.REJECTED, null, "dynamic planning failed: " + plan.reason(),
+                        revision, plan.stats().expanded(), elapsed, false, false, versionToken);
+            Path path = plan.path();
+            boolean cov = coverageComplete(profile, path, snap.coverage());
+            PathValidator validator = new PathValidator(world, new io.geopath3d.collision.ContinuousCollisionDetector(), ContactPolicy.ALLOW_TOUCHING);
+            ValidationResult vr = validator.validate(path);
+            boolean ok = vr.valid() && cov;
+            return new Result(id, ok ? Status.USABLE : Status.REJECTED, path,
+                    "dynamic planner arrival=" + plan.arrivalTick() + " expanded=" + plan.stats().expanded()
+                            + " wait=" + plan.stats().waitTransitions() + " validator.valid=" + vr.valid() + " coverage=" + cov,
+                    revision, plan.stats().expanded(), elapsed, vr.valid(), cov, versionToken);
         }, executor).thenApply(res -> {
             if (res.requestId() == id && active != null && active.id() == id) lastResult = res;
             return res;

@@ -52,7 +52,9 @@ public final class EntityPrediction {
                 || !Double.isFinite(o.errorRatePerTick())) {
             return MotionSegment.unknown();
         }
-        Transform3D start = Transform3D.translation(o.position());
+        // PHASE-26: MotionSegment.start is the transform at the INTERVAL START t0, not at the
+        // observation instant: p(t0) = p0 + v * (t0 - t_obs).
+        Transform3D start = transformAt(t0);
         if (o.velocity().lengthSquared() <= 1e-18) {
             return MotionSegment.statics(start, t0, t1);
         }

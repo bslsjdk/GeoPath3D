@@ -649,6 +649,14 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     @Override public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
         ticks++;
+        if (ticks % 40 == 0) {
+            try (java.io.FileWriter fw = new java.io.FileWriter(outPath() + ".progress", true)) {
+                fw.write(ticks + " hb scenario=" + (scenario < NAMES.length ? NAMES[scenario] : "done")
+                        + " phase=" + phase + " execTicks=" + execTicks + "\n");
+            } catch (Exception ignored) { }
+            System.out.println("[GeoPath3D][phase24] hb ticks=" + ticks + " scenario="
+                    + (scenario < NAMES.length ? NAMES[scenario] : "done") + " phase=" + phase);
+        }
         if (ticks > 60000) { finish(client, "timeout"); return; }
 
         // 1) Reconnect state machine after a REAL disconnect
@@ -781,6 +789,10 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     }
 
     private void cleanArena(MinecraftClient client) {
+        FabricNavigationService old = service;
+        FabricNavigationService fresh = new FabricNavigationService();
+        service = fresh;
+        if (old != null) { try { old.shutdown(); } catch (Throwable ignored) { } }
         if (client.getServer() == null) return;
         var server = client.getServer();
         server.execute(() -> {

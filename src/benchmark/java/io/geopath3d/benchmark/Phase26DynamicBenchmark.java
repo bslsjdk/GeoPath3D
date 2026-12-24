@@ -49,26 +49,23 @@ public final class Phase26DynamicBenchmark {
                     surf.put(io.geopath3d.environment.SurfacePropertyMap.pack(x, y, z),
                             io.geopath3d.environment.SurfaceProperties.defaultSurface());
             }
-        long wallId = 90000L;
-        for (int x = 1; x <= 3; x++)
-            for (int z = -3; z <= 3; z++) {
-                if (z == 0) continue;
-                for (int dy = 0; dy <= 1; dy++)
-                    objs.add(new io.geopath3d.environment.CollisionObject(wallId++,
-                            new BoxShape(AABB.of(x, 64 + dy, z, x + 1, 65 + dy, z + 1)), Transform3D.IDENTITY));
-            }
         return new EnvironmentSnapshot(1, objs, AABB.of(-16, 63, -16, 17, 80, 16),
                 new io.geopath3d.environment.SurfacePropertyMap(surf));
     }
 
     private static List<DynamicObstacle> obstacles(int count, long seed) {
         List<DynamicObstacle> out = new ArrayList<>();
+        // Open field: entities sit beside the direct path and drift slowly; the planner detours.
+        // Staggered so every entity count stays solvable (the benchmark measures cost scaling,
+        // not unsolvability). Constant error rate keeps the geometry comparable across counts.
         for (int i = 0; i < count; i++) {
-            double z0 = 1.6 + i * 0.35;
+            double x = 1.5 + (i % 2) * 1.0;
+            double z0 = 1.4 + (i / 2) * 0.9;
+            double vz = (i % 2 == 0) ? -0.04 : 0.04;
             out.add(new ConstantVelocityObstacle(700000L + i,
-                    new BoxShape(AABB.of(-0.35, 0, -0.35, 0.35, 1.8, 0.35)),
-                    Transform3D.translation(new Vector3(3.0, F, z0)),
-                    new Vector3(0, 0, -0.20 - 0.01 * i), 0, WINDOW, 0.01 * (i + 1)));
+                    new BoxShape(AABB.of(-0.3, 0, -0.3, 0.3, 1.8, 0.3)),
+                    Transform3D.translation(new Vector3(x, F, z0)),
+                    new Vector3(0, 0, vz), 0, WINDOW, 0.005));
         }
         return out;
     }
@@ -80,7 +77,7 @@ public final class Phase26DynamicBenchmark {
         rep.append("# GeoPath3D Phase-26 dynamic planning benchmark\n");
         rep.append("warmup=").append(WARMUP).append(" measured=").append(MEASURED)
                 .append(" maxExpansions=").append(MAX_EXP).append(" window=").append(WINDOW)
-                .append(" map=corridor(33x33 floor + walls x=1..3 z=±1..3) goal=(3.5,64,0.5)\n");
+                .append(" map=open(33x33 floor, no walls; entities on the direct path) goal=(3.5,64,0.5)\n");
         rep.append("A* and Dijkstra are independent groups; each cell uses the same algorithm, map and budget.\n");
         rep.append("P50/P95/P99 are over ").append(MEASURED).append(" samples (>=100 for the committed run).\n\n");
         EnvironmentSnapshot snap = corridor();

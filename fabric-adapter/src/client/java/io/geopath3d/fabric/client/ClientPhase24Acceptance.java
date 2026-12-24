@@ -129,10 +129,10 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         long v = source.environmentVersion();
         if (v != lastSetupVersion) { lastSetupVersion = v; setupQuietTicks = 0; } else setupQuietTicks++;
         if (setupTicks < 20 || (setupQuietTicks < 25 && setupTicks < 100)) return;
-        boolean atCenter = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.4
+        boolean atCenter = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.02
                 && Math.abs(player.getY() - centerY) < 0.4 && player.isOnGround();
         if (!atCenter && setupTicks < 90) {
-            if (setupTicks % 15 == 0) teleportToCenter(client, player);
+            if (setupTicks % 5 == 0) teleportToCenter(client, player);
             return;
         }
         beginPlan(client, player);

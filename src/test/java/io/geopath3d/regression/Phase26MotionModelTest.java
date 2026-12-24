@@ -67,9 +67,11 @@ class Phase26MotionModelTest {
     @Test void fallingEntityUsesBoundedAccelerationError() {
         EntityMotionTracker t = tracker();
         EntityMotionTracker.Classification c = null;
+        double y = F;
         for (int i = 0; i < 6; i++) {
             double vy = -0.0784 - 0.08 * i;
-            c = t.record(1L, new Vector3(0, F + 0.4 * i, 0), new Vector3(0, vy, 0));
+            c = t.record(1L, new Vector3(0, y, 0), new Vector3(0, vy, 0));
+            y += vy; // physically consistent position integration (velocity matches displacement)
         }
         assertEquals(EntityMotionTracker.Model.BOUNDED_ACCELERATION, c.model(), c.reason());
         assertTrue(c.accelBound() > 0);

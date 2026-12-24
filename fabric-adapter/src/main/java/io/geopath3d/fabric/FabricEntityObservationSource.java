@@ -141,7 +141,7 @@ public final class FabricEntityObservationSource {
                         -(box.getLengthX() / 2.0), 0, -(box.getLengthZ() / 2.0),
                         box.getLengthX() / 2.0, box.getLengthY(), box.getLengthZ() / 2.0));
                 long id = entityId(e);
-                var c = tracker.record(id, centre, v);
+                var c = tracker.record(id, nowTick, centre, v);
                 out.add(EntityObservation.fromClassification(id, e.getType().toString(), shape, centre, v,
                         nowTick, world, dim, nowTick + horizonTicks, c));
             }

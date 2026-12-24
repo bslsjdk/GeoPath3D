@@ -127,6 +127,10 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         server.execute(() -> {
             ServerWorld sw = server.getOverworld();
             if (sw == null) return;
+            // The shared arena builder sets PEACEFUL, which despawns hostile mobs the moment
+            // they spawn (Phase 25 harness never noticed because it only counted natural
+            // passive mobs). Real zombie scenarios need NORMAL difficulty.
+            server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
             switch (scenario) {
                 case 0, 6, 7, 10, 11, 14, 15, 16, 17, 19 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);

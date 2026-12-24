@@ -168,11 +168,31 @@ public final class SippActionPlanner {
                             int idx = intervalIndex(tgtIntervals, arr);
                             if (idx < 0) continue;
                             chosen = dep;
-                            double ng = cur.g + (dep - cur.tick) + action.ticks();
+                            // PHASE-27: a delayed departure (dep > cur.tick) is a REAL WAIT
+                            // before the action. Insert the WAIT node explicitly so the
+                            // reconstructed schedule contains the waiting ticks and its total
+                            // duration equals the arrival tick (no implicit time gap).
+                            Node parent = cur;
+                            double baseG = cur.g;
+                            if (dep > cur.tick) {
+                                int waitTicks = (int) (dep - cur.tick);
+                                Action waitAction = io.geopath3d.action.WaitAction.build(
+                                        profile, world, cur.key.pos, waitTicks);
+                                if (waitAction == null) { chosen = -1; break; }
+                                Key wk = new Key(cur.key.pos, cur.key.interval);
+                                baseG = cur.g + waitTicks;
+                                parent = new Node(wk, dep, baseG, cur, waitAction, waitTicks);
+                                Double oldW = best.get(wk);
+                                if (oldW == null || baseG < oldW - 1e-12) {
+                                    best.put(wk, baseG);
+                                    open.add(parent);
+                                }
+                            }
+                            double ng = baseG + action.ticks();
                             Key nk = new Key(action.end(), idx);
                             if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
                                 best.put(nk, ng);
-                                open.add(new Node(nk, arr, ng, cur, action, (int) (dep - cur.tick)));
+                                open.add(new Node(nk, arr, ng, parent, action, 0));
                             }
                             break;
                         }
@@ -218,6 +238,9 @@ public final class SippActionPlanner {
         long openStart = -1;
         for (long t = fromTick; t <= windowEnd; t++) {
             boolean safe = true;
+            // at the final tick of the window a resting position is checked as an instant, not
+            // as [t, t+1] (which would exceed the prediction window and wrongly mark it unsafe)
+            boolean lastTick = t == windowEnd;
             for (DynamicObstacle ob : obstacles) {
                 try {
                     if (ob.validTo() < t) {
@@ -233,8 +256,8 @@ public final class SippActionPlanner {
                         continue;
                     }
                     if (ob.validFrom() > t) continue;
-                    AABB b = ob.boundsOver(t, t + 1);
-                    double err = ob.maxErrorOver(t, t + 1);
+                    AABB b = ob.boundsOver(t, lastTick ? t : t + 1);
+                    double err = ob.maxErrorOver(t, lastTick ? t : t + 1);
                     if (!Double.isFinite(err)) { safe = false; break; }
                     if (body.intersects(inflate(b, err))) { safe = false; break; }
                 } catch (RuntimeException ex) {

@@ -950,7 +950,9 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 + " skipReason=" + execution.lastStaleSkippedRecoveryReason() + " recoveryTicks=" + recoveryObservedTicks + " traceRows=" + tr.size()
                 + " generations=" + distinctGen + " genRows=[" + perGen + "]"
                 + " tickAvgMs=" + round(tickSamples == 0 ? 0 : totalTickNanos / 1e6 / tickSamples)
-                + " tickMaxMs=" + round(maxTickNanos / 1e6);
+                + " tickMaxMs=" + round(maxTickNanos / 1e6)
+                + " firstRecoveryTickMs=" + execution.firstRecoveryTickMsValue()
+                + " predictedNote=offline-vanilla-replay";
         event("ended state=" + st + " released=" + released + metrics);
         switch (scenario) {
             case 0 -> { // corridor-outside change: original jump continues to landing (no recovery)

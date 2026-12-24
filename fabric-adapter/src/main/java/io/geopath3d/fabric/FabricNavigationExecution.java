@@ -240,6 +240,7 @@ public final class FabricNavigationExecution {
             return;
         }
         recovery = new FabricRuntimeRecovery(recoveryService, 3, 1);
+        firstRecoveryTickMsValue = -1;
         // take control back for the recovery episode: braking/airborne continuation applies
         // its own zero/recorded input through the normal injected input path (manual keys are
         // still detected by pollManualTakeover)
@@ -270,6 +271,7 @@ public final class FabricNavigationExecution {
         long t0 = System.nanoTime();
         RecoverySession.Output out = recovery.tick(player, currentWorld, input);
         lastRecoveryTotalTicks = System.nanoTime() - t0;
+        if (firstRecoveryTickMsValue < 0) firstRecoveryTickMsValue = lastRecoveryTotalTicks / 1_000_000;
         if (recoveryEpisodes > 0 && lastRecoveryFirstTickNanos == 0 || lastRecoveryTotalTicks > maxRecoveryFirstTickNanos) {
             maxRecoveryFirstTickNanos = Math.max(maxRecoveryFirstTickNanos, lastRecoveryTotalTicks);
         }
@@ -400,6 +402,8 @@ public final class FabricNavigationExecution {
     }
 
     public long lastRecoveryTickNanos() { return lastRecoveryTotalTicks; }
+    private long firstRecoveryTickMsValue = -1;
+    public long firstRecoveryTickMsValue() { return firstRecoveryTickMsValue; }
     public long maxRecoveryTickNanos() { return maxRecoveryFirstTickNanos; }
 
     public void release() {

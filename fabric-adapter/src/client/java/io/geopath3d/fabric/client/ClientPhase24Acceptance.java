@@ -157,7 +157,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
 
     private void buildScenarioBlocks(MinecraftClient client, ClientPlayerEntity player) {
         switch (scenario) {
-            case 0, 1, 2, 3, 5, 6, 7, 8, 10, 11 -> {
+            case 0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11 -> {
                 // narrow corridor with a 1-block step platform at dx=2..3; side walls force a
                 // straight action chain (JUMP onto the platform), never a wide detour
                 for (int dx = 2; dx <= 3; dx++)
@@ -275,7 +275,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     RegionVersion live = service.currentRegionVersion(collection);
                     var accepted = service.acceptResult(res, client.world, now, live,
                             String.valueOf(client.world.getRegistryKey()));
-                    event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
+                    event("plan -> " + accepted.status() + " (" + accepted.note() + ") start="
+                            + fmt(now.x(), now.y(), now.z()) + " goal=" + fmt(goal.x(), goal.y(), goal.z()));
                     if (!accepted.usable()) {
                         boolean transientRace = planAttempts < 8 && accepted.note() != null
                                 && (accepted.note().contains("live region version")

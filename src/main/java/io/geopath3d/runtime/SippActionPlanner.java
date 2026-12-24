@@ -77,6 +77,8 @@ public final class SippActionPlanner {
     private final CollisionWorld world;
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    /** PHASE-27: WAIT action cache per plan (position+ticks) — rebuilding/verifying a WAIT macro per edge was 7GB/plan. */
+    private final java.util.Map<String, Action> waitCache = new java.util.HashMap<>();
     private SupportModel support;
 
     public SippActionPlanner(ActionMotionChecker checker, MovementProfile profile,
@@ -89,6 +91,7 @@ public final class SippActionPlanner {
 
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        waitCache.clear();
         if (start == null || goal == null || obstacles == null)
             return new Result(null, -1, false, "arguments required", 0, 0, 0, 0);
         support = new SupportModel(world, world.defaultPolicy());
@@ -126,8 +129,9 @@ public final class SippActionPlanner {
                     int waitTicks = (int) (t - cur.tick);
                     // PHASE-27: SIPP wait is a REAL executable WAIT action at the grounded rest
                     // position (zero displacement, zero control), never an invisible time jump.
-                    Action waitAction = io.geopath3d.action.WaitAction.build(
-                            profile, world, cur.key.pos, waitTicks);
+                    String wkey2 = cur.key.pos.x() + "," + cur.key.pos.y() + "," + cur.key.pos.z() + ":" + waitTicks;
+                    Action waitAction = waitCache.computeIfAbsent(wkey2,
+                            k -> io.geopath3d.action.WaitAction.build(profile, world, cur.key.pos, waitTicks));
                     if (waitAction == null) continue;
                     waitTransitions++;
                     double ng = cur.g + waitTicks;
@@ -176,8 +180,9 @@ public final class SippActionPlanner {
                             double baseG = cur.g;
                             if (dep > cur.tick) {
                                 int waitTicks = (int) (dep - cur.tick);
-                                Action waitAction = io.geopath3d.action.WaitAction.build(
-                                        profile, world, cur.key.pos, waitTicks);
+                                String wkey = cur.key.pos.x() + "," + cur.key.pos.y() + "," + cur.key.pos.z() + ":" + waitTicks;
+                                Action waitAction = waitCache.computeIfAbsent(wkey,
+                                        k -> io.geopath3d.action.WaitAction.build(profile, world, cur.key.pos, waitTicks));
                                 if (waitAction == null) { chosen = -1; break; }
                                 Key wk = new Key(cur.key.pos, cur.key.interval);
                                 baseG = cur.g + waitTicks;

@@ -92,6 +92,8 @@ public final class TemporalActionPlanner {
     private final CollisionWorld world;
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    /** PHASE-27: WAIT action cache per plan (position+ticks) — rebuilding/verifying a WAIT macro per edge was 7GB/plan. */
+    private final java.util.Map<String, Action> waitCache = new java.util.HashMap<>();
     private SupportModel support;
     private String lastDynReason;
 
@@ -105,6 +107,7 @@ public final class TemporalActionPlanner {
 
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        waitCache.clear();
         if (start == null || goal == null || obstacles == null) {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
@@ -187,8 +190,10 @@ public final class TemporalActionPlanner {
                         if (wres == null) {
                             // PHASE-27: a proven WAIT is a REAL executable action, not an
                             // invisible time jump: build the grounded rest macro and attach it.
-                            Action waitAction = io.geopath3d.action.WaitAction.build(
-                                    profile, world, cur.key.pos, wait);
+                            String wkey = cur.key.pos.x() + "," + cur.key.pos.y() + "," + cur.key.pos.z() + ":" + wait;
+                            final int waitForCache = wait;
+                            Action waitAction = waitCache.computeIfAbsent(wkey,
+                                    k -> io.geopath3d.action.WaitAction.build(profile, world, cur.key.pos, waitForCache));
                             if (waitAction != null) {
                                 waitTransitions++;
                                 double ng = cur.g + wait;

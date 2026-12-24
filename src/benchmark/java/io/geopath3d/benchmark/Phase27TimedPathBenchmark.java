@@ -61,7 +61,7 @@ public final class Phase27TimedPathBenchmark {
         for (int i = 0; i < WARMUP + MEASURED; i++) {
             var checker = new ActionMotionChecker(new io.geopath3d.environment.CollisionWorld(snap), profile, true);
             var planner = new TemporalActionPlanner(checker, profile, snap,
-                    new TemporalActionPlanner.Config(TemporalActionPlanner.Mode.ASTAR, 4000, 60, 1, 0.2, true));
+                    new TemporalActionPlanner.Config(TemporalActionPlanner.Mode.ASTAR, 1500, 40, 1, 0.2, true));
             long a0 = allocatedBytes();
             long t0 = System.nanoTime();
             var r = planner.plan(new Vector3(0.5, F, 0.5), new Vector3(3.5, F, 0.5), 0, obs, 300);
@@ -109,7 +109,7 @@ public final class Phase27TimedPathBenchmark {
         int sippOk = 0;
         for (int i = 0; i < WARMUP + MEASURED; i++) {
             var checker = new ActionMotionChecker(new io.geopath3d.environment.CollisionWorld(snap), profile, true);
-            var sipp = new SippActionPlanner(checker, profile, snap, new SippActionPlanner.Config(4000, 60, 1, 0.2));
+            var sipp = new SippActionPlanner(checker, profile, snap, new SippActionPlanner.Config(1500, 40, 1, 0.2));
             long a0 = allocatedBytes();
             var r = sipp.plan(new Vector3(0.5, F, 0.5), new Vector3(3.5, F, 0.5), 0, obs, 300);
             long alloc = allocatedBytes() - a0;

@@ -524,15 +524,16 @@ jobs:
             -Pphase24=1 -PquickPlayWorld=world > /tmp/client-phase24.log 2>&1 &
           GRADLE_PID=$!
           PROGRESS=fabric-adapter/build/phase24.json.progress
+          OUT=fabric-adapter/build/phase24.json
           STALL=0
-          LAST_SIZE=0
-          for i in $(seq 1 600); do
+          LAST_N=0
+          for i in $(seq 1 450); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             sleep 2
-            SIZE=$(stat -c %s "$PROGRESS" 2>/dev/null || echo 0)
-            if [ "$SIZE" = "$LAST_SIZE" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_SIZE=$SIZE; fi
-            # stop a stalled client after 150s without scenario progress so artifacts still upload
-            if [ "$STALL" -gt 150 ] && [ "$i" -gt 90 ]; then
+            # count completed scenarios (not heartbeat lines) so loops within a scenario cannot fake progress
+            N=$(grep -c '"scenario":' "$OUT" 2>/dev/null || echo 0)
+            if [ "$N" = "$LAST_N" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_N=$N; fi
+            if [ "$STALL" -gt 210 ]; then
               echo "progress stalled for ${STALL}s; terminating client to collect partial artifacts"
               tail -80 /tmp/client-phase24.log
               pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true

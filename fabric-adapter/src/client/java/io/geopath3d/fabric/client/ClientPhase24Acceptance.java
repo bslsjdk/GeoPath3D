@@ -268,6 +268,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     if (finished || client.world == null || client.player == null) return;
                     if (epochAtSubmit != FabricNavigationExecution.sessionEpoch()) {
                         event("plan callback rejected: session epoch changed (disconnect)");
+                        if (!disconnectDone && phase == 4) { phase = 0; }
                         return;
                     }
                     if (phase != currentPhase && phase != 4) return;
@@ -664,6 +665,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     private long lastVersionSeen = Long.MIN_VALUE;
     private int quietTicks;
     private long ticks;
+    private int nonExecTicks;
+    private String phaseLabel = "";
 
     @Override public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
@@ -692,6 +695,14 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         if (client.player.isDead()) { execution.release(); return; }
         ClientWorld world = client.world;
         ClientPlayerEntity player = client.player;
+        if (phase != 5) {
+            nonExecTicks++;
+            if (nonExecTicks > 900) {
+                nonExecTicks = 0;
+                failScenario(client, "phase-timeout-phase=" + phase);
+                return;
+            }
+        } else nonExecTicks = 0;
 
         try {
             switch (phase) {
@@ -987,6 +998,32 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         }
         scenarioDetail = "state=" + st + " released=" + released + metrics;
         recordResult(client);
+        writePartialResults(client);
         nextScenario(client);
+    }
+
+    @Override protected void nextScenario(MinecraftClient client) {
+        writePartialResults(client);
+        super.nextScenario(client);
+    }
+
+    private final java.util.List<String> ownResults = new java.util.ArrayList<>();
+    @Override protected void recordResult(MinecraftClient client) {
+        super.recordResult(client);
+        // base wrote the canonical entry; mirror by extracting from base via reflection-free approach:
+        // rebuild string in identical format from scenarioPassed/scenarioDetail
+        ownResults.add("{\"scenario\":\"" + NAMES[scenario] + "\",\"passed\":" + scenarioPassed
+                + ",\"detail\":\"" + escape(scenarioDetail) + "\"}");
+    }
+
+    private void writePartialResults(MinecraftClient client) {
+        if (ownResults.isEmpty()) return;
+        try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(outPath()))) {
+            w.println("{\"kind\":\"partial\",\"ticks\":" + ticks + ",\"completedScenarios\":" + ownResults.size()
+                    + ",\"totalScenarios\":" + NAMES.length + ",\"results\":[");
+            for (int i = 0; i < ownResults.size(); i++)
+                w.println("  " + ownResults.get(i) + (i + 1 < ownResults.size() ? "," : ""));
+            w.println("]}");
+        } catch (Exception ignored) { }
     }
 }

@@ -63,7 +63,13 @@ public final class TemporalActionPlanner {
         }
     }
 
-    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {}
+    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats,
+                         TimedPath timedPath) {
+        /** Compatibility constructor (no timed schedule). */
+        public Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {
+            this(path, arrivalTick, success, reason, stats, null);
+        }
+    }
 
     private static final class Key {
         final Vector3 pos; final long tick;
@@ -179,13 +185,19 @@ public final class TemporalActionPlanner {
                         tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
                         if (wres == null) {
-                            waitTransitions++;
-                            double ng = cur.g + wait;
-                            Key nk = new Key(cur.key.pos, tAfter);
-                            Double old = best.get(nk);
-                            if (old == null || ng < old - 1e-12) {
-                                best.put(nk, ng);
-                                open.add(new Node(nk, ng, cur, null, wait));
+                            // PHASE-27: a proven WAIT is a REAL executable action, not an
+                            // invisible time jump: build the grounded rest macro and attach it.
+                            Action waitAction = io.geopath3d.action.WaitAction.build(
+                                    profile, world, cur.key.pos, wait);
+                            if (waitAction != null) {
+                                waitTransitions++;
+                                double ng = cur.g + wait;
+                                Key nk = new Key(cur.key.pos, tAfter);
+                                Double old = best.get(nk);
+                                if (old == null || ng < old - 1e-12) {
+                                    best.put(nk, ng);
+                                    open.add(new Node(nk, ng, cur, waitAction, wait));
+                                }
                             }
                         }
                         wait += cfg.waitGranularity();
@@ -201,21 +213,8 @@ public final class TemporalActionPlanner {
                             best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
                             tGen, tDyn, tWait, 0, 0));
         }
-        // PHASE-26: goal already at the start position (no action needed): a zero-segment path
-        // at the start position; callers that require movement check waypoints.size() >= 2.
-        if (goalNode.parent == null) {
-            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
-            var vr0 = new PathValidator(world).validate(rest);
-            if (!vr0.valid()) {
-                return new Result(null, -1, false, "start failed static validation",
-                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                                best.keySet().size(), 1));
-            }
-            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
-                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
-        }
-        // reconstruct
+        // reconstruct (PHASE-27: WAIT nodes carry a real WAIT action, so every proven time
+        // edge — move or wait — becomes an executable path segment)
         List<PathSegment> segs = new ArrayList<>();
         List<Vector3> pts = new ArrayList<>();
         Node n = goalNode;
@@ -227,6 +226,19 @@ public final class TemporalActionPlanner {
             n = n.parent;
         }
         pts.add(0, start);
+        if (segs.isEmpty()) {
+            // zero-length schedule (goal at start)
+            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
+            var vr0 = new PathValidator(world).validate(rest);
+            if (!vr0.valid())
+                return new Result(null, -1, false, "start failed static validation",
+                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                                best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
+            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0),
+                    null);
+        }
         Path p = Path.ofWithSegments(pts, segs, profile, world.snapshot().revision());
         long tr0 = System.nanoTime();
         var vr = new PathValidator(world).validate(p);
@@ -239,10 +251,12 @@ public final class TemporalActionPlanner {
         }
         long totalSearch = System.nanoTime() - searchStart;
         long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);
-        return new Result(p.withValidation(vr), goalNode.key.tick, true, null,
+        Path validated = p.withValidation(vr);
+        TimedPath timed = TimedPath.of(validated, startTick, goalNode.key.tick, DynamicRevision.current());
+        return new Result(validated, goalNode.key.tick, true, null,
                 new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                         best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
-                        tGen, tDyn, tWait, overhead, tRev));
+                        tGen, tDyn, tWait, overhead, tRev), timed);
     }
 
     /** Returns null when the WHOLE wait is proven safe, else a reason string. */

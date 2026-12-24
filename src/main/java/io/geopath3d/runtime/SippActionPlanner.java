@@ -48,7 +48,13 @@ public final class SippActionPlanner {
                          double maxDisplacementPerTick) {}
 
     public record Result(Path path, long arrivalTick, boolean success, String reason, int expanded,
-                         int generated, int safeIntervals, int waitTransitions) {}
+                         int generated, int safeIntervals, int waitTransitions, TimedPath timedPath) {
+        /** Compatibility constructor. */
+        public Result(Path path, long arrivalTick, boolean success, String reason, int expanded,
+                      int generated, int safeIntervals, int waitTransitions) {
+            this(path, arrivalTick, success, reason, expanded, generated, safeIntervals, waitTransitions, null);
+        }
+    }
 
     private static final class Key {
         final Vector3 pos; final int interval;
@@ -117,10 +123,16 @@ public final class SippActionPlanner {
             if (cfg.maxWaitTicks() > 0 && cur.tick + 1 <= curInterval[1]) {
                 long dep = Math.min(curInterval[1], cur.tick + cfg.maxWaitTicks());
                 for (long t = cur.tick + cfg.departureGranularity(); t <= dep; t += cfg.departureGranularity()) {
+                    int waitTicks = (int) (t - cur.tick);
+                    // PHASE-27: SIPP wait is a REAL executable WAIT action at the grounded rest
+                    // position (zero displacement, zero control), never an invisible time jump.
+                    Action waitAction = io.geopath3d.action.WaitAction.build(
+                            profile, world, cur.key.pos, waitTicks);
+                    if (waitAction == null) continue;
                     waitTransitions++;
-                    double ng = cur.g + (t - cur.tick);
+                    double ng = cur.g + waitTicks;
                     Key nk = new Key(cur.key.pos, cur.key.interval);
-                    Node n = new Node(nk, t, ng, cur, null, (int) (t - cur.tick));
+                    Node n = new Node(nk, t, ng, cur, waitAction, waitTicks);
                     if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
                         best.put(nk, ng);
                         open.add(n);
@@ -186,8 +198,10 @@ public final class SippActionPlanner {
         if (!vr.valid())
             return new Result(null, -1, false, "reconstructed path failed static validation",
                     expanded, generated, intervalCount, waitTransitions);
-        return new Result(p.withValidation(vr), goalNode.tick, true, null, expanded, generated,
-                intervalCount, waitTransitions);
+        Path validated = p.withValidation(vr);
+        TimedPath timed = TimedPath.of(validated, startTick, goalNode.tick, DynamicRevision.current());
+        return new Result(validated, goalNode.tick, true, null, expanded, generated,
+                intervalCount, waitTransitions, timed);
     }
 
     private static int intervalIndex(List<long[]> intervals, long t) {

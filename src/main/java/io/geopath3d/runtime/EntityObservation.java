@@ -32,7 +32,10 @@ public final class EntityObservation {
     private final Object worldToken;
     private final String dimension;
     private final long validToTick;           // prediction horizon end (inclusive)
-    private final double errorRatePerTick;    // >= 0; NaN means model unknown
+    private final double errorRatePerTick;    // linear velocity error per tick (>=0); NaN = unknown
+    private final double baseError;           // positional error at the observation instant
+    private final double accelBound;          // per-tick acceleration upper bound (model B; 0 for A)
+    private final String model;               // CONSTANT_VELOCITY / BOUNDED_ACCELERATION / UNKNOWN
 
     public EntityObservation(long entityId, String entityType, Shape3D shape, Vector3 position,
                              Vector3 velocity, long observedTick, Object worldToken, String dimension,
@@ -56,7 +59,73 @@ public final class EntityObservation {
         this.dimension = dimension;
         this.validToTick = validToTick;
         this.errorRatePerTick = errorRatePerTick;
+        this.baseError = 0.0;
+        this.accelBound = 0.0;
+        this.model = Double.isFinite(errorRatePerTick) ? "CONSTANT_VELOCITY" : "UNKNOWN";
     }
+
+    private EntityObservation(long entityId, String entityType, Shape3D shape, Vector3 position,
+                              Vector3 velocity, long observedTick, Object worldToken, String dimension,
+                              long validToTick, double baseError, double velocityError, double accelBound,
+                              String model) {
+        this.entityId = entityId;
+        this.entityType = entityType;
+        this.shape = shape;
+        this.position = position;
+        this.velocity = velocity;
+        this.observedTick = observedTick;
+        this.worldToken = worldToken;
+        this.dimension = dimension;
+        this.validToTick = validToTick;
+        this.errorRatePerTick = velocityError;
+        this.baseError = baseError;
+        this.accelBound = accelBound;
+        this.model = model;
+    }
+
+    /**
+     * PHASE-26: model B — bounded acceleration. Nominal motion is still constant velocity, but
+     * the error envelope grows quadratically: e(dt) = baseError + velocityError*dt
+     * + 0.5*accelBound*dt^2. Requires a proven finite acceleration bound (a_max > 0).
+     */
+    public static EntityObservation boundedAcceleration(long entityId, String entityType, Shape3D shape,
+                                                        Vector3 position, Vector3 velocity, long observedTick,
+                                                        Object worldToken, String dimension, long validToTick,
+                                                        double baseError, double velocityError,
+                                                        double accelBound) {
+        if (!(accelBound > 0) || !Double.isFinite(accelBound) || !Double.isFinite(baseError)
+                || !Double.isFinite(velocityError) || baseError < 0 || velocityError < 0)
+            throw new IllegalArgumentException("bounded acceleration requires finite non-negative errors and accelBound > 0");
+        if (entityType == null || shape == null || position == null || velocity == null
+                || worldToken == null || dimension == null)
+            throw new IllegalArgumentException("arguments required");
+        if (validToTick < observedTick) throw new IllegalArgumentException("validToTick before observedTick");
+        return new EntityObservation(entityId, entityType, shape, position, velocity, observedTick,
+                worldToken, dimension, validToTick, baseError, velocityError, accelBound,
+                "BOUNDED_ACCELERATION");
+    }
+
+    /** Builds an observation from a tracker classification (UNKNOWN stays UNKNOWN). */
+    public static EntityObservation fromClassification(long entityId, String entityType, Shape3D shape,
+                                                       Vector3 position, Vector3 velocity, long observedTick,
+                                                       Object worldToken, String dimension, long validToTick,
+                                                       EntityMotionTracker.Classification c) {
+        if (c == null || c.model() == EntityMotionTracker.Model.UNKNOWN
+                || !Double.isFinite(c.baseError()) || !Double.isFinite(c.velocityError())
+                || !Double.isFinite(c.accelBound()))
+            return unknownMotion(entityId, entityType, shape, position, velocity, observedTick,
+                    worldToken, dimension);
+        if (c.model() == EntityMotionTracker.Model.CONSTANT_VELOCITY)
+            return new EntityObservation(entityId, entityType, shape, position, velocity, observedTick,
+                    worldToken, dimension, validToTick, c.baseError(), c.velocityError(), 0.0,
+                    "CONSTANT_VELOCITY");
+        return boundedAcceleration(entityId, entityType, shape, position, velocity, observedTick,
+                worldToken, dimension, validToTick, c.baseError(), c.velocityError(), c.accelBound());
+    }
+
+    public double baseError() { return baseError; }
+    public double accelBound() { return accelBound; }
+    public String model() { return model; }
 
     /** Factory for an entity whose motion model could NOT be proven (never treated as static). */
     public static EntityObservation unknownMotion(long entityId, String entityType, Shape3D shape,
@@ -80,9 +149,7 @@ public final class EntityObservation {
     public boolean isExpiredAt(long tick) { return tick > validToTick; }
 
     /** Motion capability classification for diagnostics and search gating. */
-    public String motionCapability() {
-        return Double.isFinite(errorRatePerTick) ? "CONSTANT_VELOCITY" : "UNKNOWN";
-    }
+    public String motionCapability() { return model; }
 
     /**
      * Builds the prediction over [observedTick, validToTick]. Refuses when already expired at

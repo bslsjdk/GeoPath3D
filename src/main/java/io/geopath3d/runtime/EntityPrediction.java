@@ -49,7 +49,7 @@ public final class EntityPrediction {
     /** Motion capability over [t0,t1]; UNKNOWN outside window or for unproven models. */
     public MotionSegment motionOver(long t0, long t1) {
         if (t0 > t1 || t0 < o.observedTick() || t1 > o.validToTick()
-                || !Double.isFinite(o.errorRatePerTick())) {
+                || !Double.isFinite(o.errorRatePerTick()) || "UNKNOWN".equals(o.model())) {
             return MotionSegment.unknown();
         }
         // PHASE-26: MotionSegment.start is the transform at the INTERVAL START t0, not at the
@@ -61,18 +61,28 @@ public final class EntityPrediction {
         return MotionSegment.constantVelocity(start, o.velocity(), t0, t1);
     }
 
-    /** Conservative positional error at absolute tick t (NaN for UNKNOWN model). */
+    /**
+     * Conservative positional error at absolute tick t (NaN for UNKNOWN model).
+     * CONSTANT_VELOCITY: e(dt) = baseError + velocityError*dt.
+     * BOUNDED_ACCELERATION: e(dt) = baseError + velocityError*dt + 0.5*accelBound*dt^2.
+     */
     public double errorAt(long t) {
         checkTime(t);
-        if (!Double.isFinite(o.errorRatePerTick())) return Double.NaN;
-        return o.errorRatePerTick() * (t - o.observedTick());
+        if (!Double.isFinite(o.errorRatePerTick()) || "UNKNOWN".equals(o.model())) return Double.NaN;
+        return envelope(t - o.observedTick());
+    }
+
+    private double envelope(double dt) {
+        double d = Math.max(0, dt);
+        return o.baseError() + o.errorRatePerTick() * d + 0.5 * o.accelBound() * d * d;
     }
 
     public double maxErrorOver(long t0, long t1) {
         if (t0 > t1 || t0 < o.observedTick() || t1 > o.validToTick())
             throw new IllegalArgumentException("invalid range " + t0 + ".." + t1);
-        if (!Double.isFinite(o.errorRatePerTick())) return Double.NaN;
-        return o.errorRatePerTick() * (t1 - o.observedTick());
+        if (!Double.isFinite(o.errorRatePerTick()) || "UNKNOWN".equals(o.model())) return Double.NaN;
+        // envelope is monotone non-decreasing (non-negative coefficients) -> sup at t1
+        return envelope(t1 - o.observedTick());
     }
 
     /**
@@ -85,6 +95,20 @@ public final class EntityPrediction {
         long lo = Math.max(t0, o.observedTick());
         long hi = Math.min(t1, o.validToTick());
         double speed = Math.sqrt(o.velocity().lengthSquared());
+        boolean known = !"UNKNOWN".equals(o.model()) && Double.isFinite(o.errorRatePerTick());
+        if (known) {
+            // PHASE-26: anchor the broad phase at the interval, not at the observation instant.
+            // Union of the nominal bounds at lo and hi, expanded by the error envelope.
+            AABB b0 = o.shape().worldBounds(transformAt(lo));
+            AABB b1 = o.shape().worldBounds(transformAt(hi));
+            double err = envelope(hi - o.observedTick());
+            return new AABB(
+                    new Vector3(Math.min(b0.minX(), b1.minX()) - err, Math.min(b0.minY(), b1.minY()) - err,
+                            Math.min(b0.minZ(), b1.minZ()) - err),
+                    new Vector3(Math.max(b0.maxX(), b1.maxX()) + err, Math.max(b0.maxY(), b1.maxY()) + err,
+                            Math.max(b0.maxZ(), b1.maxZ()) + err));
+        }
+        // UNKNOWN: worst-case travel in ANY direction from the observed position (pruning only)
         double travel = speed * Math.max(0, hi - lo);
         AABB base = o.boundsAtObservation();
         return new AABB(

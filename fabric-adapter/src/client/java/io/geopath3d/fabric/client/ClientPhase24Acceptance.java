@@ -89,7 +89,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     private boolean injected1, injected2, manualInjected, disconnectDone, reconnectSent;
     private boolean unloadedThisScenario, worldSwitched, collectAgain;
     private int epBefore, resBefore;
-    private ReplanFailureReason failBefore;
+    private int failCountBefore;
     private long maxTickNanos, totalTickNanos;
     private int tickSamples;
     private long firstRecoveryMaxTickNanos;
@@ -98,6 +98,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     private boolean jumpStarted;
     private boolean manualTakeoverLogged;
     private int setupPhaseTicks;
+    private long lastSetupVersion = Long.MIN_VALUE;
+    private int setupQuietTicks;
     private Path initialPath;
     private int scenarioBaseY;
 
@@ -109,7 +111,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             planAttempts = 0; collectTicksForDisconnect = 0;
             epBefore = execution.recoveryEpisodes();
             resBefore = execution.recoveryResumes();
-            failBefore = execution.lastRecoveryFailure();
+            failCountBefore = execution.recoveryFailureCount();
             execTicks = 0; injectedCount = 0; recoveryObservedTicks = 0;
             injected1 = false; injected2 = false; manualInjected = false;
             disconnectDone = false; reconnectSent = false;
@@ -120,7 +122,9 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             goal = goalFor();
             return;
         }
-        if (setupTicks < 16) return;
+        long v = source.environmentVersion();
+        if (v != lastSetupVersion) { lastSetupVersion = v; setupQuietTicks = 0; } else setupQuietTicks++;
+        if (setupTicks < 20 || (setupQuietTicks < 25 && setupTicks < 100)) return;
         beginPlan(client, player);
     }
 
@@ -138,7 +142,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             // goal at the exact centre of the platform block (x = arenaBaseX + 2.5, y = centerY + 1)
             return new Vector3(centerX + 2.0, centerY + 1.0, centerZ);
         }
-        return new Vector3(centerX + 4.0, centerY, centerZ);
+        return new Vector3(centerX + 4.5, centerY, centerZ);
     }
 
     private void buildScenarioBlocks(MinecraftClient client, ClientPlayerEntity player) {
@@ -263,7 +267,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                             String.valueOf(client.world.getRegistryKey()));
                     event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
                     if (!accepted.usable()) {
-                        boolean transientRace = planAttempts < 4 && accepted.note() != null
+                        boolean transientRace = planAttempts < 8 && accepted.note() != null
                                 && (accepted.note().contains("live region version")
                                 || accepted.note().contains("newer request"));
                         if (transientRace) { beginPlan(client, client.player); return; }
@@ -396,8 +400,11 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 }
                 case 5, 6, 7, 10 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 case 8 -> {
+                    int landingCx = ((int) Math.floor(player.getX() + 2.0)) >> 4;
+                    unloadChunk(client, landingCx, (int) Math.floor(player.getZ()) >> 4);
                     unloadChunk(client, arenaChunkX + 1, arenaChunkZ);
                     unloadedThisScenario = true;
+                    event("unloaded landing chunk cx=" + landingCx);
                 }
                 case 9 -> { // manual takeover right in mid-air (normal keys on real input after recovery aborts)
                     manualInjected = true;
@@ -826,7 +833,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         int episodes = execution.recoveryEpisodes() - epBefore;
         int resumes = execution.recoveryResumes() - resBefore;
         ReplanFailureReason failure = execution.lastRecoveryFailure();
-        boolean newFailure = failure != null && failure != failBefore;
+        boolean newFailure = execution.recoveryFailureCount() > failCountBefore;
         boolean arrived = st == NavigationExecutionController.State.ARRIVED;
         // summarize traces by generation (never mixed across generations)
         List<FabricRuntimeRecovery.TraceRow> tr = execution.lastRecoveryTrace();
@@ -919,6 +926,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         }
         if (unloadedThisScenario) {
             refreshChunk(client, arenaChunkX + 1, arenaChunkZ);
+            refreshChunk(client, arenaChunkX, arenaChunkZ);
             unloadedThisScenario = false;
         }
         scenarioDetail = "state=" + st + " released=" + released + metrics;

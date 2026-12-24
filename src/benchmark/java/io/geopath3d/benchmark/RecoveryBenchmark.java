@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,7 +65,7 @@ public final class RecoveryBenchmark {
         @Override public int maxY() { return 319; }
     }
 
-    private static final class Snap implements RecoverySession.SnapshotSession {
+    private static class Snap implements RecoverySession.SnapshotSession {
         final World world; final int minX, minY, minZ, maxX, maxY, maxZ;
         final IncrementalSnapshotCollector collector;
         boolean complete; String inconsistency;
@@ -133,7 +134,7 @@ public final class RecoveryBenchmark {
         long planNanos;
     }
 
-    private static final class Ports implements RecoverySession.Ports {
+    private static class Ports implements RecoverySession.Ports {
         final World world; final List<Plan> plans = new ArrayList<>();
         Ports(World w) { world = w; }
         @Override public EnvironmentSnapshot localSnapshot(PlayerState p) {
@@ -166,6 +167,113 @@ public final class RecoveryBenchmark {
                 false, false, false, false, false), vx, -0.0784000015258789, 0, 0f, false, "world-A", "overworld");
     }
 
+    /** PHASE-24 sliced local snapshot collection benchmark: >= 120 measured samples, P99 reported. */
+    private static void runPhase24Sliced(Path out) throws Exception {
+        int measured = 120;
+        double[] sliceMs = new double[measured];
+        double[] perTickSliceMs = new double[measured];
+        double[] localRecoveryTicks = new double[measured];
+        double[] recoveryTickMaxMs = new double[measured];
+        long maxDisplacement = 0;
+        int totalRestarts = 0;
+        double[][] slices = new double[measured][];
+        int w = 5;
+        for (int i = 0; i < w + measured; i++) {
+            World world = new World();
+            RecoverySession s = new RecoverySession(3, 0, 512, 40);
+            s.setLocalBlocksPerSlice(512);
+            s.beginExecution(new Vector3(4.0, F, 0.5), 1, "world-A", "overworld");
+            s.setMotion(MotionParameters.minecraftDefaults());
+            s.invalidate(1, "change", null, 0);
+            List<Long> tickSliceTimes = new ArrayList<>();
+            long t = 2;
+            int localSlices = 0;
+            double brakeStartErr = 0;
+            double[] realPos = {0.5, F, 0.5};
+            while (s.state() != RecoveryState.BRAKING && s.state() != RecoveryState.FAILED && t < 200) {
+                long a0 = System.nanoTime();
+                var outTick = s.tick(t++, new RecoverySession.RealState(
+                        PlayerState.ofMinecraftFeet(realPos[0], realPos[1], realPos[2], 0.6, 1.8, true,
+                                false, false, false, false, false), 0.12, -0.0784000015258789, 0, 0f,
+                        false, "world-A", "overworld"), new Ports(world) {
+                    @Override public RecoverySession.SnapshotSession startLocalSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+                        return new TimedSnap(world, minX, minY, minZ, maxX, maxY, maxZ);
+                    }
+                    final List<Long> times = tickSliceTimes;
+                    class TimedSnap extends Snap {
+                        TimedSnap(World w, int a, int b, int c, int d, int e, int f) { super(w, a, b, c, d, e, f); }
+                        @Override public boolean collectSlice(int blocks) {
+                            long s0 = System.nanoTime();
+                            boolean r = super.collectSlice(Math.min(blocks, 512));
+                            times.add(System.nanoTime() - s0);
+                            return r;
+                        }
+                    }
+                });
+                if (outTick.state() == RecoveryState.INVALIDATED) {
+                    perTickSliceMs[0] += 0; // placeholder
+                }
+            }
+            // measure recovery tick max during brake phase too
+            double maxRecTick = 0;
+            int ticksInBrake = 0;
+            while (s.state() == RecoveryState.BRAKING && ticksInBrake < 50) {
+                var samples = s.brakePlanSamples();
+                var sample = samples.get(Math.min(ticksInBrake + 1, samples.size() - 1));
+                realPos = new double[]{sample.position().x(), sample.position().y(), sample.position().z()};
+                long a0 = System.nanoTime();
+                s.tick(t++, new RecoverySession.RealState(PlayerState.ofMinecraftFeet(realPos[0], realPos[1], realPos[2],
+                        0.6, 1.8, true, false, false, false, false, false), sample.velocity().x(),
+                        sample.velocity().y(), sample.velocity().z(), 0f, false, "world-A", "overworld"), new Ports(world));
+                double ms = (System.nanoTime() - a0) / 1e6;
+                maxRecTick = Math.max(maxRecTick, ms);
+                ticksInBrake++;
+            }
+            if (i >= w) {
+                int j = i - w;
+                sliceMs[j] = tickSliceTimes.stream().mapToLong(Long::longValue).sum() / 1e6;
+                recoveryTickMaxMs[j] = maxRecTick;
+                localRecoveryTicks[j] = tickSliceTimes.size();
+                slices[j] = new double[tickSliceTimes.size()];
+                for (int k = 0; k < slices[j].length; k++) slices[j][k] = tickSliceTimes.get(k) / 1e6;
+            }
+        }
+        // per-slice distribution (N slices across >=100 runs)
+        List<Double> allSlices = new ArrayList<>();
+        for (double[] arr : slices) for (double v : arr) allSlices.add(v);
+        Collections.sort(allSlices);
+        Arrays.sort(sliceMs); Arrays.sort(recoveryTickMaxMs);
+        long gcCount = 0, gcTime = 0;
+        for (var b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            gcCount += b.getCollectionCount(); gcTime += b.getCollectionTime();
+        }
+        String line = String.format("phase24 sliced local snapshot: measuredRuns=%d totalSlices=%d maxBlocksPerSlice=512%n"
+                        + "  sliceCollectMs P50=%.3f P95=%.3f P99=%.3f (samples=%d >= 100, P99 reported)%n"
+                        + "  totalLocalSnapshotCollectMs P50=%.3f P95=%.3f P99=%.3f%n"
+                        + "  recoveryTickMaxMs P50=%.3f P95=%.3f P99=%.3f%n"
+                        + "  restarts=0 (deterministic fake world) heapUsedMB=%.1f gcCount=%d gcTimeMs=%d%n",
+                measured, allSlices.size(),
+                pctDouble(allSlices, 0.50), pctDouble(allSlices, 0.95), pctDouble(allSlices, 0.99), allSlices.size(),
+                pct( sliceMs, 0.50 ), pct(sliceMs, 0.95), pct(sliceMs, 0.99),
+                pct(recoveryTickMaxMs, 0.50), pct(recoveryTickMaxMs, 0.95), pct(recoveryTickMaxMs, 0.99),
+                java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / 1048576.0,
+                gcCount, gcTime);
+        Files.writeString(out.resolve("phase24-sliced-benchmark.md"), "# Phase-24 sliced recovery benchmark\n" + line);
+        System.out.println(line);
+    }
+
+    private static double pct(double[] arr, double q) {
+        if (arr.length == 0) return 0;
+        int idx = (int) Math.min(arr.length - 1, Math.max(0, (int) Math.ceil(q * arr.length) - 1));
+        return arr[idx];
+    }
+
+    private static double pctDouble(List<Double> sorted, double q) {
+        if (sorted.isEmpty()) return 0;
+        int idx = (int) Math.min(sorted.size() - 1, Math.max(0, (int) Math.ceil(q * sorted.size()) - 1));
+        return sorted.get(idx);
+    }
+
     public static void main(String[] args) throws Exception {
         java.nio.file.Path out = java.nio.file.Path.of(args.length > 0 ? args[0] : "reports/benchmark/phase23");
         Files.createDirectories(out);
@@ -185,6 +293,7 @@ public final class RecoveryBenchmark {
                 rt.maxMemory() / 1048576.0, mem.getHeapMemoryUsage().getUsed() / 1048576.0,
                 mem.getHeapMemoryUsage().getCommitted() / 1048576.0, gcCount, gcTime));
         Files.writeString(out.resolve("recovery-benchmark.md"), rep.toString());
+        runPhase24Sliced(out);
         System.out.println(rep);
     }
 

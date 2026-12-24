@@ -470,16 +470,26 @@ public final class RecoverySession {
     private Output checkEnvelopeConsistency(long tick, RealState real, Ports ports, boolean airborne) {
         if (envelope == null) return null;
         // Dynamic shrink of the envelope from the real progress so far
-        AABB bodyLocal = bodyLocalBox(real.player());
         Set<ChunkKey> liveChunks = envelope.chunks;
         RegionVersion live = ports.liveVersionForChunks(liveChunks);
-        if (live == null) live = ports.liveVersionForChunks(envelope.chunks);
-        // 1. world / dimension already checked globally; check reliability
-        if (live != null && !live.reliable()) {
+        // PHASE-25 P0-1: null version object MUST reject — never skip the version check.
+        if (live == null) {
+            return secondaryInvalidation(tick, ReplanFailureReason.CHUNK_VERSION_UNRELIABLE,
+                    "live version token is null during recovery");
+        }
+        if (!live.reliable()) {
             return secondaryInvalidation(tick, ReplanFailureReason.CHUNK_VERSION_UNRELIABLE,
                     "chunk versions unreliable during recovery");
         }
-        if (live != null) {
+        // token must contain every envelope chunk; missing key rejects as CHUNK_UNLOADED / unreliable
+        for (ChunkKey k : envelope.chunks) {
+            if (!live.chunks().containsKey(k)) {
+                chunkStatus = "CHUNK_UNLOADED";
+                return secondaryInvalidation(tick, ReplanFailureReason.CHUNK_UNLOADED,
+                        "live version token missing envelope chunk " + k);
+            }
+        }
+        {
             // chunk unloaded / state change inside envelope is ALWAYS relevant
             for (ChunkKey k : envelope.chunks) {
                 var a = envelope.token.chunks().get(k);
@@ -541,9 +551,13 @@ public final class RecoverySession {
     }
 
     private Output secondaryInvalidation(long tick, ReplanFailureReason reasonIfChunk, String detail) {
+        boolean airborne = machine.state() == RecoveryState.AIRBORNE_RECOVERY;
         relatedEnvelopeInvalidations++;
         // immediately invalidate the old trajectory: bump generation, cancel work, drop plans
         transaction.invalidate();
+        if (airborne) {
+            allowAlternateLanding = false;
+        }
         brakePlan = null;
         continuation = null;
         envelope = null;
@@ -568,11 +582,6 @@ public final class RecoverySession {
         // any old brake trajectory. If an event happened, do not follow the old brake anymore.
         Output invalid = checkEnvelopeConsistency(tick, real, ports, false);
         if (invalid != null) return invalid;
-        // also verify coverage is still valid for the remaining brake samples
-        ChunkCoverage cov = coverageForEnvelope(ports);
-        if (cov != null) {
-            // refresh plan validity via envelope: if no slice coverage from ports, envelope token checks suffice
-        }
         brakeTick++;
         if (!real.onGround()) {
             // player left the ground during braking: re-evaluate from real state via INVALIDATED
@@ -605,7 +614,6 @@ public final class RecoverySession {
                 transaction.current(), null, null, 0, requestId, null, "braking tick " + brakeTick + "/" + brakePlan.ticks());
     }
 
-    private ChunkCoverage coverageForEnvelope(RecoverySession.Ports ports) { return null; }
 
     private Output computeAirborne(long tick, RealState real, Ports ports, EnvironmentSnapshot local,
                                    ChunkCoverage coverage, RegionVersion token) {

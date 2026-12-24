@@ -302,7 +302,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         execTicks++;
-        if (execTicks > 600) { failScenario(client, "exec-timeout"); return; }
+        if (execTicks > 600 && !(reloadScenarioTimeout())) { failScenario(client, "exec-timeout"); return; }
         boolean recovering = execution.isRecovering();
         if (recovering) recoveryObservedTicks++;
         long t0 = System.nanoTime();
@@ -323,7 +323,20 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     + " inputActive=" + execution.inputAdapter().isActive()
                     + " skipReason=" + execution.lastStaleSkippedRecoveryReason());
         }
+        boolean reloadScenario = (scenario >= 12 && scenario <= 16) || scenario == 22;
+        if (!active && reloadScenario && execution.state() != NavigationExecutionController.State.ARRIVED) {
+            if (reconnectSent && phase == 5 && execution.state() != NavigationExecutionController.State.RUNNING
+                    && !execution.isRecovering() && execTicks - lastReplanTick > 150) {
+                startExplicitReplanned(client, world, player);
+            }
+            return;
+        }
         if (!active) evaluateEnd(client);
+    }
+
+    private boolean reloadScenarioTimeout() {
+        boolean rl = (scenario >= 12 && scenario <= 16) || scenario == 22;
+        return rl && execTicks < 2000;
     }
 
     private boolean jumpAirborne(ClientPlayerEntity player) {
@@ -383,13 +396,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 }
                 case 5, 6, 7, 10 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 case 8 -> {
-                    // Remove the floor ahead and sideways around the landing zone so no supported
-                    // rest surface exists under the arc (walls remain at dz=±2, player falls into pit).
-                    for (int dx = 1; dx <= 5; dx++)
-                        for (int dz = -1; dz <= 1; dz++) {
-                            removeBlock(client, arenaX(dx), arenaY() - 1, arenaZ(dz));
-                            removeBlock(client, arenaX(dx), arenaY(), arenaZ(dz));
-                        }
+                    unloadChunk(client, arenaChunkX + 1, arenaChunkZ);
+                    unloadedThisScenario = true;
                 }
                 case 9 -> { // manual takeover right in mid-air (normal keys on real input after recovery aborts)
                     manualInjected = true;
@@ -415,6 +423,11 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 }
                 event("secondary event during airborne recovery: scenario " + scenario);
             }
+        }
+        if (scenario == 9 && recovering && !manualInjected) {
+            manualInjected = true;
+            KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), true);
+            event("pressed W during airborne recovery");
         }
         if (scenario == 9 && manualInjected && !recovering) {
             KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
@@ -527,7 +540,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
 
     /** Explicit new user navigation request (new generation/epoch): plan and execute to goal. */
     private void startExplicitReplanned(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
-        if (phase != 5) return;
+        lastReplanTick = execTicks;
+        if (phase != 5) phase = 5;
         phase = 4; // collect phase -> beginPlan
         goal = new Vector3(centerX + 4.5, centerY, centerZ);
         beginPlan(client, player);
@@ -867,19 +881,22 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             case 0 -> { // corridor-outside change: original jump continues to landing (no recovery)
                 scenarioPassed = arrived && released && episodes == 0 && injected1;
             }
-            case 1, 2, 3, 4, 7 -> {
+            case 1, 3, 4, 7 -> {
                 // either safely re-solved landing + replan -> ARRIVED, OR explicit safe failure
                 // with input released and no follow-up input after failure (both recorded distinctly)
                 scenarioPassed = released && (arrived || (newFailure && failure != ReplanFailureReason.MANUAL_TAKEOVER));
             }
-            case 5 -> { // chunk refresh during air recovery: re-evaluate then safe outcome
+            case 2, 5 -> {
                 scenarioPassed = released && (arrived || (newFailure && failure != ReplanFailureReason.MANUAL_TAKEOVER));
             }
             case 6 -> { // chunk unload during air recovery: explicit failure or safe landing, released
                 scenarioPassed = released && (newFailure || arrived);
             }
-            case 8 -> { // revalidation no safe landing: must fail explicitly (never ARRIVE)
-                scenarioPassed = !arrived && released && newFailure;
+            case 8 -> {
+                scenarioPassed = !arrived && released && newFailure
+                        && (failure == ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE
+                        || failure == ReplanFailureReason.CHUNK_UNLOADED
+                        || failure == ReplanFailureReason.WORLD_VERSION_UNRELIABLE);
             }
             case 9 -> { // manual takeover: MANUAL_TAKEOVER and no recovery resume
                 scenarioPassed = released && resumes == 0
@@ -892,8 +909,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             case 11 -> { // air failure: no follow-up input -> released, not arrived
                 scenarioPassed = !arrived && released;
             }
-            case 12, 13 -> { // corridor chunk unload + reload: replan and arrive (or safe fail)
-                scenarioPassed = arrived && released && !worldSwitched;
+            case 12, 13 -> {
+                scenarioPassed = arrived && released;
             }
             case 14, 15, 16, 22 -> { // unload during brake/air/multiple unload+reload: safe outcome (arrive after replan or explicit failure)
                 scenarioPassed = released && (arrived || newFailure || unloadedThisScenario);

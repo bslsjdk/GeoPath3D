@@ -132,10 +132,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
 
     private Vector3 goalFor() {
         if (scenario < AIR_COUNT) {
-            return switch (scenario) {
-                case 0, 1, 2, 3, 6, 7, 8, 10, 11 -> new Vector3(centerX + 3.5, centerY, centerZ);
-                default -> new Vector3(centerX + 2.5, centerY, centerZ);
-            };
+            // goal on top of the step platform -> real JUMP macro with landing on the platform
+            return new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
         }
         return new Vector3(centerX + 4.5, centerY, centerZ);
     }
@@ -143,10 +141,16 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     private void buildScenarioBlocks(MinecraftClient client, ClientPlayerEntity player) {
         switch (scenario) {
             case 0, 1, 2, 3, 5, 6, 7, 8, 10, 11 -> {
-                // 1-block platform at dx=2..3 (z -1..1) to force a JUMP from dx=0
+                // narrow corridor with a 1-block step platform at dx=2..3; side walls force a
+                // straight action chain (JUMP onto the platform), never a wide detour
                 for (int dx = 2; dx <= 3; dx++)
-                    for (int dz = -2; dz <= 2; dz++)
+                    for (int dz = -1; dz <= 1; dz++)
                         placeBlock(client, arenaX(dx), arenaY(), arenaZ(dz), "stone");
+                for (int dx = 1; dx <= 4; dx++)
+                    for (int dy = 0; dy <= 1; dy++) {
+                        placeBlock(client, arenaX(dx), arenaY() + dy, arenaZ(-2), "stone");
+                        placeBlock(client, arenaX(dx), arenaY() + dy, arenaZ(2), "stone");
+                    }
             }
             case 4 -> {
                 // 2-block platform at dx=2..3 to force JUMP/FALL (jump macro still fine, use dx 2 platform height 2 via box? generator jumps +1 max with step; use height 1 and test fall by removing support)
@@ -270,7 +274,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         execTicks++;
-        if (execTicks > 4200) { failScenario(client, "exec-timeout"); return; }
+        if (execTicks > 600) { failScenario(client, "exec-timeout"); return; }
         boolean recovering = execution.isRecovering();
         if (recovering) recoveryObservedTicks++;
         long t0 = System.nanoTime();
@@ -322,12 +326,23 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     event("landing platform modified mid-jump");
                 }
                 case 4 -> {
-                    // remove floor ahead so a fall/corridor support change happens
-                    for (int dx = 3; dx <= 5; dx++)
-                        for (int dz = -1; dz <= 1; dz++)
+                    // remove floor ahead (pit) -> landing shape/support changes while airborne
+                    for (int dx = 2; dx <= 4; dx++)
+                        for (int dz = -1; dz <= 1; dz++) {
+                            removeBlock(client, arenaX(dx), arenaY(), arenaZ(dz));
                             removeBlock(client, arenaX(dx), arenaY() - 1, arenaZ(dz));
+                        }
                 }
-                case 5, 6, 7, 8 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
+                case 5, 6, 7 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
+                case 8 -> {
+                    // Remove the floor ahead and sideways around the landing zone so no supported
+                    // rest surface exists under the arc (walls remain at dz=±2, player falls into pit).
+                    for (int dx = 1; dx <= 5; dx++)
+                        for (int dz = -1; dz <= 1; dz++) {
+                            removeBlock(client, arenaX(dx), arenaY() - 1, arenaZ(dz));
+                            removeBlock(client, arenaX(dx), arenaY(), arenaZ(dz));
+                        }
+                }
                 case 9 -> { // manual takeover right in mid-air (normal keys on real input after recovery aborts)
                     manualInjected = true;
                     KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), true);

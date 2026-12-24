@@ -1,6 +1,7 @@
 package io.geopath3d.fabric.client;
 
 import io.geopath3d.fabric.FabricNavigationExecution;
+import io.geopath3d.fabric.FabricEntityObservationSource;
 import io.geopath3d.fabric.FabricNavigationService;
 import io.geopath3d.fabric.FabricPlayerStateAdapter;
 import io.geopath3d.fabric.FabricWorldEventHooks;
@@ -55,6 +56,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private final ClientPhase22Acceptance phase22 = new ClientPhase22Acceptance();
     private final ClientPhase23Acceptance phase23 = new ClientPhase23Acceptance();
     private final ClientPhase24Acceptance phase24 = new ClientPhase24Acceptance();
+    private final ClientPhase25Acceptance phase25 = new ClientPhase25Acceptance();
     private final FabricNavigationExecution execution = new FabricNavigationExecution();
     /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
     private boolean autoWalkEnabled = false;
@@ -69,6 +71,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
         execution.setRecoveryService(service);
+        execution.setEntityObservationSource(new FabricEntityObservationSource(3, 60, 0.02));
         // PHASE-24: real client disconnect hook releases input, cancels snapshot/plan handles,
         // bumps generation and invalidates async epoch so late worker results cannot touch a new session.
         io.geopath3d.fabric.FabricClientSessionGuard.setListener(reason -> {
@@ -227,6 +230,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         phase22.tick(client);
         phase23.tick(client);
         phase24.tick(client);
+        phase25.tick(client);
         if (ClientPerfHarness.enabled()) {
             perf.tick(client);
             if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }

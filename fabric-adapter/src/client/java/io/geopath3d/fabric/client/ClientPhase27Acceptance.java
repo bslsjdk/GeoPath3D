@@ -189,6 +189,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         zombie.refreshPositionAndAngles(x, y, z, 0f, 0f);
         zombie.setPersistent();
         zombie.setAiDisabled(true);
+        zombie.setNoGravity(true);
         sw.spawnEntity(zombie);
         zombie.setVelocity(new Vec3d(vx, 0, vz));
         spawned.add(zombie);
@@ -203,14 +204,12 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             for (ZombieEntity z : spawned) {
                 if (z.isRemoved() || !z.isAlive()) continue;
                 if (p27ZombieVx != 0 || p27ZombieVz != 0) {
-                    // PHASE-27: deterministic constant-velocity motion. Teleporting by exactly
-                    // v each server tick and syncing velocity gives the client an exact linear
-                    // trajectory (no gravity/friction) so the tracker can classify
-                    // CONSTANT_VELOCITY and the planner can prove a WAIT.
-                    double nx = z.getX() + p27ZombieVx;
-                    double nz = z.getZ() + p27ZombieVz;
-                    z.refreshPositionAndAngles(nx, z.getY(), nz, z.getYaw(), 0f);
+                    // PHASE-27: server-authoritative constant-velocity motion. move(SELF, v)
+                    // applies no friction; the synced velocity equals the displacement and the
+                    // server position packet corrects the client's own physics each tick, so
+                    // the client observes exact linear motion (CONSTANT_VELOCITY).
                     z.setVelocity(new Vec3d(p27ZombieVx, 0, p27ZombieVz));
+                    z.move(net.minecraft.entity.MovementType.SELF, new Vec3d(p27ZombieVx, 0, p27ZombieVz));
                     z.velocityModified = true;
                 }
             }
@@ -337,7 +336,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p27ExecTicks++;
-        if (p27ExecTicks > 1400) { failScenario(client, "exec-timeout"); return; }
+        if (p27ExecTicks > 550) { failScenario(client, "exec-timeout"); return; }
         p27ObservedNow = execution.lastEntityObservations().size();
         p27MaxObserved = Math.max(p27MaxObserved, p27ObservedNow);
         for (var o : execution.lastEntityObservations()) p27DistinctEntityIds.add(o.entityId());

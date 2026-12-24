@@ -163,3 +163,10 @@
 - 报告提交 `6f789f8`（仅 `docs/PHASE24-REPORT.md` 文档差异，无源码改动）触发的七 workflow：
   - build `51529849040` success、benchmark `51529849215` success、benchmark-phase2 `51529849158` success、mc-adapter `51529849030` success、fabric-adapter `51529849058` success、fabric-client-selftest `51529848994` success；
   - fabric-client-autonav `51529849134`：报告核对时 `phase24`（23/23 通过，artifact `17746041050`）、`phase23`（artifact `17745429511`）、`phase21`（artifact `17745562946`）、`phase20`（artifact `17745168058`）、`phase22cal`（artifact `17745183396`）、`acceptance`（Phase 19，artifact `17744269556`）、`autonav`（artifact `17745805334`）均已 success；`phase22` 与 `execperf` 因 GitHub runner 队列慢在核对时仍在 running（与 `864ee95` 代码完全一致，它们在 `864ee95` 的 run `51526560681` 中已分别 success：`phase22` job `159242594383`、`execperf` job `159242594396`）。为保证真实准确，未把仍在 running 的 job 写成 success。
+
+## 10. 报告提交七 workflow 最终核对（全部 success）
+
+- `6f789f8`（Phase24 报告首次提交）：七 workflow **全部 success**（fabric-client-autonav run `51529849134` 最终 **success**，包含此前排队中的 `phase22` 与 `execperf`）。
+- `334953f`（追加第 9 节核对的报告提交，仅文档差异）：
+  - build `51532585353` success、benchmark `51532585239` success、benchmark-phase2 `51532585447` success、mc-adapter `51532585316` success、fabric-adapter `51532585357` success、fabric-client-selftest `51532585248` success、fabric-client-autonav `51532585270` **success**。
+  - 本第 10 节为纯报告状态更新，代码与 `864ee95` 完全一致。

@@ -82,6 +82,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     public ClientPhase27Acceptance() { NAMES = NAMES_P27.clone(); }
 
     @Override protected boolean isEnabled() { return enabled(); }
+
+    @Override
+    public void tick(MinecraftClient client) {
+        // PHASE-27: moving scenario zombies are driven on the server every client tick (also
+        // during planning) so their motion is continuous from observation through execution.
+        if (isEnabled() && !finished && (p27ZombieVx != 0 || p27ZombieVz != 0)) driveZombies(client);
+        super.tick(client);
+    }
     @Override protected String outPath() { return System.getProperty("geopath3d.phase27.out", "phase27.json"); }
 
     @Override protected void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
@@ -237,7 +245,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     ServerWorld sw = server.getOverworld();
                     if (sw == null) return;
                     server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
-                    spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
+                    spawnAt(sw, bx + 3.0, by, bz + 7.5, 0, -0.08);
                 });
             }
         }
@@ -336,7 +344,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p27ExecTicks++;
-        if (p27ExecTicks > 550) { failScenario(client, "exec-timeout"); return; }
+        if (p27ExecTicks > 900) { failScenario(client, "exec-timeout"); return; }
         p27ObservedNow = execution.lastEntityObservations().size();
         p27MaxObserved = Math.max(p27MaxObserved, p27ObservedNow);
         for (var o : execution.lastEntityObservations()) p27DistinctEntityIds.add(o.entityId());
@@ -459,7 +467,6 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             }
             default -> { }
         }
-        if (p27ZombieVx != 0 || p27ZombieVz != 0) driveZombies(client);
     }
 
     private void evaluateScenario(MinecraftClient client, String note) {

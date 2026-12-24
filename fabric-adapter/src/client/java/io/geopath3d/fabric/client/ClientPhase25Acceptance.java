@@ -75,6 +75,7 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
     private double zombieVz, zombieVx;
     private int zombieStartDx = 3;
     private long scenarioStartTick;
+    private int maxObsSeen;
     private long lastSetupVersion = Long.MIN_VALUE;
     private int setupQuietTicks;
     private long ticks;
@@ -85,7 +86,12 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
         if (setupTicks == 1) {
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
-                if (execution.inputAdapter() != null) { /* input adapter ready */ }
+                // PHASE-25: the harness uses its OWN FabricNavigationExecution instance (created
+                // in the base init), so the entity observation source must be set here too —
+                // otherwise all dynamic scenarios degenerate to vacuous passes with obs=0.
+                FabricEntityObservationSource src = new FabricEntityObservationSource(3, 60, 0.02);
+                if (client.player != null) src.registerSelf(client.player.getUuid());
+                execution.setEntityObservationSource(src);
             }
             epBefore = execution.recoveryEpisodes();
             resBefore = execution.recoveryResumes();
@@ -226,6 +232,7 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
         boolean recovering = execution.isRecovering();
         tickScenarioDynamics(client, world, player, recovering);
         boolean active = execution.tick(player, world);
+        maxObsSeen = Math.max(maxObsSeen, execution.lastEntityObservations().size());
         if (!active) evaluateEnd(client);
     }
 
@@ -305,30 +312,31 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
         boolean recovering = execution.isRecovering();
         String metrics = " episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
                 + " failDetail=" + execution.lastRecoveryFailureDetail()
-                + " obs=" + execution.lastEntityObservations().size()
+                + " obs=" + execution.lastEntityObservations().size() + " maxObs=" + maxObsSeen
                 + " entityRev=" + execution.lastEntityRevision()
                 + " dynRev=" + DynamicRevision.current();
         event("ended state=" + st + " released=" + released + metrics);
+        boolean entitySeen = maxObsSeen > 0;
         switch (scenario) {
             // arrival-based scenarios: entity must be avoided or waited out, arrival proven
             case 0, 4, 6, 11, 18 -> {
-                scenarioPassed = (arrived && released) || (newFailure && released && !arrived);
+                scenarioPassed = entitySeen && ((arrived && released) || (newFailure && released && !arrived));
             }
             // recovery-trigger scenarios: recovery episode started OR explicit failure, never silent
             case 7, 8, 9, 10, 12, 13, 14, 16, 17 -> {
-                scenarioPassed = released && (episodes >= 1 || newFailure || arrived);
+                scenarioPassed = entitySeen && released && (episodes >= 1 || newFailure || arrived);
             }
             case 1, 5 -> {
-                scenarioPassed = released && (arrived || newFailure || episodes >= 1);
+                scenarioPassed = entitySeen && released && (arrived || newFailure || episodes >= 1);
             }
             case 2, 3 -> {
-                scenarioPassed = released && (arrived || newFailure || episodes >= 1);
+                scenarioPassed = entitySeen && released && (arrived || newFailure || episodes >= 1);
             }
             case 15 -> {
-                scenarioPassed = released && (arrived || newFailure || episodes >= 1);
+                scenarioPassed = entitySeen && released && (arrived || newFailure || episodes >= 1);
             }
             case 19 -> {
-                scenarioPassed = released && (arrived || newFailure || episodes >= 1);
+                scenarioPassed = entitySeen && released && (arrived || newFailure || episodes >= 1);
             }
             default -> { scenarioPassed = false; scenarioDetail = "unhandled"; }
         }

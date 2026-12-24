@@ -79,6 +79,8 @@ public final class FabricNavigationExecution {
     private ObservationResult.Status lastObservationStatus = ObservationResult.Status.NOT_INITIALIZED;
     private volatile List<EntityObservation> lastObservations = List.of();
     public void setEntityObservationSource(FabricEntityObservationSource src) { this.entitySource = src; }
+    public FabricEntityObservationSource entityObservationSource() { return entitySource; }
+    public ObservationResult.Status lastObservationStatus() { return lastObservationStatus; }
     public List<EntityObservation> lastEntityObservations() { return lastObservations; }
     public long lastEntityRevision() { return lastEntityRevision; }
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }

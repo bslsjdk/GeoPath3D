@@ -123,7 +123,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         var server = client.getServer();
         // PHASE-26: spawn positions are relative to the PLAYER's centre (centerX/centerZ), which
         // is where the route starts. arenaX() is the chunk corner and can be ~14 blocks away.
-        final double bx = centerX, by = centerY, bz = centerZ;
+        final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
         server.execute(() -> {
             ServerWorld sw = server.getOverworld();
             if (sw == null) return;
@@ -263,6 +263,16 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         if (p26ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
         p26ObservedNow = execution.lastEntityObservations().size();
         p26MaxObserved = Math.max(p26MaxObserved, p26ObservedNow);
+        if (p26ExecTicks == 1 || p26ExecTicks % 50 == 0) {
+            event("obs t=" + p26ExecTicks + " count=" + p26ObservedNow
+                    + " status=" + execution.lastObservationStatus()
+                    + " failCount=" + (execution.entityObservationSource() == null ? -1
+                            : execution.entityObservationSource().failureCount())
+                    + " lastFail=" + (execution.entityObservationSource() == null ? ""
+                            : execution.entityObservationSource().lastFailure())
+                    + " tracked=" + (execution.entityObservationSource() == null ? -1
+                            : execution.entityObservationSource().trackedEntities()));
+        }
         for (var o : execution.lastEntityObservations()) p26DistinctEntityIds.add(o.entityId());
         p26RevisionNow = execution.lastEntityRevision();
         if (p26RevisionNow != p26RevisionStart) p26PredictionUpdates++;
@@ -316,7 +326,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         if (sw == null) return;
                         ZombieEntity z = EntityType.ZOMBIE.create(sw);
                         if (z == null) return;
-                        z.refreshPositionAndAngles(centerX + 4.0, centerY, centerZ, 0f, 0f);
+                        z.refreshPositionAndAngles(arenaBaseX + 4.5, arenaBaseY, arenaBaseZ + 0.5, 0f, 0f);
                         z.setPersistent(); z.setAiDisabled(true);
                         sw.spawnEntity(z);
                         spawned.add(z);
@@ -331,7 +341,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     if (server != null) server.execute(() -> {
                         for (ZombieEntity z : spawned) {
                             if (!z.isRemoved()) {
-                                z.refreshPositionAndAngles(centerX + 2.0, centerY, centerZ, 0f, 0f);
+                                z.refreshPositionAndAngles(arenaBaseX + 2.5, arenaBaseY, arenaBaseZ + 0.5, 0f, 0f);
                                 z.velocityModified = true;
                             }
                         }
@@ -357,6 +367,10 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         String cls;
         if (collisionTick >= 0) {
             cls = "FALSE_PASS";
+        } else if (note != null && note.startsWith("plan-rejected")) {
+            // planning refused before any execution: the previous scenario's ARRIVED state is
+            // irrelevant; this is a safe stop (or an UNSUPPORTED rejection), never an arrival.
+            cls = p26SawUnsupported ? "UNSUPPORTED_REJECTED" : "SAFE_STOP";
         } else if (arrived && released) {
             boolean waited = p26Actions.contains("WAIT") || p26Waited;
             boolean detoured = p26Detoured;

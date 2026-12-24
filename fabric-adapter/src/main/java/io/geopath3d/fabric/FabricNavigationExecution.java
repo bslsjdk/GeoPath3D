@@ -179,14 +179,28 @@ public final class FabricNavigationExecution {
             return false;
         }
         // PHASE-27: the plan's schedule and dynamic revision must still be valid at start time.
+        long nowAbs = io.geopath3d.runtime.TickClock.current();
         if (plannedTimedPath != null || plannedDynamicRevision >= 0) {
             var gate = io.geopath3d.runtime.PlanScheduleGate.validate(plannedTimedPath,
-                    io.geopath3d.runtime.TickClock.current(), plannedDynamicRevision,
-                    lastEntityRevision, 3);
+                    nowAbs, plannedDynamicRevision, lastEntityRevision, 3);
             if (!gate.accepted()) {
                 lastStatus = "rejected: " + gate.reason();
                 lastDynamicRisk = gate.reason();
                 return false;
+            }
+            // A plan proven at planStartTick executed later is NOT automatically safe: the
+            // entity positions at the shifted absolute ticks differ. Re-validate the WHOLE
+            // shifted schedule against the current observations before any control is issued.
+            if (plannedTimedPath != null) {
+                long shift = nowAbs - plannedTimedPath.planStartTick();
+                if (shift > 0) {
+                    String why = revalidateShiftedSchedule(plannedTimedPath, shift, path);
+                    if (why != null) {
+                        lastStatus = "rejected: shifted schedule unsafe: " + why;
+                        lastDynamicRisk = why;
+                        return false;
+                    }
+                }
             }
         }
         acceptedDynamicRevision = plannedDynamicRevision >= 0 ? plannedDynamicRevision : lastEntityRevision;
@@ -234,6 +248,33 @@ public final class FabricNavigationExecution {
         this.plannedTimedPath = timedPath;
         this.plannedDynamicRevision = dynamicRevision;
         return start(player, path, requestId, source, regionVersion, coverage, snapshotRevision);
+    }
+
+    /**
+     * PHASE-27: re-validates a schedule shifted by {@code shift} ticks against the current
+     * observations. Every step (including WAIT) must remain safe at its shifted absolute ticks
+     * and every relevant obstacle's prediction window must cover the shifted schedule.
+     * Returns null when safe, else the reason.
+     */
+    private String revalidateShiftedSchedule(io.geopath3d.runtime.TimedPath tp, long shift, Path path) {
+        if (world == null) return "no world";
+        if (path.movementProfile() == null) return "no profile";
+        List<io.geopath3d.dynamic.DynamicObstacle> obstacles =
+                io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, world, dimension, ticks);
+        long horizon = Long.MAX_VALUE;
+        for (var ob : obstacles) horizon = Math.min(horizon, (long) ob.validTo());
+        if (obstacles.isEmpty()) horizon = Long.MAX_VALUE;
+        var monitor = new RunningDynamicMonitor(io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
+        for (var step : tp.steps()) {
+            long stepStart = step.startTick() + shift;
+            for (int k = 0; k < step.ticks(); k++) {
+                long t = stepStart + k;
+                long windowEnd = horizon == Long.MAX_VALUE ? t + 1000 : horizon;
+                var v = monitor.check(step.action(), k, t, windowEnd, path.movementProfile(), obstacles);
+                if (v.risk()) return "step " + step.action().kind() + " at tick " + t + ": " + v.reason();
+            }
+        }
+        return null;
     }
 
     /** Client thread: one control tick. Returns true while execution is active. */

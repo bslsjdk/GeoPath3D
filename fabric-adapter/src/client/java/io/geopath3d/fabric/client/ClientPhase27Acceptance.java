@@ -150,7 +150,10 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             if (sw == null) return;
             server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
             switch (scenario) {
-                case 0, 6, 7, 10, 11, 14, 15, 16, 19, 20, 21, 22, 23, 27 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                case 0, 7, 10, 11, 14, 15, 16, 19, 27 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                // PHASE-27: a moving zombie crosses the corridor around the tick the player would
+                // cross it (it leaves afterwards), so the correct plan is WAIT then cross.
+                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 5.5, 0, -0.13);
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
                 case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
@@ -271,6 +274,15 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                         p27SafeStop = true;
                         evaluateScenario(client, "plan-not-usable:" + accepted.note());
                         return;
+                    }
+                    if (accepted.timedPath() != null) {
+                        StringBuilder sb = new StringBuilder("plan steps=");
+                        for (var st : accepted.timedPath().steps())
+                            sb.append(st.action().kind()).append(':').append(st.ticks())
+                              .append('@').append(st.startTick()).append(' ');
+                        sb.append("arrival=").append(accepted.timedPath().arrivalTick())
+                          .append(" planStart=").append(accepted.timedPath().planStartTick());
+                        event(sb.toString());
                     }
                     boolean ok = execution.start(client.player, accepted.path(), accepted.requestId(),
                             source, live, collection.coverage(), collection.contentRevision(),
@@ -495,6 +507,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 + " waitTicks=" + p27WaitTicks + " waitMax=" + p27WaitMaxTicks
                 + " waitMoving=" + p27WaitMovingTicks + " waitNoSupport=" + p27WaitNoSupportTicks
                 + " episodes=" + episodes + " resumes=" + resumes + " fail=" + newFailure
+                + " execTicks=" + p27ExecTicks + " planStart=" + p27StartTick
                 + " dynRisk=" + execution.lastDynamicRisk()
                 + " serverCollisionTick=" + collisionTick + " serverSamples=" + FabricServerSampler.sampleCount()
                 + (note == null ? "" : " note=" + note);

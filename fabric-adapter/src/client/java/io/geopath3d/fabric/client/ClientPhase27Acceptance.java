@@ -72,6 +72,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     private int p27WaitTicks, p27WaitMaxTicks, p27WaitMovingTicks, p27WaitNoSupportTicks;
     private boolean p27SawRecovery, p27SawUnsupported;
     private int p27LowFreqStride = 1, p27ObsTickCounter;
+    private boolean p27Spawned;
     private String p27Classification = "";
     private long p27LastVersion = Long.MIN_VALUE;
     private int p27QuietTicks;
@@ -103,6 +104,22 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         long v = source.environmentVersion();
         if (v != p27LastVersion) { p27LastVersion = v; p27QuietTicks = 0; } else p27QuietTicks++;
         if (setupTicks < 12 || p27QuietTicks < 25) return;
+        // PHASE-27: wait-scenario zombies are spawned right before planning so the crossing
+        // zombie is still ~4 blocks away at planStart and actually blocks the crossing window
+        // (spawning at scenario start made it pass before planning began).
+        if (!p27Spawned && client.getServer() != null) {
+            p27Spawned = true;
+            if (scenario == 6 || scenario == 20 || scenario == 21 || scenario == 22 || scenario == 23) {
+                final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
+                var server = client.getServer();
+                server.execute(() -> {
+                    ServerWorld sw = server.getOverworld();
+                    if (sw == null) return;
+                    server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
+                    spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
+                });
+            }
+        }
         if (setupTicks < 120 && !scenarioEntityObserved(client, world)) return;
         beginPlan(client, player);
     }
@@ -122,6 +139,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         p27Classification = "";
         p27LastVersion = Long.MIN_VALUE; p27QuietTicks = 0;
         p27LowFreqStride = scenario == 27 ? 6 : 1;
+        p27Spawned = false;
         p27ObsTickCounter = 0;
         p27EpBefore = execution == null ? 0 : execution.recoveryEpisodes();
         p27ResBefore = execution == null ? 0 : execution.recoveryResumes();
@@ -153,7 +171,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 case 0, 7, 10, 11, 14, 15, 16, 19, 27 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 // PHASE-27: a moving zombie crosses the corridor around the tick the player would
                 // cross it (it leaves afterwards), so the correct plan is WAIT then cross.
-                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
+                case 6, 20, 21, 22, 23 -> { /* spawned after the reset settles, just before planning */ }
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
                 case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
@@ -297,7 +315,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p27ExecTicks++;
-        if (p27ExecTicks > 450) { failScenario(client, "exec-timeout"); return; }
+        if (p27ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
         p27ObservedNow = execution.lastEntityObservations().size();
         p27MaxObserved = Math.max(p27MaxObserved, p27ObservedNow);
         for (var o : execution.lastEntityObservations()) p27DistinctEntityIds.add(o.entityId());

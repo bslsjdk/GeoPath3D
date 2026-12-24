@@ -60,10 +60,16 @@ public final class FabricNavigationExecution {
     private List<FabricRuntimeRecovery.TraceRow> lastRecoveryTrace = List.of();
     public List<FabricRuntimeRecovery.TraceRow> lastRecoveryTrace() { return lastRecoveryTrace; }
     private ReplanFailureReason lastRecoveryFailure;
+    private int recoveryFailureCount;
+    /** PHASE-24: process-wide client session epoch; incremented on every real disconnect so async callbacks from before disconnect can never start/modify execution. */
+    private static final java.util.concurrent.atomic.AtomicLong SESSION_EPOCH = new java.util.concurrent.atomic.AtomicLong(1);
+    public static long sessionEpoch() { return SESSION_EPOCH.get(); }
+    public int recoveryFailureCount() { return recoveryFailureCount; }
     private String lastRecoveryFailureDetail = "";
     private String lastStaleSkippedRecoveryReason = "";
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
+    private boolean epochDisconnected;
 
     public NavigationExecutionController.State state() { return controller.state(); }
     public String status() { return lastStatus; }
@@ -107,6 +113,7 @@ public final class FabricNavigationExecution {
             lastStatus = "rejected: path revision mismatch";
             return false;
         }
+        epochDisconnected = false;
         this.source = source;
         this.world = source.world();
         this.dimension = String.valueOf(world.getRegistryKey());
@@ -135,6 +142,10 @@ public final class FabricNavigationExecution {
 
     /** Client thread: one control tick. Returns true while execution is active. */
     public boolean tick(ClientPlayerEntity player, ClientWorld currentWorld) {
+        if (epochDisconnected) {
+            input.release();
+            return false;
+        }
         // PHASE-23: a recovery episode drives the real input itself until the new plan is safely
         // committed or the recovery fails explicitly.
         if (recovery != null && recovery.isRecovering()) {
@@ -142,6 +153,7 @@ public final class FabricNavigationExecution {
         }
         if (recovery != null && recovery.state() == RecoveryState.FAILED) {
             lastRecoveryFailure = recovery.failure();
+            recoveryFailureCount++;
             lastRecoveryFailureDetail = recovery.failureDetail();
             lastStatus = "recovery failed: " + recovery.failure() + " " + recovery.failureDetail();
             recovery = null;
@@ -212,14 +224,16 @@ public final class FabricNavigationExecution {
         try {
             motion = MinecraftMotionParameters.fromPlayer(player, currentWorld);
         } catch (RuntimeException e) {
-            lastRecoveryFailure = ReplanFailureReason.PLAYER_STATE_UNSTABLE;
+            recoveryFailureCount++;
+        lastRecoveryFailure = ReplanFailureReason.PLAYER_STATE_UNSTABLE;
             lastRecoveryFailureDetail = "motion parameters unavailable: " + e;
             lastStatus = "recovery failed: " + lastRecoveryFailureDetail;
             input.release();
             return;
         }
         if (motion == null) {
-            lastRecoveryFailure = ReplanFailureReason.PLAYER_STATE_UNSTABLE;
+            recoveryFailureCount++;
+        lastRecoveryFailure = ReplanFailureReason.PLAYER_STATE_UNSTABLE;
             lastRecoveryFailureDetail = "motion parameters unavailable";
             lastStatus = "recovery failed: " + lastRecoveryFailureDetail;
             input.release();
@@ -247,7 +261,8 @@ public final class FabricNavigationExecution {
     private boolean tickRecovery(ClientPlayerEntity player, ClientWorld currentWorld) {
         if (player == null || currentWorld == null || currentWorld != world) {
             if (recovery != null) recovery.abort("world gone or changed");
-            lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
+            recoveryFailureCount++;
+        lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
             lastRecoveryFailureDetail = "world gone or changed";
             input.release();
             return false;
@@ -274,7 +289,8 @@ public final class FabricNavigationExecution {
                 boolean started = start(player, out.readyPath(), requestId, source,
                         out.version(), out.coverage(), out.revision());
                 if (!started) {
-                    lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
+                    recoveryFailureCount++;
+        lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
                     lastRecoveryFailureDetail = "start rejected: " + lastStatus;
                     lastStatus = "recovery commit rejected: " + lastStatus;
                     return false;
@@ -284,7 +300,8 @@ public final class FabricNavigationExecution {
                 lastStatus = "recovered generation " + out.generation();
                 return true;
             } catch (RuntimeException e) {
-                lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
+                recoveryFailureCount++;
+        lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
                 lastRecoveryFailureDetail = "start failed: " + e;
                 lastStatus = "recovery commit failed: " + e;
                 recovery = null;
@@ -295,6 +312,7 @@ public final class FabricNavigationExecution {
         if (out.state() == RecoveryState.FAILED || out.state() == RecoveryState.REPLAN_FAILED) {
             lastRecoveryTrace = recovery.trace();
             lastRecoveryFailure = recovery.failure();
+            recoveryFailureCount++;
             lastRecoveryFailureDetail = recovery.failureDetail();
             lastStatus = "recovery failed: " + lastRecoveryFailure + " " + lastRecoveryFailureDetail;
             recovery = null;
@@ -371,6 +389,8 @@ public final class FabricNavigationExecution {
     /** Must be called on world change / disconnect / death: releases input immediately. */
     /** PHASE-24: real client disconnect/disconnect-request: release input, abort recovery and bump epoch. */
     public void onDisconnect(String reason) {
+        SESSION_EPOCH.incrementAndGet();
+        epochDisconnected = true;
         if (recovery != null) { recovery.onDisconnect(reason); recovery = null; }
         input.release();
         if (controller.state() != NavigationExecutionController.State.IDLE)
@@ -386,6 +406,7 @@ public final class FabricNavigationExecution {
         if (recovery != null) {
             recovery.abort("released");
             lastRecoveryFailure = recovery.failure();
+            recoveryFailureCount++;
             lastRecoveryFailureDetail = recovery.failureDetail();
             recovery = null;
         }

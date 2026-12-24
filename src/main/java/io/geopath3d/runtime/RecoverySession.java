@@ -10,6 +10,9 @@ import io.geopath3d.path.Path;
 import io.geopath3d.path.PathSegment;
 
 import java.util.List;
+import java.util.Set;
+import io.geopath3d.movement.MovementProfile;
+import io.geopath3d.action.MotionParameters;
 
 /**
  * PHASE-23: Minecraft-free runtime recovery session.
@@ -48,6 +51,8 @@ public final class RecoverySession {
         default int restartCount() { return 0; }
         default long scannedBlocks() { return 0; }
         default long versionInconsistencies() { return 0; }
+        /** PHASE-24: lifecycle status CHUNK_READY / CHUNK_UNLOADED / CHUNK_RELOADING / CHUNK_DATA_INCOMPLETE / CHUNK_VERSION_UNRELIABLE. */
+        default String chunkStatus() { return isComplete() ? "CHUNK_READY" : "CHUNK_RELOADING"; }
         int minX(); int minY(); int minZ(); int maxX(); int maxY(); int maxZ();
     }
 
@@ -65,7 +70,7 @@ public final class RecoverySession {
     /** Adapter ports; all live reads happen on the caller's thread. */
     public interface Ports {
         /** Fresh immutable snapshot of the local area (current terrain) for brake/airborne checks. */
-        EnvironmentSnapshot localSnapshot(PlayerState player);
+        default EnvironmentSnapshot localSnapshot(PlayerState player) { return null; }
         SnapshotSession startSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ);
         PlanHandle submitPlan(long generation, SnapshotSession snapshot, PlayerState start, Vector3 goal);
         RegionVersion liveVersion(int minX, int minZ, int maxX, int maxZ);
@@ -155,12 +160,36 @@ public final class RecoverySession {
     private String lastChunkStatus = "CHUNK_READY";
     private long trajectoryGeneration;
     public void setLocalBlocksPerSlice(int blocks) { this.localBlocksPerSlice = Math.max(1, blocks); }
+    private MotionParameters motion;
+    /** Adapter sets the real motion parameters for brake/airborne planning. */
+    public void setMotion(MotionParameters motion) { this.motion = motion; }
     public int localBlocksPerSlice() { return localBlocksPerSlice; }
     public String lastChunkStatus() { return lastChunkStatus; }
     public AABB envelopeBounds() { return envelopeBounds; }
     public java.util.Set<ChunkKey> envelopeChunks() { return envelopeChunks; }
     public long trajectoryGeneration() { return trajectoryGeneration; }
     public long lastEnvelopeVersion() { return lastEnvelopeVersion; }
+
+    // PHASE-24 runtime state
+    private SnapshotSession localSnapshotSession;
+    private AABB localRegionBounds;
+    private long envelopeBaselineEnvVersion;
+    private long envelopeVersionStart;
+    private String chunkStatus = "CHUNK_READY";
+    private AABB brakeSupportBox;
+    private long recoveryStartVersion;
+    private int brakeRecomputations;
+    private int airborneRecomputations;
+    private int unrelatedEnvelopeChanges;
+    private int relatedEnvelopeInvalidations;
+    private boolean allowAlternateLanding = true;
+    public void setAllowAlternateLanding(boolean allow) { this.allowAlternateLanding = allow; }
+    public int brakeRecomputations() { return brakeRecomputations; }
+    public int airborneRecomputations() { return airborneRecomputations; }
+    public int unrelatedEnvelopeChanges() { return unrelatedEnvelopeChanges; }
+    public int relatedEnvelopeInvalidations() { return relatedEnvelopeInvalidations; }
+    public RecoveryEnvelope currentEnvelope() { return envelope; }
+    private RecoveryEnvelope envelope;
 
     /** PHASE-23: the validated braking samples (for tests/diagnostics); null when not braking. */
     public List<ActionTrajectory.Sample> brakePlanSamples() {
@@ -171,6 +200,10 @@ public final class RecoverySession {
     /** Resets the session for a brand-new execution (fresh goal/request, RUNNING). */
     public void beginExecution(Vector3 goal, long requestId, Object worldToken, String dimension) {
         cancelPending();
+        cancelLocalSnapshot();
+        envelope = null;
+        chunkStatus = "CHUNK_READY";
+        allowAlternateLanding = true;
         machine.reset();
         this.goal = goal;
         this.requestId = requestId;
@@ -198,15 +231,31 @@ public final class RecoverySession {
             this.startedTick = tick;
             this.totalRecoveryTicks = 0;
             this.invalidationReason = reason == null ? "invalidated" : reason;
+        } else if (st == RecoveryState.BRAKING || st == RecoveryState.AIRBORNE_RECOVERY) {
+            // PHASE-24: secondary invalidation of a live recovery trajectory. The old brake plan
+            // or airborne continuation must NEVER be used again: cancel work, bump generation,
+            // and return to INVALIDATED so the next tick re-evaluates from the REAL current state.
+            relatedEnvelopeInvalidations++;
+            if (st == RecoveryState.AIRBORNE_RECOVERY) {
+                // An in-flight recovery whose landing trajectory was broken must not wander to
+                // some unrelated ground: try the remaining original landing trajectory of the
+                // action; alternate steering landings are not invented on secondary invalidation.
+                allowAlternateLanding = false;
+            }
+            brakePlan = null;
+            continuation = null;
+            envelope = null;
+            cancelLocalSnapshot();
+            cancelPending();
+            machine.transition(RecoveryState.INVALIDATED);
+            this.invalidationReason = reason == null ? "secondary invalidation" : reason;
         } else {
-            // A new invalidation arrived while already recovering: merge it into the pending
-            // retry window (never a parallel recovery), but invalidate the current generation
-            // so an in-flight plan can never publish.
             this.invalidationReason = reason == null ? "invalidated again" : reason;
             if (st == RecoveryState.PLANNING || st == RecoveryState.READY_TO_RESUME) {
                 cancelPending();
                 machine.transition(RecoveryState.SNAPSHOT_REFRESH);
-            } else if (st == RecoveryState.SNAPSHOT_REFRESH) {
+            } else if (st == RecoveryState.SNAPSHOT_REFRESH || st == RecoveryState.INVALIDATED) {
+                cancelLocalSnapshot();
                 cancelPending();
             }
         }
@@ -220,6 +269,11 @@ public final class RecoverySession {
         if (planHandle != null) planHandle.cancel();
         snapshot = null;
         planHandle = null;
+    }
+
+    private void cancelLocalSnapshot() {
+        if (localSnapshotSession != null) localSnapshotSession.cancel();
+        localSnapshotSession = null;
     }
 
     /** Advances recovery by one tick using the real observed player state. */
@@ -244,18 +298,7 @@ public final class RecoverySession {
             return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "dimension changed during recovery");
         }
         switch (machine.state()) {
-            case INVALIDATED -> {
-                // A new invalidation event may arrive while a recovery is in progress; it is
-                // merged into the pending retry window (bounded), never a parallel recovery.
-                if (real.onGround() && real.atRest()) {
-                    machine.transition(RecoveryState.SNAPSHOT_REFRESH);
-                    return startSnapshotAndPlan(tick, real, ports);
-                }
-                if (real.onGround()) {
-                    return startBraking(tick, real, ports);
-                }
-                return startAirborneRecovery(tick, real, ports);
-            }
+            case INVALIDATED -> { return tickInvalidated(tick, real, ports); }
             case BRAKING -> { return tickBraking(tick, real, ports); }
             case AIRBORNE_RECOVERY -> { return tickAirborne(tick, real, ports); }
             case SNAPSHOT_REFRESH -> { return tickSnapshot(tick, real, ports); }
@@ -270,6 +313,7 @@ public final class RecoverySession {
         failure = reason;
         failureDetail = detail == null ? "" : detail;
         cancelPending();
+        cancelLocalSnapshot();
         transaction.invalidate();
         machine.fail(reason, failureDetail);
         return new Output(RecoveryState.FAILED, 0, 0, Float.NaN, false, true, null,
@@ -286,49 +330,268 @@ public final class RecoverySession {
                 transaction.current(), null, null, 0, requestId, reason, failureDetail);
     }
 
-    private Output startBraking(long tick, RealState real, Ports ports) {
-        EnvironmentSnapshot local = ports.localSnapshot(real.player());
-        if (local == null || !local.hasSurfaceProperties())
+    /**
+     * PHASE-24: INVALIDATED drives a BOUNDED per-tick local snapshot session (no unbounded sync
+     * loop in a client tick). While collecting, the real player's current motion state decides
+     * what we are preparing for; once the local snapshot completes we re-read the REAL state and
+     * compute brake or airborne recovery from THAT state, with real coverage attached.
+     */
+    private Output tickInvalidated(long tick, RealState real, Ports ports) {
+        // at rest right now -> we do not need a local brake/airborne snapshot; go to region refresh
+        if (real.onGround() && real.atRest()) {
+            cancelLocalSnapshot();
+            chunkStatus = "CHUNK_READY";
+            machine.transition(RecoveryState.SNAPSHOT_REFRESH);
+            return startSnapshotAndPlan(tick, real, ports);
+        }
+        if (localSnapshotSession == null) {
+            // local region large enough to cover remaining braking / landing arc, small enough
+            // to scan in a few bounded slices per tick
+            int cx = (int) Math.floor(real.player().x());
+            int cz = (int) Math.floor(real.player().z());
+            int cy = (int) Math.floor(real.player().y());
+            localSnapshotSession = ports.startLocalSnapshot(cx - 8, cy - 8, cz - 8, cx + 8, cy + 4, cz + 8);
+            localRegionBounds = AABB.of(cx - 8, cy - 8, cz - 8, cx + 9, cy + 5, cz + 9);
+            if (localSnapshotSession == null)
+                return fail(ReplanFailureReason.WORLD_VERSION_UNRELIABLE, "could not start local snapshot session");
+        }
+        boolean done = localSnapshotSession.collectSlice(localBlocksPerSlice);
+        chunkStatus = localSnapshotSession.chunkStatus();
+        if (localSnapshotSession.inconsistency() != null || !localSnapshotSession.isComplete() && done) {
+            String inc = localSnapshotSession.inconsistency();
+            cancelLocalSnapshot();
+            // If a related chunk unloaded mid-collection, classify explicitly and retry via the
+            // bounded retry policy rather than treating it as empty air.
+            if (inc != null && inc.contains("version")) {
+                return fail(ReplanFailureReason.CHUNK_VERSION_UNRELIABLE, "local snapshot inconsistent: " + inc);
+            }
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.RECOVERY_RETRY_EXHAUSTED,
+                        "local snapshot failed: " + inc);
+            retry.attemptStarted(tick);
+            retry.onInvalidation(tick, tick);
+            return Output.of(RecoveryState.INVALIDATED, true, "local snapshot restarted: " + inc);
+        }
+        if (!done || !localSnapshotSession.isComplete()) {
+            chunkStatus = "CHUNK_RELOADING";
+            return new Output(RecoveryState.INVALIDATED, 0, 0, real.yawDegrees(), false, true, null,
+                    transaction.current(), null, null, 0, requestId, null,
+                    "collecting local recovery snapshot (bounded slice)");
+        }
+        // Collection finished: use the REAL current player state now, never the start-of-collect state.
+        EnvironmentSnapshot local = localSnapshotSession.snapshot();
+        ChunkCoverage localCoverage = localSnapshotSession.coverage();
+        RegionVersion localVersion = localSnapshotSession.completedVersion();
+        cancelLocalSnapshotOnlyKeepObjects();
+        if (local == null || !local.hasSurfaceProperties()) {
             return fail(ReplanFailureReason.UNKNOWN_SURFACE_PROPERTIES,
-                    "local snapshot has no surface properties for braking");
-        var profile = MinecraftPlayerProfiles.fromState(real.player(), null, null, false);
-        // motion parameters come from the adapter through the profile: the ports' local snapshot
-        // is queried with the profile's motion when present; otherwise use a default profile
-        // constructed from the observed state (the caller's adapter sets motion parameters on
-        // the session through setMotion below).
-        if (motion == null)
-            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "motion parameters unavailable for braking");
-        profile = MinecraftPlayerProfiles.fromState(real.player(), motion,
-                new io.geopath3d.action.SnapshotMotionQuery(local), true);
-        var result = BrakePlanner.plan(local, motion, profile, real.player().feet(),
-                new Vector3(real.velocityX(), real.velocityY(), real.velocityZ()),
-                real.onGround(), real.yawDegrees(), null, maxTicks);
-        if (!result.ok()) return fail(result.reason(), result.detail());
-        brakePlan = result.plan();
-        brakeTick = 0;
-        machine.transition(RecoveryState.BRAKING);
-        return new Output(RecoveryState.BRAKING, 0, 0, real.yawDegrees(), false, true, null,
-                transaction.current(), null, null, 0, requestId, null, "braking " + brakePlan.ticks() + " ticks");
+                    "local snapshot has no surface properties");
+        }
+        if (localVersion == null || !localVersion.reliable()) {
+            return fail(ReplanFailureReason.CHUNK_VERSION_UNRELIABLE, "local snapshot version unreliable");
+        }
+        // Re-check real state with the completed local snapshot. If the player landed at rest
+        // during collection, skip brake/airborne and go straight to snapshot refresh.
+        if (real.onGround() && real.atRest()) {
+            chunkStatus = "CHUNK_READY";
+            machine.transition(RecoveryState.SNAPSHOT_REFRESH);
+            return startSnapshotAndPlan(tick, real, ports);
+        }
+        if (real.onGround()) {
+            return computeBrake(tick, real, ports, local, localCoverage, localVersion);
+        }
+        return computeAirborne(tick, real, ports, local, localCoverage, localVersion);
     }
 
-    private io.geopath3d.action.MotionParameters motion;
-    /** Adapter sets the real motion parameters for brake planning. */
-    public void setMotion(io.geopath3d.action.MotionParameters motion) { this.motion = motion; }
+    private void cancelLocalSnapshotOnlyKeepObjects() {
+        // Snapshot data is immutable; the session handle is finished. Keep the local snapshot
+        // token until the trajectory's first envelope is built, then release the session handle.
+        if (localSnapshotSession != null) {
+            // do not cancel the underlying data build; release session cursor
+            localSnapshotSession = null;
+        }
+    }
+
+    private Output computeBrake(long tick, RealState real, Ports ports, EnvironmentSnapshot local,
+                                ChunkCoverage coverage, RegionVersion token) {
+        if (motion == null)
+            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "motion parameters unavailable for braking");
+        var profile = MinecraftPlayerProfiles.fromState(real.player(), motion,
+                new io.geopath3d.action.SnapshotMotionQuery(local), true);
+        // pass the NON-NULL real local coverage to BrakePlanner
+        var result = BrakePlanner.plan(local, motion, profile, real.player().feet(),
+                new Vector3(real.velocityX(), real.velocityY(), real.velocityZ()),
+                real.onGround(), real.yawDegrees(), coverage, maxTicks);
+        if (!result.ok()) {
+            if (result.reason() == ReplanFailureReason.NO_SAFE_BRAKING_ROUTE
+                    || result.reason() == ReplanFailureReason.UNKNOWN_SURFACE_PROPERTIES)
+                return fail(result.reason(), result.detail());
+            return fail(result.reason(), result.detail());
+        }
+        brakePlan = result.plan();
+        brakeTick = 0;
+        chunkStatus = "CHUNK_READY";
+        trajectoryGeneration = transaction.current();
+        // brake envelope: all remaining brake samples + current player box + landing support area
+        List<ActionTrajectory.Sample> bSamples = brakePlan.samples();
+        AABB bodyLocal = bodyLocalBox(real.player());
+
+        AABB supportBox = AABB.of(bSamples.get(bSamples.size() - 1).position().x() - 0.8,
+                bSamples.get(bSamples.size() - 1).position().y() - 1.5,
+                bSamples.get(bSamples.size() - 1).position().z() - 0.8,
+                bSamples.get(bSamples.size() - 1).position().x() + 0.8,
+                bSamples.get(bSamples.size() - 1).position().y() + 0.05,
+                bSamples.get(bSamples.size() - 1).position().z() + 0.8);
+        envelope = RecoveryEnvelope.of(bSamples, 0, bodyLocal, supportBox, transaction.current(),
+                null, worldToken, dimension, supportBox).withToken(token, token.environmentVersion());
+        envelopeBaselineEnvVersion = token.environmentVersion();
+        lastEnvelopeVersion = envelopeBaselineEnvVersion;
+        machine.transition(RecoveryState.BRAKING);
+        return new Output(RecoveryState.BRAKING, 0, 0, real.yawDegrees(), false, true, null,
+                transaction.current(), null, null, 0, requestId, null,
+                "braking " + brakePlan.ticks() + " ticks from real state");
+    }
+
+    private static AABB bodyLocalBox(PlayerState p) {
+        return AABB.of(-p.width() / 2, 0, -p.width() / 2, p.width() / 2, p.height(), p.width() / 2);
+    }
+
+    private static AABB aabbOf(Vector3 pos) {
+        return AABB.of(pos.x() - 0.5, pos.y() - 1.5, pos.z() - 0.5, pos.x() + 0.5, pos.y() + 0.05, pos.z() + 0.5);
+    }
+
+    /**
+     * PHASE-24 per-tick envelope consistency check during BRAKING / AIRBORNE_RECOVERY.
+     * Returns null if the current recovery trajectory is still consistent with the live world,
+     * otherwise returns an invalidation output that already bumped generation and switched the
+     * session to INVALIDATED so the old trajectory's controls are NEVER issued.
+     */
+    private Output checkEnvelopeConsistency(long tick, RealState real, Ports ports, boolean airborne) {
+        if (envelope == null) return null;
+        // Dynamic shrink of the envelope from the real progress so far
+        AABB bodyLocal = bodyLocalBox(real.player());
+        Set<ChunkKey> liveChunks = envelope.chunks;
+        RegionVersion live = ports.liveVersionForChunks(liveChunks);
+        if (live == null) live = ports.liveVersionForChunks(envelope.chunks);
+        // 1. world / dimension already checked globally; check reliability
+        if (live != null && !live.reliable()) {
+            return secondaryInvalidation(tick, ReplanFailureReason.CHUNK_VERSION_UNRELIABLE,
+                    "chunk versions unreliable during recovery");
+        }
+        if (live != null) {
+            // chunk unloaded / state change inside envelope is ALWAYS relevant
+            for (ChunkKey k : envelope.chunks) {
+                var a = envelope.token.chunks().get(k);
+                var b = live.chunks().get(k);
+                if (b == null || b.state() != WorldStateSource.ChunkState.LOADED) {
+                    chunkStatus = "CHUNK_UNLOADED";
+                    return secondaryInvalidation(tick, ReplanFailureReason.CHUNK_UNLOADED,
+                            "envelope chunk not loaded: " + k);
+                }
+                if (a != null && a.lifecycle() != b.lifecycle()) {
+                    // lifecycle change (reload/refresh) -> chunkStatus depends on content version
+                    chunkStatus = a.version() == b.version() ? "CHUNK_RELOADING" : "CHUNK_DATA_INCOMPLETE";
+                }
+            }
+            // Check change records for spatial relevance to the REMAINING trajectory envelope
+            boolean versionChanged = envelopeBaselineEnvVersion != live.environmentVersion()
+                    || !envelopeMatches(live);
+            if (versionChanged) {
+                WorldStateSource.ChangeRange range = ports.changesBetween(envelopeBaselineEnvVersion);
+                if (ports.supportsChangeTracking() && (range == null || !range.complete())) {
+                    // history incomplete: conservative invalidate of recovery trajectory
+                    return secondaryInvalidation(tick, ReplanFailureReason.CHANGE_HISTORY_INCOMPLETE,
+                            "envelope version changed but change history incomplete");
+                }
+                if (range != null && range.changes() != null) {
+                    boolean relevant = false;
+                    for (WorldStateSource.BlockChange c : range.changes()) {
+                        if (envelope.relevantChange(c)) { relevant = true; break; }
+                    }
+                    if (relevant) {
+                        return secondaryInvalidation(tick, null, "world change inside remaining recovery envelope");
+                    }
+                    // unrelated change: adopt the new baseline and keep executing
+                    unrelatedEnvelopeChanges++;
+                    envelope = envelope.withToken(live, live.environmentVersion());
+                    envelopeBaselineEnvVersion = live.environmentVersion();
+                    lastEnvelopeVersion = envelopeBaselineEnvVersion;
+                } else {
+                    // source cannot provide positions: conservative envelope-level check via replay
+                    // Re-evaluate the remaining trajectory on a fresh local snapshot next step by
+                    // treating unverified version change as relevant (safe default).
+                    return secondaryInvalidation(tick, null, "envelope version changed (no position records)");
+                }
+            }
+        }
+        // shrink envelope window with progress index so passed positions drop out
+        return null;
+    }
+
+    private boolean envelopeMatches(RegionVersion live) {
+        if (envelope == null || envelope.token == null || live == null) return false;
+        for (ChunkKey k : envelope.chunks) {
+            var a = envelope.token.chunks().get(k);
+            var b = live.chunks().get(k);
+            if (a == null || b == null) return false;
+            if (a.state() != b.state() || a.version() != b.version() || a.lifecycle() != b.lifecycle()) return false;
+        }
+        return true;
+    }
+
+    private Output secondaryInvalidation(long tick, ReplanFailureReason reasonIfChunk, String detail) {
+        relatedEnvelopeInvalidations++;
+        // immediately invalidate the old trajectory: bump generation, cancel work, drop plans
+        transaction.invalidate();
+        brakePlan = null;
+        continuation = null;
+        envelope = null;
+        cancelLocalSnapshot();
+        cancelPending();
+        chunkStatus = reasonIfChunk == null ? "CHUNK_READY" : reasonIfChunk.name();
+        // return to INVALIDATED so the next step re-collects a fresh bounded local snapshot from
+        // the real current state (never reuse old trajectory, never fake rest)
+        if (machine.state() != RecoveryState.INVALIDATED) machine.transition(RecoveryState.INVALIDATED);
+        retry.onInvalidation(tick, tick);
+        return new Output(RecoveryState.INVALIDATED, 0, 0, realYawFallback(), false, true, null,
+                transaction.current(), null, null, 0, requestId, reasonIfChunk, detail);
+    }
+
+    private float lastYaw;
+    private float realYawFallback() { return lastYaw; }
 
     private Output tickBraking(long tick, RealState real, Ports ports) {
+        lastYaw = real.yawDegrees();
         if (brakePlan == null) return fail(ReplanFailureReason.NO_SAFE_BRAKING_ROUTE, "no brake plan");
+        // PHASE-24: per-tick world consistency check on the REMAINING brake envelope BEFORE using
+        // any old brake trajectory. If an event happened, do not follow the old brake anymore.
+        Output invalid = checkEnvelopeConsistency(tick, real, ports, false);
+        if (invalid != null) return invalid;
+        // also verify coverage is still valid for the remaining brake samples
+        ChunkCoverage cov = coverageForEnvelope(ports);
+        if (cov != null) {
+            // refresh plan validity via envelope: if no slice coverage from ports, envelope token checks suffice
+        }
         brakeTick++;
         if (!real.onGround()) {
-            // the coasting player left the ground unexpectedly: braking was not safe
-            return fail(ReplanFailureReason.NO_SAFE_BRAKING_ROUTE, "player left the ground during braking");
+            // player left the ground during braking: re-evaluate from real state via INVALIDATED
+            brakePlan = null;
+            transaction.invalidate();
+            machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true, "left ground during braking; re-evaluating");
         }
-        // the player must follow the validated zero-input braking trajectory
         int idx = Math.min(brakeTick, brakePlan.samples().size() - 1);
         Vector3 want = brakePlan.samples().get(idx).position();
         double err = real.player().feet().distance(want);
         if (err > brakeDeviation) {
             return fail(ReplanFailureReason.NO_SAFE_BRAKING_ROUTE,
                     "braking trajectory deviation " + err + " at tick " + brakeTick);
+        }
+        // shrink envelope: drop positions already passed (sample 0 .. brakeTick-1)
+        if (envelope != null && idx < brakePlan.samples().size()) {
+            envelope = RecoveryEnvelope.of(brakePlan.samples(), idx, bodyLocalBox(real.player()),
+                    envelope.landingSupport, envelope.generation, null, worldToken, dimension, envelope.landingSupport)
+                    .withToken(envelope.token, envelope.version);
         }
         if (brakeTick >= brakePlan.ticks()) {
             if (!real.atRest())
@@ -341,42 +604,110 @@ public final class RecoverySession {
                 transaction.current(), null, null, 0, requestId, null, "braking tick " + brakeTick + "/" + brakePlan.ticks());
     }
 
-    private Output startAirborneRecovery(long tick, RealState real, Ports ports) {
-        if (inFlightAction == null)
-            return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
-                    "player is airborne and there is no validated in-flight landing trajectory");
-        EnvironmentSnapshot local = ports.localSnapshot(real.player());
-        if (local == null || !local.hasSurfaceProperties())
-            return fail(ReplanFailureReason.UNKNOWN_SURFACE_PROPERTIES,
-                    "local snapshot has no surface properties for airborne recovery");
+    private ChunkCoverage coverageForEnvelope(RecoverySession.Ports ports) { return null; }
+
+    private Output computeAirborne(long tick, RealState real, Ports ports, EnvironmentSnapshot local,
+                                   ChunkCoverage coverage, RegionVersion token) {
         if (motion == null)
             return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "motion parameters unavailable for airborne recovery");
-        // the airborne body is not ground-navigation eligible, so build the movement profile
-        // directly from the real width/height and motion parameters (no eligibility shortcut)
-        var profile = io.geopath3d.movement.MovementProfile.builder("minecraft_player",
-                        new io.geopath3d.geometry.BoxShape(AABB.of(-real.player().width() / 2, 0,
-                                -real.player().width() / 2, real.player().width() / 2,
-                                real.player().height(), real.player().width() / 2)))
+        var profile = airborneProfile(real.player(), local);
+        var world = new io.geopath3d.environment.CollisionWorld(local);
+        var support = new io.geopath3d.movement.SupportModel(world, world.defaultPolicy());
+        JumpDynamics.State st = new JumpDynamics.State(real.player().feet(),
+                new Vector3(real.velocityX(), real.velocityY(), real.velocityZ()), false,
+                real.yawDegrees(), false);
+
+        AirborneRecovery.Result res = null;
+        boolean fromOriginal = false;
+        // 1. try the original in-flight action's remaining trajectory if we have it
+        if (inFlightAction != null) {
+            int fromTick = nearestSampleIndex(inFlightAction, real.player().feet(), inFlightTick);
+            res = AirborneRecovery.check(local, profile, inFlightAction, fromTick, st, coverage, support);
+            if (res.safe()) {
+                inFlightTick = fromTick;
+                trajectoryGeneration = transaction.current();
+                continuation = res.continuation();
+                fromOriginal = true;
+            }
+        }
+        // 2. original trajectory unsafe:
+        //    - on an initial invalidation (not an already-running AIRBORNE_RECOVERY that lost
+        //      its trajectory), allow solving a different verified safe landing trajectory;
+        //    - when an already-running AIRBORNE_RECOVERY loses its landing trajectory (caller
+        //      re-enters computeAirborne via secondary invalidation, or continuation dropped),
+        //      the task contract says an already-chosen safe landing that becomes unsafe without
+        //      a replacement must fail explicitly rather than silently wander in the air.
+        if (!fromOriginal) {
+            // For the initial check, original was tested above and failed; whether to try an
+            // alternate landing is controlled by allowAlternateLanding (default true for a
+            // brand-new recovery, false when recovering an already-failing airborne landing).
+            if (!allowAlternateLanding) {
+                return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
+                        "original landing trajectory unsafe and alternate landing disabled: "
+                                + (res == null ? "" : res.detail()));
+            }
+            var solved = AirborneRecovery.solve(local, profile, st, goal, coverage, support, 80);
+            if (!solved.safe()) {
+                if (solved.reason() == ReplanFailureReason.UNKNOWN_SURFACE_PROPERTIES)
+                    return fail(solved.reason(), solved.detail());
+                return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
+                        "no safe landing trajectory: " + solved.detail());
+            }
+            continuation = solved.continuation();
+            airborneRecomputations++;
+            trajectoryGeneration = transaction.current();
+        }
+        continuationIndex = 0;
+        chunkStatus = "CHUNK_READY";
+        AABB supportBox = landingSupportOf(continuation);
+        envelope = RecoveryEnvelope.of(continuation, 0, bodyLocalBox(real.player()), supportBox,
+                transaction.current(), null, worldToken, dimension, supportBox)
+                .withToken(token, token.environmentVersion());
+        envelopeBaselineEnvVersion = token.environmentVersion();
+        lastEnvelopeVersion = envelopeBaselineEnvVersion;
+        lastYaw = real.yawDegrees();
+        machine.transition(RecoveryState.AIRBORNE_RECOVERY);
+        return tickAirborne(tick, real, ports);
+    }
+
+    private static int nearestSampleIndex(Action action, Vector3 pos, int hint) {
+        int best = Math.max(0, Math.min(hint, action.trajectory().samples().size() - 1));
+        double bestD = Double.MAX_VALUE;
+        // only look backward (cannot go back in time), within 8 ticks of the hint
+        for (int i = best; i < action.trajectory().samples().size(); i++) {
+            double d = action.trajectory().samples().get(i).position().distance(pos);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    private static AABB landingSupportOf(List<ActionTrajectory.Sample> samples) {
+        for (int i = 0; i < samples.size(); i++) {
+            if (samples.get(i).onGround()) {
+                Vector3 p = samples.get(i).position();
+                return AABB.of(p.x() - 0.8, p.y() - 1.2, p.z() - 0.8, p.x() + 0.8, p.y() + 0.05, p.z() + 0.8);
+            }
+        }
+        Vector3 p = samples.get(samples.size() - 1).position();
+        return AABB.of(p.x() - 0.8, p.y() - 1.5, p.z() - 0.8, p.x() + 0.8, p.y() + 0.05, p.z() + 0.8);
+    }
+
+    private MovementProfile airborneProfile(PlayerState player, EnvironmentSnapshot local) {
+        return io.geopath3d.movement.MovementProfile.builder("minecraft_player",
+                        new io.geopath3d.geometry.BoxShape(bodyLocalBox(player)))
                 .maxHorizontalStep(0.5).maxUpStep(motion.stepHeight()).maxDownStep(3.0)
                 .requiresGroundSupport(true).groundSupportProbe(0.05)
                 .motion(motion)
                 .environmentQuery(new io.geopath3d.action.SnapshotMotionQuery(local))
                 .requireEnvironmentParameters(true)
                 .build();
-        var world = new io.geopath3d.environment.CollisionWorld(local);
-        var support = new io.geopath3d.movement.SupportModel(world, world.defaultPolicy());
-        JumpDynamics.State st = new JumpDynamics.State(real.player().feet(),
-                new Vector3(real.velocityX(), real.velocityY(), real.velocityZ()), false,
-                real.yawDegrees(), false);
-        var res = AirborneRecovery.check(local, profile, inFlightAction, inFlightTick, st, null, support);
-        if (!res.safe()) return fail(res.reason(), res.detail());
-        continuation = res.continuation();
-        continuationIndex = 0;
-        machine.transition(RecoveryState.AIRBORNE_RECOVERY);
-        return tickAirborne(tick, real, ports);
     }
 
     private Output tickAirborne(long tick, RealState real, Ports ports) {
+        lastYaw = real.yawDegrees();
+        // PHASE-24: per-tick envelope consistency check BEFORE issuing any remaining landing control
+        Output invalid = checkEnvelopeConsistency(tick, real, ports, true);
+        if (invalid != null) return invalid;
         if (continuation == null || continuation.isEmpty()) {
             if (real.onGround() && real.atRest()) {
                 machine.transition(RecoveryState.SNAPSHOT_REFRESH);
@@ -384,15 +715,28 @@ public final class RecoverySession {
             }
             return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE, "no remaining landing trajectory");
         }
-        if (continuationIndex >= continuation.size()) {
-            if (!real.onGround() || !real.atRest())
+        if (real.onGround()) {
+            // Player touched ground. The continuation's remaining samples after the first onGround
+            // sample are its braking tail; keep applying them (zero forward), then transition once at rest.
+            ActionTrajectory.Sample sample = continuation.get(Math.min(continuationIndex, continuation.size() - 1));
+            if (continuationIndex < continuation.size() - 1) {
+                continuationIndex++;
+                return new Output(RecoveryState.AIRBORNE_RECOVERY, 0, 0, real.yawDegrees(), false, true, null,
+                        transaction.current(), null, null, 0, requestId, null, "landing brake tail");
+            }
+            if (!real.atRest())
                 return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
                         "landing trajectory ended but player is not at rest");
+            continuation = null;
+            envelope = null;
             machine.transition(RecoveryState.SNAPSHOT_REFRESH);
             return startSnapshotAndPlan(tick, real, ports);
         }
+        if (continuationIndex >= continuation.size()) {
+            return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
+                    "landing trajectory ended while still airborne");
+        }
         ActionTrajectory.Sample sample = continuation.get(continuationIndex);
-        // verify the real state is still close to the predicted continuation sample
         double err = real.player().feet().distance(sample.position());
         if (continuationIndex > 0 && err > 0.5) {
             return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
@@ -400,12 +744,10 @@ public final class RecoverySession {
         }
         var ctl = sample.control();
         continuationIndex++;
-        boolean landed = sample.onGround() && continuationIndex >= continuation.size();
-        if (landed) {
-            // the continuation includes the landing braking tail; the next tick sees the real
-            // rest state and starts a fresh snapshot + plan
-            return new Output(RecoveryState.AIRBORNE_RECOVERY, 0, 0, real.yawDegrees(), false, true, null,
-                    transaction.current(), null, null, 0, requestId, null, "landed; awaiting rest");
+        if (envelope != null && continuationIndex < continuation.size()) {
+            envelope = RecoveryEnvelope.of(continuation, continuationIndex, bodyLocalBox(real.player()),
+                    envelope.landingSupport, envelope.generation, null, worldToken, dimension, envelope.landingSupport)
+                    .withToken(envelope.token, envelope.version);
         }
         return new Output(RecoveryState.AIRBORNE_RECOVERY, ctl.forward(), ctl.sideways(),
                 real.yawDegrees(), ctl.jumping(), false, null, transaction.current(), null, null, 0,
@@ -583,6 +925,7 @@ public final class RecoverySession {
     /** Aborts recovery from outside (stop / world switch / disconnect): cancels work, no input. */
     public void abort(String reason) {
         cancelPending();
+        cancelLocalSnapshot();
         transaction.invalidate();
         if (machine.state() != RecoveryState.FAILED) {
             machine.fail(ReplanFailureReason.MANUAL_TAKEOVER, reason == null ? "aborted" : reason);

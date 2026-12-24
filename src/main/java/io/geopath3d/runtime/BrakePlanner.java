@@ -47,6 +47,9 @@ public final class BrakePlanner {
     public static Result plan(EnvironmentSnapshot snapshot, MotionParameters motion,
                               MovementProfile profile, Vector3 position, Vector3 velocity,
                               boolean onGround, float yaw, ChunkCoverage coverage, int maxTicks) {
+        if (coverage == null)
+            return Result.reject(ReplanFailureReason.NO_SAFE_BRAKING_ROUTE,
+                    "brake coverage must be non-null so unknown space is never treated as safe ground");
         if (snapshot == null || motion == null || profile == null || position == null || velocity == null)
             return Result.reject(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "snapshot/motion/profile/state required");
         if (!onGround) return Result.reject(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
@@ -78,7 +81,9 @@ public final class BrakePlanner {
             // complete swept volume coverage: previous body box plus movement delta must be covered
             AABB before = localBox.translate(state.position());
             AABB after = localBox.translate(step.state().position());
-            if (coverage != null && !coverage.coversSwept(before, after))
+            AABB probeBefore = AABB.of(before.minX(), before.minY() - 1.5, before.minZ(), before.maxX(), before.minY(), before.maxZ());
+            AABB probeAfter = AABB.of(after.minX(), after.minY() - 1.5, after.minZ(), after.maxX(), after.minY(), after.maxZ());
+            if (!coverage.coversSwept(before, after) || !coverage.covers(probeBefore) || !coverage.covers(probeAfter))
                 return Result.reject(ReplanFailureReason.NO_SAFE_BRAKING_ROUTE,
                         "brake swept volume is not fully covered at tick " + t);
             state = step.state();

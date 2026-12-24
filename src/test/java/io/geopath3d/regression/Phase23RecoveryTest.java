@@ -70,7 +70,7 @@ class Phase23RecoveryTest {
     }
 
     /** Fake snapshot session over the live world (reads real data at collection time). */
-    private static final class Snap implements RecoverySession.SnapshotSession {
+    private static class Snap implements RecoverySession.SnapshotSession {
         final World world;
         final int minX, minY, minZ, maxX, maxY, maxZ;
         final IncrementalSnapshotCollector collector;
@@ -169,6 +169,16 @@ class Phase23RecoveryTest {
             var snap = new Snap(world, -10, -60, -10, 10, 80, 10);
             while (!snap.collectSlice(100000)) { }
             return snap.snapshot();
+        }
+        @Override public RecoverySession.SnapshotSession startLocalSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+            // Phase-23 fake world: scan the tiny local region in one fake collector pass (Phase 24
+            // production slices are verified in Phase24RecoveryReproTest). The session still
+            // re-reads the real player state from the finished snapshot.
+            Snap s = new Snap(world, minX, minY, minZ, maxX, maxY, maxZ) {
+                @Override public boolean collectSlice(int blocks) { return super.collectSlice(100000); }
+            };
+            snaps.add(s);
+            return s;
         }
         @Override public RecoverySession.SnapshotSession startSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
             var s = new Snap(world, minX, minY, minZ, maxX, maxY, maxZ);
@@ -446,6 +456,8 @@ class Phase23RecoveryTest {
         world.surfaces.remove(World.k(1, 64, 0));
         world.bump();
         RecoverySession s = session(world, ports);
+        // Directly assert the original landing trajectory is rejected (alternate steering disabled)
+        s.setAllowAlternateLanding(false);
         s.invalidate(1, "platform removed", jump, 4);
         var mid = jump.trajectory().samples().get(4);
         var real = new RecoverySession.RealState(

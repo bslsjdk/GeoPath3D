@@ -429,9 +429,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     // first trigger ordinary landing material change so recovery enters AIRBORNE_RECOVERY
                     replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 }
-                case 9 -> { // manual takeover right in mid-air (normal keys on real input after recovery aborts)
-                    manualInjected = true;
-                    KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), true);
+                case 9 -> { // trigger recovery via landing material change; manual W key pressed once recovering
+                    replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 }
             }
             event("mid-air change injected for scenario " + scenario);

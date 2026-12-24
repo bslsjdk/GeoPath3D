@@ -272,7 +272,13 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                                 || accepted.note().contains("newer request"));
                         if (transientRace) { beginPlan(client, client.player); return; }
                         boolean blocked = accepted.note() != null && accepted.note().contains("GOAL_BLOCKED");
-                        if (blocked && planAttempts < 6 && scenario < AIR_COUNT + 5) {
+                        if (blocked && scenario < AIR_COUNT && planAttempts < 5) {
+                            // retry the SAME air goal after a fresh collection (transient chunk reload lag)
+                            event("GOAL_BLOCKED on air goal; retrying fresh collection with same goal");
+                            beginPlan(client, client.player);
+                            return;
+                        }
+                        if (blocked && planAttempts < 6 && scenario >= AIR_COUNT && scenario < AIR_COUNT + 5) {
                             double[] offsets = {5.0, -4.0, 3.0, 4.0, -3.5};
                             double ox = offsets[(planAttempts - 1) % offsets.length];
                             goal = new Vector3(centerX + ox, centerY, centerZ + (planAttempts % 2 == 0 ? 1.0 : -1.0));
@@ -689,9 +695,9 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                             if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
                         });
                     }
-                    if (settleResetTicks == 6) {
-                        refreshChunk(client, arenaChunkX, arenaChunkZ);
-                        refreshChunk(client, arenaChunkX + 1, arenaChunkZ);
+                    if (settleResetTicks == 6 || settleResetTicks == 12) {
+                        for (int cx = arenaChunkX - 1; cx <= arenaChunkX + 2; cx++)
+                            refreshChunk(client, cx, arenaChunkZ);
                     }
                     long v = source.environmentVersion();
                     if (v != lastVersionSeen) { lastVersionSeen = v; quietTicks = 0; } else quietTicks++;

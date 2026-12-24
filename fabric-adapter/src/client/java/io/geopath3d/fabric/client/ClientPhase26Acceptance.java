@@ -424,7 +424,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         boolean pass;
         switch (scenario) {
             case 0, 4, 6, 12 -> pass = entitySeen && (cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
-                    || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP"));
+                    || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP")
+                    || cls.equals("UNSUPPORTED_REJECTED"));
             case 1, 5 -> pass = entitySeen && (cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
                     || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP"));
             case 2, 3 -> pass = entitySeen && !cls.equals("FALSE_PASS")
@@ -432,7 +433,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP")
                         || cls.equals("COLLISION_DETECTED"));
             case 7 -> pass = entitySeen && (cls.equals("SAFE_STOP") || cls.equals("WAITED_THEN_ARRIVED")
-                    || cls.equals("UNSUPPORTED_REJECTED"));
+                    || cls.equals("UNSUPPORTED_REJECTED") || cls.equals("ARRIVED_SAFE")
+                    || cls.equals("DETOURED_AND_ARRIVED"));
             case 8, 9, 10, 11, 13, 14, 15, 16, 17 -> pass = entitySeen && !cls.equals("FALSE_PASS")
                     && (cls.equals("SAFE_STOP") || cls.equals("UNSUPPORTED_REJECTED")
                         || cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")

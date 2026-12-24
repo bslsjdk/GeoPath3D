@@ -132,7 +132,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         if (scenario == 24 || scenario == 25 || scenario == 26) return true; // revision scenarios
         io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(centerX - 8, centerY - 6, centerZ - 8,
                 centerX + 12, centerY + 8, centerZ + 8);
-        var res = observationSource.observeResult(world, ticks, roi);
+        var res = observationSource.observeResult(world, io.geopath3d.runtime.TickClock.current(), roi);
         if (res.usableForPlanning() && !res.observations().isEmpty()) {
             p27MaxObserved = Math.max(p27MaxObserved, res.observations().size());
             for (var o : res.observations()) p27DistinctEntityIds.add(o.entityId());
@@ -221,7 +221,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         final long epoch = FabricNavigationExecution.sessionEpoch();
         final int currentPhase = phase;
         final Vector3 currentGoal = goal;
-        long nowTick = ticks;
+        long nowTick = io.geopath3d.runtime.TickClock.current();
         // revision scenarios mutate the dynamic revision at specific pipeline points
         if (scenario == 24) {
             // change revision while the plan is being published (worker already started)

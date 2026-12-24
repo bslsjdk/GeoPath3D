@@ -28,6 +28,8 @@ jobs:
         run: ./gradlew benchmarkPhase26 --no-daemon
       - name: Run phase-26 observation benchmark
         run: ./gradlew benchmarkPhase26Observation --no-daemon
+      - name: Run phase-27 timed-schedule benchmark
+        run: ./gradlew benchmarkPhase27 --no-daemon
       - name: Collect environment
         run: |
           {

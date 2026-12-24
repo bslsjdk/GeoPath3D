@@ -138,7 +138,10 @@ public final class FabricNavigationExecution {
     public int currentWaypointIndex() { return controller.currentWaypointIndex(); }
     public Vector3 currentWaypoint() { return controller.currentWaypoint(); }
     public NavigationExecutionController controller() { return controller; }
-    public int ticks() { return ticks; }
+    /** Per-execution tick counter since start() (kept for Phase 19-26 harnesses). */
+    public int ticks() { return execTicksSinceStart; }
+    /** PHASE-27: absolute client tick from the shared TickClock (planning/observation/execution axis). */
+    public long absoluteTick() { return io.geopath3d.runtime.TickClock.current(); }
     public void setRecoveryService(FabricNavigationService service) { this.recoveryService = service; }
     public boolean isRecovering() { return recovery != null && recovery.isRecovering(); }
     public RecoveryState recoveryState() { return recovery == null ? RecoveryState.RUNNING : recovery.state(); }
@@ -204,7 +207,7 @@ public final class FabricNavigationExecution {
         // t_actionStart = t_plannedStart + sum(d_i + w_i) and observation tick alignment.
         this.execTicksSinceStart = 0;
         this.ticks = (int) io.geopath3d.runtime.TickClock.current();
-        this.executionStartTick = this.ticks;
+        this.executionStartTick = io.geopath3d.runtime.TickClock.current();
         this.pausedNeedsRevalidate = false;
         try {
             controller.start(new NavigationExecutionController.ExecutionHandle(requestId, path,

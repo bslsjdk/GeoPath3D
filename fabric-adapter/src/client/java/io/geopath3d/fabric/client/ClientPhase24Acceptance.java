@@ -120,12 +120,21 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             maxTickNanos = 0; totalTickNanos = 0; tickSamples = 0; firstRecoveryMaxTickNanos = 0;
             capturedTraces.clear(); traceSummary = ""; jumpStarted = false;
             buildScenarioBlocks(client, player);
+            // setup teleport to exact center (allowed in setup only) so every scenario starts from the
+            // same clean rest position, never a leftover position from the previous scenario
+            teleportToCenter(client, player);
             goal = goalFor();
             return;
         }
         long v = source.environmentVersion();
         if (v != lastSetupVersion) { lastSetupVersion = v; setupQuietTicks = 0; } else setupQuietTicks++;
         if (setupTicks < 20 || (setupQuietTicks < 25 && setupTicks < 100)) return;
+        boolean atCenter = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.4
+                && Math.abs(player.getY() - centerY) < 0.4 && player.isOnGround();
+        if (!atCenter && setupTicks < 90) {
+            if (setupTicks % 15 == 0) teleportToCenter(client, player);
+            return;
+        }
         beginPlan(client, player);
     }
 
@@ -343,6 +352,15 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             return;
         }
         if (!active) evaluateEnd(client);
+    }
+
+    private void teleportToCenter(MinecraftClient client, ClientPlayerEntity player) {
+        var server = client.getServer();
+        if (server == null) return;
+        server.execute(() -> {
+            var sp = server.getPlayerManager().getPlayer(player.getUuid());
+            if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
+        });
     }
 
     private boolean reloadScenarioTimeout() {
@@ -711,8 +729,16 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     long v = source.environmentVersion();
                     if (v != lastVersionSeen) { lastVersionSeen = v; quietTicks = 0; } else quietTicks++;
                     boolean still = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
-                    if ((settleResetTicks >= 25 && quietTicks >= 25 && still)
-                            || settleResetTicks > 120) {
+                    boolean atCenterNow = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.5;
+                    if (settleResetTicks % 20 == 0 && !atCenterNow) {
+                        var server = client.getServer();
+                        if (server != null) server.execute(() -> {
+                            var sp = server.getPlayerManager().getPlayer(player.getUuid());
+                            if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
+                        });
+                    }
+                    if (settleResetTicks >= 25 && quietTicks >= 25 && still && atCenterNow
+                            || settleResetTicks > 220) {
                         lastVersionSeen = Long.MIN_VALUE; quietTicks = 0;
                         phase = 2; setupTicks = 0;
                     }

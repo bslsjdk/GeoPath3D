@@ -68,6 +68,27 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
         execution.setRecoveryService(service);
+        // PHASE-24: real client disconnect hook releases input, cancels snapshot/plan handles,
+        // bumps generation and invalidates async epoch so late worker results cannot touch a new session.
+        io.geopath3d.fabric.FabricClientSessionGuard.setListener(reason -> {
+            execution.onDisconnect(reason);
+            if (service != null) service.cancelActive();
+            reportAutoJumpRestore();
+            // A new user navigation request is required before any new execution may start:
+            // clear pending plan state so it never auto-starts on reconnect.
+            pendingGoal = null;
+            pendingRequest = -1;
+            if (collection != null) { collection.cancel(); collection = null; }
+        });
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register(
+                (handler, client) -> client.execute(() -> {
+                    execution.onDisconnect("connection-event-disconnect");
+                    if (service != null) service.cancelActive();
+                    reportAutoJumpRestore();
+                    pendingGoal = null;
+                    pendingRequest = -1;
+                    if (collection != null) { collection.cancel(); collection = null; }
+                }));
         // Hook capabilities: these listeners are installed here (registration itself proves the
         // event is wired); the network-handler mixin marks itself from its static initializer.
         FabricWorldEventHooks.markWorldEventsRegistered();

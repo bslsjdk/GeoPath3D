@@ -47,6 +47,15 @@ public final class FabricNavigationExecution {
     private FabricNavigationService recoveryService;
     private int recoveryEpisodes;
     private int recoveryResumes;
+    // PHASE-24 per-tick recovery diagnostics (for independent client calibration)
+    private long recoveryStartTick;
+    private long lastRecoveryTotalTicks;
+    private long lastRecoveryFirstTickNanos;
+    private long maxRecoveryFirstTickNanos;
+    private double maxBrakeStartPositionError;
+    private int localSnapshotSlices;
+    private long lastRecoveryEnvelopeVersion;
+    private long lastRecoveryChunkLifecycle;
     private ReplanFailureReason lastRecoveryFailure;
     private String lastRecoveryFailureDetail = "";
     private long lastRecoveryGeneration;
@@ -215,8 +224,12 @@ public final class FabricNavigationExecution {
         input.begin(player);
         io.geopath3d.action.Action inFlight = controller.currentAction();
         int actionTick = controller.actionTick();
+        // PHASE-24: even when invalidating while airborne we pass the real in-flight action and
+        // the action's CURRENT tick index, never a fake grounded action.
         recovery.begin(source, currentWorld, dimension, requestId, handle() == null ? null : handle().path().goal(),
                 motion, inFlight, actionTick, input, reason == null ? "path invalidated" : reason);
+        recoveryStartTick = System.nanoTime();
+        lastRecoveryTotalTicks = 0;
         recoveryEpisodes++;
         lastRecoveryFailure = null;
         lastRecoveryFailureDetail = "";
@@ -231,8 +244,16 @@ public final class FabricNavigationExecution {
             input.release();
             return false;
         }
+        long t0 = System.nanoTime();
         RecoverySession.Output out = recovery.tick(player, currentWorld, input);
+        lastRecoveryTotalTicks = System.nanoTime() - t0;
+        if (recoveryEpisodes > 0 && lastRecoveryFirstTickNanos == 0 || lastRecoveryTotalTicks > maxRecoveryFirstTickNanos) {
+            maxRecoveryFirstTickNanos = Math.max(maxRecoveryFirstTickNanos, lastRecoveryTotalTicks);
+        }
         lastStatus = recovery.note();
+        lastRecoveryEnvelopeVersion = source.environmentVersion();
+        lastRecoveryChunkLifecycle = source.chunkLifecycleVersion((int) Math.floor(player.getX()),
+                (int) Math.floor(player.getZ()));
         if (out.state() == RecoveryState.RUNNING && out.readyPath() != null) {
             // safe commit: the new path replaces the old execution from the REAL rest state.
             // Clear the recovery episode first so the release below does not record the normal
@@ -272,12 +293,16 @@ public final class FabricNavigationExecution {
         }
         if (out.state() == RecoveryState.AIRBORNE_RECOVERY && !out.releaseInput()) {
             // continuing the already validated landing trajectory: apply the recorded control
-            input.setYaw(player, player.getYaw());
+            // with the trajectory's own yaw (recomputed from the control so turning inputs match
+            // the simulated trajectory)
+            float yaw = out.yawDegrees();
+            input.setYaw(player, yaw);
             input.apply(out.forward(), out.sideways(), out.jump());
         } else if (out.state() == RecoveryState.BRAKING || out.state() == RecoveryState.PLANNING
                 || out.state() == RecoveryState.SNAPSHOT_REFRESH || out.state() == RecoveryState.INVALIDATED
-                || out.state() == RecoveryState.READY_TO_RESUME) {
-            // no original-path input; the real player coasts under vanilla physics while braking
+                || out.state() == RecoveryState.READY_TO_RESUME || out.releaseInput()) {
+            // no old-path input; keep injected input at zero during braking / snapshot / planning
+            // so manual keyboard never leaks back in, while manual takeover is still polled above.
             input.apply(0, 0, false);
         }
         return recovery != null && recovery.isRecovering();
@@ -334,6 +359,19 @@ public final class FabricNavigationExecution {
     }
 
     /** Must be called on world change / disconnect / death: releases input immediately. */
+    /** PHASE-24: real client disconnect/disconnect-request: release input, abort recovery and bump epoch. */
+    public void onDisconnect(String reason) {
+        if (recovery != null) { recovery.onDisconnect(reason); recovery = null; }
+        input.release();
+        if (controller.state() != NavigationExecutionController.State.IDLE)
+            controller.abort(NavigationExecutionController.State.STALE, reason);
+        lastStatus = "disconnected: " + reason;
+        lastRecoveryFailureDetail = reason;
+    }
+
+    public long lastRecoveryTickNanos() { return lastRecoveryTotalTicks; }
+    public long maxRecoveryTickNanos() { return maxRecoveryFirstTickNanos; }
+
     public void release() {
         if (recovery != null) {
             recovery.abort("released");

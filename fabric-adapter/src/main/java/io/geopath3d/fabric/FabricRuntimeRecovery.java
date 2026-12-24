@@ -5,6 +5,7 @@ import io.geopath3d.action.ActionTrajectory;
 import io.geopath3d.action.MotionParameters;
 import io.geopath3d.environment.EnvironmentSnapshot;
 import io.geopath3d.math.Vector3;
+import io.geopath3d.geometry.AABB;
 import io.geopath3d.path.Path;
 import io.geopath3d.path.PathSegment;
 import io.geopath3d.runtime.ChunkCoverage;
@@ -55,11 +56,21 @@ public final class FabricRuntimeRecovery {
     private int recoveryCount, generationStale;
     private long recoveryStartTick = -1, lastRecoveryTicks;
     private long maxRecoveryTicks;
+    private int localBlocksPerSlice = 1024;
+    private long sessionEpoch;
+    private static final java.util.concurrent.atomic.AtomicLong GLOBAL_EPOCH = new java.util.concurrent.atomic.AtomicLong(1);
+    // PHASE-24 metrics
+    private int localSnapshotRestarts;
+    private long localSnapshotDisplacements;
+    private long maxLocalDisplacementScaled;
+    private int lastLocalSliceBlocks;
+    private double maxBrakeStartError;
 
     public FabricRuntimeRecovery(FabricNavigationService service, int maxAttempts, int coalesceTicks) {
         if (service == null) throw new IllegalArgumentException("service required");
         this.service = service;
         this.session = new RecoverySession(maxAttempts, coalesceTicks, 4096, 60);
+        this.session.setLocalBlocksPerSlice(localBlocksPerSlice);
     }
 
     public RecoveryState state() { return session.state(); }
@@ -77,6 +88,25 @@ public final class FabricRuntimeRecovery {
     public ChunkCoverage readyCoverage() { return readyCoverage; }
     public long readyRevision() { return readyRevision; }
     public long requestId() { return requestId; }
+    public String chunkStatus() { return session.chunkStatus(); }
+    public AABB envelopeBounds() { return session.envelopeBounds(); }
+    public int brakeRecomputations() { return session.brakeRecomputations(); }
+    public int airborneRecomputations() { return session.airborneRecomputations(); }
+    public int relatedEnvelopeInvalidations() { return session.relatedEnvelopeInvalidations(); }
+    public int unrelatedEnvelopeChanges() { return session.unrelatedEnvelopeChanges(); }
+    public long trajectoryGeneration() { return session.trajectoryGeneration(); }
+    public int localBlocksPerSlice() { return localBlocksPerSlice; }
+    public void setLocalBlocksPerSlice(int n) {
+        this.localBlocksPerSlice = Math.max(64, n);
+        this.session.setLocalBlocksPerSlice(this.localBlocksPerSlice);
+    }
+    public long sessionEpoch() { return sessionEpoch; }
+    /** Client disconnect / session teardown: invalidate epoch, abort session, cancel futures. */
+    public void onDisconnect(String reason) {
+        GLOBAL_EPOCH.incrementAndGet();
+        sessionEpoch = GLOBAL_EPOCH.get();
+        abort(reason);
+    }
 
     /** Starts a recovery episode for the given invalidation; releases original control input. */
     public void begin(FabricWorldStateSource source, ClientWorld world, String dimension, long requestId,
@@ -131,7 +161,21 @@ public final class FabricRuntimeRecovery {
                 player.getYaw(), manual, world, dimension);
         RecoverySession.Ports ports = new RecoverySession.Ports() {
             @Override public EnvironmentSnapshot localSnapshot(PlayerState p) {
-                return collectLocal(player);
+                // never used by Phase 24 session (bounded local snapshot session used instead)
+                return null;
+            }
+            @Override public RecoverySession.SnapshotSession startLocalSnapshot(int minX, int minY, int minZ,
+                                                                                 int maxX, int maxY, int maxZ) {
+                return startCollect(player, minX, minY, minZ, maxX, maxY, maxZ);
+            }
+            @Override public RegionVersion liveVersionForChunks(java.util.Set<io.geopath3d.runtime.ChunkKey> chunks) {
+                return RegionVersion.captureForChunks(source, world, dimension, chunks);
+            }
+            @Override public WorldStateSource.ChangeRange changesBetween(long sinceEnvironmentVersion) {
+                return source.changesBetween(sinceEnvironmentVersion);
+            }
+            @Override public boolean supportsChangeTracking() {
+                return source.supportsChangeTracking();
             }
             @Override public RecoverySession.SnapshotSession startSnapshot(int minX, int minY, int minZ,
                                                                           int maxX, int maxY, int maxZ) {
@@ -176,18 +220,7 @@ public final class FabricRuntimeRecovery {
                 ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, why);
     }
 
-    private EnvironmentSnapshot collectLocal(ClientPlayerEntity player) {
-        source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
-        PlayerState ps = FabricPlayerStateAdapter.capture(player);
-        int minX = (int) Math.floor(ps.x()) - 6, maxX = (int) Math.floor(ps.x()) + 6;
-        int minZ = (int) Math.floor(ps.z()) - 6, maxZ = (int) Math.floor(ps.z()) + 6;
-        int minY = (int) Math.floor(ps.y()) - 8, maxY = (int) Math.floor(ps.y()) + 6;
-        var svc = new FabricWorldSnapshotService(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096);
-        svc.setPlayerContext(player);
-        for (int i = 0; i < 2000 && !svc.isComplete(); i++) svc.collectSlice(4096);
-        if (!svc.isComplete()) return null;
-        return svc.buildResult().snapshot();
-    }
+
 
     private RecoverySession.SnapshotSession startCollect(ClientPlayerEntity player, int minX, int minY, int minZ,
                                                          int maxX, int maxY, int maxZ) {
@@ -215,6 +248,14 @@ public final class FabricRuntimeRecovery {
         @Override public RegionVersion completedVersion() { return svc.completedVersion(); }
         @Override public long contentRevision() { return svc.contentRevision(); }
         @Override public void cancel() { svc.cancel(); }
+        @Override public long scannedBlocks() { return svc.scannedBlocks(); }
+        @Override public int restartCount() { return svc.restartCount(); }
+        @Override public long versionInconsistencies() { return svc.restartCount(); }
+        @Override public String chunkStatus() {
+            if (svc.inconsistency() != null) return "CHUNK_DATA_INCOMPLETE";
+            if (svc.isComplete()) return "CHUNK_READY";
+            return "CHUNK_RELOADING";
+        }
         @Override public int minX() { return minX; } @Override public int minY() { return minY; }
         @Override public int minZ() { return minZ; } @Override public int maxX() { return maxX; }
         @Override public int maxY() { return maxY; } @Override public int maxZ() { return maxZ; }
@@ -231,11 +272,12 @@ public final class FabricRuntimeRecovery {
         // The adapter's snapshot session owns the collector; extract it through the concrete type.
         FabricWorldSnapshotService svc = snapshotService(snap);
         if (svc == null) return null;
+        final long epoch = GLOBAL_EPOCH.get();
         future = service.submitRequired(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited());
-        future.thenAccept(res -> planResult = res);
+        future.thenAccept(res -> { if (epoch == GLOBAL_EPOCH.get()) planResult = res; });
         return new RecoverySession.PlanHandle() {
-            @Override public boolean done() { return planResult != null; }
-            @Override public boolean usable() { return planResult != null && planResult.usable(); }
+            @Override public boolean done() { return epoch == GLOBAL_EPOCH.get() && planResult != null; }
+            @Override public boolean usable() { return epoch == GLOBAL_EPOCH.get() && planResult != null && planResult.usable(); }
             @Override public Path path() { return planResult == null ? null : planResult.path(); }
             @Override public String note() { return planResult == null ? "" : planResult.note(); }
             @Override public RegionVersion version() { return planResult == null ? null : planResult.regionVersion(); }
@@ -259,6 +301,7 @@ public final class FabricRuntimeRecovery {
         activePlan = null;
         if (activeSnapshot != null) activeSnapshot.cancel();
         activeSnapshot = null;
+        sessionEpoch = GLOBAL_EPOCH.incrementAndGet();
         service.cancelActive();
         lastNote = reason;
     }

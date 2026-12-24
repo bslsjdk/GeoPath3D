@@ -166,6 +166,7 @@ public final class RecoverySession {
     public int localBlocksPerSlice() { return localBlocksPerSlice; }
     public String lastChunkStatus() { return lastChunkStatus; }
     public AABB envelopeBounds() { return envelopeBounds; }
+    public String chunkStatus() { return chunkStatus; }
     public java.util.Set<ChunkKey> envelopeChunks() { return envelopeChunks; }
     public long trajectoryGeneration() { return trajectoryGeneration; }
     public long lastEnvelopeVersion() { return lastEnvelopeVersion; }

@@ -93,7 +93,7 @@ public final class Phase25DynamicBenchmark {
                 var checker = new ActionMotionChecker(new io.geopath3d.environment.CollisionWorld(snap), profile, true);
                 var cfg = new TemporalActionPlanner.Config(
                         entities == 0 ? TemporalActionPlanner.Mode.ASTAR : TemporalActionPlanner.Mode.DIJKSTRA,
-                        entities == 0 ? 6000 : (entities == 1 ? 6000 : 2500), 40, 5, 0.2, true);
+                        entities == 0 ? 6000 : (entities == 1 ? 6000 : 4000), 40, 5, 0.2, true);
                 var planner = new TemporalActionPlanner(checker, profile, snap, cfg);
                 List<DynamicObstacle> obs = obstacles(entities, 100 + i);
                 long t0 = System.nanoTime();

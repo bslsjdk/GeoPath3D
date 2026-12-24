@@ -252,6 +252,9 @@ public final class FabricRuntimeRecovery {
         return new FabricSnapshotSession(svc, minX, minY, minZ, maxX, maxY, maxZ);
     }
 
+    /** PHASE-24 per-tick slice timing sampler (nanos), only recorded on client thread. */
+    public static final List<Long> SLICE_NANOS = new ArrayList<>();
+
     /** Snapshot session backed by a FabricWorldSnapshotService (client thread). */
     private static final class FabricSnapshotSession implements RecoverySession.SnapshotSession, SnapshotHolder {
         final FabricWorldSnapshotService svc;
@@ -262,7 +265,15 @@ public final class FabricRuntimeRecovery {
             this.minX = minX; this.minY = minY; this.minZ = minZ;
             this.maxX = maxX; this.maxY = maxY; this.maxZ = maxZ;
         }
-        @Override public boolean collectSlice(int blocks) { return svc.collectSlice(blocks); }
+        @Override public boolean collectSlice(int blocks) {
+            long t0 = System.nanoTime();
+            boolean done = svc.collectSlice(Math.min(blocks, 1024));
+            synchronized (SLICE_NANOS) {
+                SLICE_NANOS.add(System.nanoTime() - t0);
+                if (SLICE_NANOS.size() > 50000) SLICE_NANOS.remove(0);
+            }
+            return done;
+        }
         @Override public boolean isComplete() { return svc.isComplete(); }
         @Override public String inconsistency() { return svc.inconsistency(); }
         @Override public EnvironmentSnapshot snapshot() { return svc.buildResult().snapshot(); }

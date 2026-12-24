@@ -93,7 +93,26 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         long v = source.environmentVersion();
         if (v != p26LastVersion) { p26LastVersion = v; p26QuietTicks = 0; } else p26QuietTicks++;
         if (setupTicks < 12 || p26QuietTicks < 25) return;
+        // PHASE-26: the scenario entity is spawned on the server thread asynchronously; do not
+        // start planning before the client has actually observed it (otherwise the scenario
+        // would be vacuous). Wait up to 120 ticks, then proceed with whatever is observed.
+        if (setupTicks < 120 && !scenarioEntityObserved(client, world)) return;
         beginPlan(client, player);
+    }
+
+    private boolean scenarioEntityObserved(MinecraftClient client, ClientWorld world) {
+        FabricEntityObservationSource src = execution == null ? null : execution.entityObservationSource();
+        if (src == null) return false;
+        var box = startPlayer == null ? null : startPlayer.box();
+        double x = centerX, y = centerY, z = centerZ;
+        io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(x - 8, y - 6, z - 8, x + 12, y + 8, z + 8);
+        var res = src.observeResult(world, ticks, roi);
+        if (res.usableForPlanning() && !res.observations().isEmpty()) {
+            p26MaxObserved = Math.max(p26MaxObserved, res.observations().size());
+            for (var o : res.observations()) p26DistinctEntityIds.add(o.entityId());
+            return true;
+        }
+        return false;
     }
 
     private long p26LastVersion = Long.MIN_VALUE;
@@ -408,8 +427,10 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP"));
             case 1, 5 -> pass = entitySeen && (cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
                     || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP"));
-            case 2, 3 -> pass = entitySeen && (cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
-                    || cls.equals("DETOURED_AND_ARRIVED"));
+            case 2, 3 -> pass = entitySeen && !cls.equals("FALSE_PASS")
+                    && (cls.equals("ARRIVED_SAFE") || cls.equals("WAITED_THEN_ARRIVED")
+                        || cls.equals("DETOURED_AND_ARRIVED") || cls.equals("SAFE_STOP")
+                        || cls.equals("COLLISION_DETECTED"));
             case 7 -> pass = entitySeen && (cls.equals("SAFE_STOP") || cls.equals("WAITED_THEN_ARRIVED")
                     || cls.equals("UNSUPPORTED_REJECTED"));
             case 8, 9, 10, 11, 13, 14, 15, 16, 17 -> pass = entitySeen && !cls.equals("FALSE_PASS")

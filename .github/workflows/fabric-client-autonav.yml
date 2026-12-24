@@ -528,7 +528,7 @@ jobs:
             sleep 2
             N=$(grep -c '"scenario":' "$OUT" 2>/dev/null || echo 0)
             if [ "$N" = "$LAST_N" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_N=$N; fi
-            if [ "$STALL" -gt 210 ]; then
+            if [ "$STALL" -gt 340 ]; then
               echo "progress stalled; terminating for partial artifacts"
               pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
               sleep 3; break

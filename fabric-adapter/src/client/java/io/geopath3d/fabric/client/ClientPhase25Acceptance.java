@@ -67,7 +67,7 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
     @Override protected boolean isEnabled() { return enabled(); }
     @Override protected String outPath() { return System.getProperty("geopath3d.phase25.out", "phase25.json"); }
 
-    private final List<ZombieEntity> spawned = new ArrayList<>();
+    private final java.util.concurrent.ConcurrentLinkedQueue<ZombieEntity> spawned = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final List<BlockPos> floorIce = new ArrayList<>();
     private int execTicks, planAttempts;
     private int epBefore, resBefore, failCountBefore;

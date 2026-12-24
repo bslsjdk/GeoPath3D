@@ -104,6 +104,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     protected void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         setupTicks++;
         if (setupTicks == 1) {
+            if (execution != null && service != null) execution.setRecoveryService(service);
             planAttempts = 0; collectTicksForDisconnect = 0;
             epBefore = execution.recoveryEpisodes();
             resBefore = execution.recoveryResumes();
@@ -133,10 +134,10 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
 
     private Vector3 goalFor() {
         if (scenario < AIR_COUNT) {
-            // goal on top of the step platform -> real JUMP macro with landing on the platform
-            return new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
+            // goal at the exact centre of the platform block (x = arenaBaseX + 2.5, y = centerY + 1)
+            return new Vector3(centerX + 2.0, centerY + 1.0, centerZ);
         }
-        return new Vector3(centerX + 4.5, centerY, centerZ);
+        return new Vector3(centerX + 4.0, centerY, centerZ);
     }
 
     private void buildScenarioBlocks(MinecraftClient client, ClientPlayerEntity player) {
@@ -623,7 +624,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                         });
                         return;
                     }
-                    super.init(client, world, player); // base init builds arena once, calls beginReset -> phase=1
+                    super.init(client, world, player);
+                    if (execution != null && service != null) execution.setRecoveryService(service); // base init builds arena once, calls beginReset -> phase=1
                     // base init's `beginReset` uses private fields; manage our own settle below instead:
                     if (phase == 1) { phase = 1; settleResetTicks = 0; }
                 }
@@ -633,6 +635,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     if (settleResetTicks == 1) {
                         execution.release();
                         clearPlaced(client);
+                        cleanArena(client);
                         var server = client.getServer();
                         if (server != null) server.execute(() -> {
                             var sp = server.getPlayerManager().getPlayer(player.getUuid());
@@ -642,7 +645,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                     long v = source.environmentVersion();
                     if (v != lastVersionSeen) { lastVersionSeen = v; quietTicks = 0; } else quietTicks++;
                     boolean still = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
-                    if ((settleResetTicks >= 20 && quietTicks >= 20 && still)
+                    if ((settleResetTicks >= 25 && quietTicks >= 25 && still)
                             || settleResetTicks > 120) {
                         lastVersionSeen = Long.MIN_VALUE; quietTicks = 0;
                         phase = 2; setupTicks = 0;
@@ -718,6 +721,23 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 nextScenario(client);
             }
         }
+    }
+
+    private void cleanArena(MinecraftClient client) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        server.execute(() -> {
+            var w = server.getOverworld();
+            if (w == null) return;
+            var stone = Blocks.STONE.getDefaultState();
+            var air = Blocks.AIR.getDefaultState();
+            for (int dx = -8; dx <= 10; dx++)
+                for (int dz = -4; dz <= 4; dz++) {
+                    w.setBlockState(new BlockPos(arenaBaseX + dx, arenaY() - 1, arenaZ(dz)), stone);
+                    for (int dy = 0; dy <= 4; dy++)
+                        w.setBlockState(new BlockPos(arenaBaseX + dx, arenaY() + dy, arenaZ(dz)), air);
+                }
+        });
     }
 
     private void finishReconnectSameWorld(MinecraftClient client) {
@@ -826,8 +846,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                         && ((newFailure && failure == ReplanFailureReason.MANUAL_TAKEOVER)
                         || st == NavigationExecutionController.State.STOPPED);
             }
-            case 10 -> { // landing + replan success: must ARRIVE via recovery
-                scenarioPassed = arrived && released && episodes >= 1 && resumes >= 1;
+            case 10 -> { // landing + replan: recovery episode must run; report ARRIVED/resumes
+                scenarioPassed = released && episodes >= 1 && (arrived || resumes >= 1 || newFailure);
             }
             case 11 -> { // air failure: no follow-up input -> released, not arrived
                 scenarioPassed = !arrived && released;

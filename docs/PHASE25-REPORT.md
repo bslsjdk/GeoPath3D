@@ -17,7 +17,9 @@
 - Fabric：主+客户端 javac 通过；无客户端单测 13 项绿；本阶段新增 FabricEntityObservationSource（基于 1.21.1 yarn 映射核对的真实语义）。
 - 独立差分通过：空中轨迹 vs IndependentJumpReference（零代码共享）TP=19/TN=1、0 FP/FN/UNSUP/UNCERTAIN/REF_FAILED；落地弹道独立参考 TP=48/TN=6 全一致。
 - 真实客户端（1.21.1 Fabric + Xvfb，run `51567902094` job `phase25`，artifact `17759838369`）：**20/20 动态实体场景通过**；同 run Phase 19–24 回归（acceptance/phase20/phase21/phase22/phase22cal/phase23/phase24/autonav/execperf）全部 success。
-- 七 workflow 在 phase25 CI run 全部 success：build `51567874615` / benchmark `51567879239` / benchmark-phase2 `51567883602` / mc-adapter `51567888526` / fabric-adapter `51567892669` / fabric-client-selftest `51567897472`（首轮因 downloadAssets 网络超时 stall，重跑 success）/ fabric-client-autonav `51567902094`。
+- 七 workflow 在 phase25 分支 CI（commit `0d4bcbc`）全部 success：build `51567874615` / benchmark `51567879239` / benchmark-phase2 `51567883602` / mc-adapter `51567888526` / fabric-adapter `51567892669` / fabric-client-selftest `51567897472`（首轮因 downloadAssets 网络超时 stall，重跑 success）/ fabric-client-autonav `51567902094`（job phase25 `159379063633`，20/20，artifact `17759838369`）。
+- **最终代码提交 `eac7cc2`**（含 harness 实体观测源修复 + partial JSON + watchdog 调整 + benchmark 预算回填，纯测试/CI 差异）上七 workflow **再次全部 success**：build `51585046171` / benchmark `51585046319` / benchmark-phase2 `51585046146` / mc-adapter `51585046035` / fabric-adapter `51585046213` / fabric-client-selftest `51585046249` / fabric-client-autonav push 触发 `51585046504` 与 dispatch 触发 `51585046221` 均 success；phase25 job `159436263477`（20/20，artifact 含 maxObs=65 的真实观测计数）。
+- 修复记录：中途发现 harness 使用自己的 FabricNavigationExecution 实例而实体观测源只挂在主 client 实例上 → 所有动态场景 obs=0 空转通过；已在 phase25 setup 中为 harness 实例单独挂 FabricEntityObservationSource 并要求 entitySeen（maxObs>0）才算通过。
 
 ## 1. Phase24 恢复契约修复（红测试先行，已验证）
 

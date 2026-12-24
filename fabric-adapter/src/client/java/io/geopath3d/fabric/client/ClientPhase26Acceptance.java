@@ -241,7 +241,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     PlayerState now = FabricPlayerStateAdapter.capture(client.player);
                     RegionVersion live = service.currentRegionVersion(collection);
                     var accepted = service.acceptResult(res, client.world, now, live,
-                            String.valueOf(client.world.getRegistryKey()));
+                            String.valueOf(client.world.getRegistryKey()),
+                            io.geopath3d.runtime.DynamicRevision.current());
                     event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
                     // PHASE-26: planning-time observation counts toward this scenario's entity
                     // evidence (a rejected plan is still proof the entity was observed).
@@ -277,7 +278,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         return;
                     }
                     boolean ok = execution.start(client.player, accepted.path(), accepted.requestId(),
-                            source, live, collection.coverage(), collection.contentRevision());
+                            source, live, collection.coverage(), collection.contentRevision(),
+                            accepted.timedPath(), accepted.dynamicRevision());
                     event("start=" + ok + " " + execution.status());
                     if (!ok) { failScenario(client, "start-rejected"); return; }
                     p26ExecTicks = 0;

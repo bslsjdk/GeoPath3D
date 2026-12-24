@@ -13,6 +13,7 @@ import io.geopath3d.runtime.NavigationCoordinator;
 import io.geopath3d.runtime.PlayerState;
 import io.geopath3d.runtime.RecoverySession;
 import io.geopath3d.runtime.RecoveryState;
+import io.geopath3d.runtime.TimedPath;
 import io.geopath3d.runtime.RegionVersion;
 import io.geopath3d.runtime.ReplanFailureReason;
 import io.geopath3d.runtime.WorldStateSource;
@@ -364,6 +365,8 @@ public final class FabricRuntimeRecovery {
             @Override public Path path() { return planResult == null ? null : planResult.path(); }
             @Override public String note() { return planResult == null ? "" : planResult.note(); }
             @Override public RegionVersion version() { return planResult == null ? null : planResult.regionVersion(); }
+            @Override public TimedPath timedPath() { return planResult == null ? null : planResult.timedPath(); }
+            @Override public long dynamicRevision() { return planResult == null ? -1 : planResult.dynamicRevision(); }
             @Override public long revision() { return planResult == null ? 0 : planResult.snapshotRevision(); }
             @Override public void cancel() { service.cancelActive(); }
         };

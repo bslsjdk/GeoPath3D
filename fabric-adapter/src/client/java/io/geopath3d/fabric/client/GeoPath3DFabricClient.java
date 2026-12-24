@@ -224,6 +224,9 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     }
 
     private void onClientTick(MinecraftClient client) {
+        // PHASE-27: advance the single absolute client tick clock once per END_CLIENT_TICK;
+        // observations, plans, recovery and execution all read the same tick axis.
+        io.geopath3d.runtime.TickClock.advance();
         selfTest.tick(client);
         autoNav.tick(client);
         acceptance.tick(client);
@@ -301,7 +304,8 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
                 PlayerState now = FabricPlayerStateAdapter.capture(client.player);
                 RegionVersion live = service.currentRegionVersion(doneCollection);
                 var accepted = service.acceptResult(res, client.world, now, live,
-                        String.valueOf(client.world.getRegistryKey()));
+                        String.valueOf(client.world.getRegistryKey()),
+                        io.geopath3d.runtime.DynamicRevision.current());
                 PathRenderer.accept(accepted, now, doneCollection);
                 if (accepted != null && accepted.usable() && accepted.requestId() == reqId) {
                     lastAcceptedRequest = accepted.requestId();
@@ -311,7 +315,8 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
                     send(client, "path USABLE; " + (autoWalkEnabled ? "starting auto-walk" : "observation only (use /geopath auto on to walk)"));
                     if (autoWalkEnabled) {
                         boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
-                                source, live, lastAcceptedCoverage, lastAcceptedContentRevision);
+                                source, live, lastAcceptedCoverage, lastAcceptedContentRevision,
+                                accepted.timedPath(), accepted.dynamicRevision());
                         if (!started) {
                             send(client, "auto-walk rejected: " + execution.status());
                         }

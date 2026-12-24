@@ -51,6 +51,13 @@ public final class FabricNavigationExecution {
     private boolean pausedNeedsRevalidate;
     private String lastStatus = "idle";
     private int ticks;
+    private int execTicksSinceStart;
+    // PHASE-27: schedule + dynamic revision the accepted plan was validated against
+    private io.geopath3d.runtime.TimedPath plannedTimedPath;
+    private long plannedDynamicRevision = -1;
+    private long executionStartTick = -1;
+    public io.geopath3d.runtime.TimedPath plannedTimedPath() { return plannedTimedPath; }
+    public long executionStartTick() { return executionStartTick; }
     // PHASE-23: runtime recovery after a valid invalidation (brake / airborne / replan)
     private FabricRuntimeRecovery recovery;
     private FabricNavigationService recoveryService;
@@ -155,7 +162,6 @@ public final class FabricNavigationExecution {
         if (player == null || path == null || source == null || regionVersion == null || coverage == null)
             throw new IllegalArgumentException("player, path, source, version and coverage required");
         release();
-        acceptedDynamicRevision = lastEntityRevision;
         if (path.validationStatus() != Path.ValidationStatus.VALID) {
             lastStatus = "rejected: path not validated";
             return false;
@@ -169,6 +175,18 @@ public final class FabricNavigationExecution {
             lastStatus = "rejected: path revision mismatch";
             return false;
         }
+        // PHASE-27: the plan's schedule and dynamic revision must still be valid at start time.
+        if (plannedTimedPath != null || plannedDynamicRevision >= 0) {
+            var gate = io.geopath3d.runtime.PlanScheduleGate.validate(plannedTimedPath,
+                    io.geopath3d.runtime.TickClock.current(), plannedDynamicRevision,
+                    lastEntityRevision, 3);
+            if (!gate.accepted()) {
+                lastStatus = "rejected: " + gate.reason();
+                lastDynamicRisk = gate.reason();
+                return false;
+            }
+        }
+        acceptedDynamicRevision = plannedDynamicRevision >= 0 ? plannedDynamicRevision : lastEntityRevision;
         epochDisconnected = false;
         this.source = source;
         this.world = source.world();
@@ -181,7 +199,12 @@ public final class FabricNavigationExecution {
         RegionVersion scoped = regionVersion.subset(pathChunks);
         this.startVersion = scoped;
         this.requestId = requestId;
-        this.ticks = 0;
+        // PHASE-27: execution/observation/planning share the single absolute client TickClock.
+        // Resetting a local counter to 0 here used to break the schedule relationship
+        // t_actionStart = t_plannedStart + sum(d_i + w_i) and observation tick alignment.
+        this.execTicksSinceStart = 0;
+        this.ticks = (int) io.geopath3d.runtime.TickClock.current();
+        this.executionStartTick = this.ticks;
         this.pausedNeedsRevalidate = false;
         try {
             controller.start(new NavigationExecutionController.ExecutionHandle(requestId, path,
@@ -194,6 +217,20 @@ public final class FabricNavigationExecution {
         }
         lastStatus = "started";
         return true;
+    }
+
+    /**
+     * PHASE-27: start with the plan's timed schedule and the dynamic revision it was validated
+     * against. The schedule gate (missed plan start, changed dynamic revision) runs before any
+     * control is issued; a rejected plan leaves input released.
+     */
+    public boolean start(ClientPlayerEntity player, Path path, long requestId,
+                         FabricWorldStateSource source, RegionVersion regionVersion,
+                         ChunkCoverage coverage, long snapshotRevision,
+                         io.geopath3d.runtime.TimedPath timedPath, long dynamicRevision) {
+        this.plannedTimedPath = timedPath;
+        this.plannedDynamicRevision = dynamicRevision;
+        return start(player, path, requestId, source, regionVersion, coverage, snapshotRevision);
     }
 
     /** Client thread: one control tick. Returns true while execution is active. */
@@ -228,7 +265,9 @@ public final class FabricNavigationExecution {
             abort(NavigationExecutionController.State.STALE, "world gone or changed");
             return false;
         }
-        ticks++;
+        // PHASE-27: absolute client tick from the shared clock (advanced once per END_CLIENT_TICK)
+        ticks = (int) io.geopath3d.runtime.TickClock.current();
+        execTicksSinceStart++;
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
         // PHASE-25: observe dynamic entities in the corridor region each tick (client thread);
         // material changes bump the global DynamicRevision so recovery/envelope gates react.
@@ -396,7 +435,8 @@ public final class FabricNavigationExecution {
             try {
                 release();
                 boolean started = start(player, out.readyPath(), requestId, source,
-                        out.version(), out.coverage(), out.revision());
+                        out.version(), out.coverage(), out.revision(),
+                        out.timedPath(), out.dynamicRevision());
                 if (!started) {
                     recoveryFailureCount++;
         lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
@@ -514,6 +554,9 @@ public final class FabricNavigationExecution {
     public long maxRecoveryTickNanos() { return maxRecoveryFirstTickNanos; }
 
     public void release() {
+        plannedTimedPath = null;
+        plannedDynamicRevision = -1;
+        executionStartTick = -1;
         if (recovery != null) {
             recovery.abort("released");
             lastRecoveryFailure = recovery.failure();

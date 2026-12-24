@@ -94,6 +94,12 @@ public final class TemporalActionPlanner {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
         support = new SupportModel(world, world.defaultPolicy());
+        // PHASE-26: a macro rest start requires real ground support; an unsupported start must
+        // never become a WAIT source or a goal-equal shortcut.
+        if (profile.requiresGroundSupport() && !support.isSupported(profile, start)) {
+            return new Result(null, -1, false, "start position lacks ground support",
+                    new Stats(0, 0, 0, 0, 0, 0, 0, 0));
+        }
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(n -> f(n, goal)));
         Map<Key, Double> best = new HashMap<>();
         Node startNode = new Node(new Key(start, startTick), 0, null, null, 0);
@@ -177,6 +183,20 @@ public final class TemporalActionPlanner {
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                             best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count()));
         }
+        // PHASE-26: goal already at the start position (no action needed): a zero-segment path
+        // at the start position; callers that require movement check waypoints.size() >= 2.
+        if (goalNode.parent == null) {
+            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
+            var vr0 = new PathValidator(world).validate(rest);
+            if (!vr0.valid()) {
+                return new Result(null, -1, false, "start failed static validation",
+                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                                best.keySet().size(), 1));
+            }
+            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), 1));
+        }
         // reconstruct
         List<PathSegment> segs = new ArrayList<>();
         List<Vector3> pts = new ArrayList<>();
@@ -209,7 +229,27 @@ public final class TemporalActionPlanner {
         var r0 = world.testCollision(body, Transform3D.translation(pos));
         if (!r0.supported() || world.defaultPolicy().isCollision(r0.state())) return "start blocked";
         for (DynamicObstacle ob : obstacles) {
-            if (ob.validTo() < fromTick || ob.validFrom() > fromTick + waitTicks) continue; // irrelevant
+            if (ob.validTo() < fromTick) {
+                // PHASE-26: expired prediction is not "safe"; last-known inflated volume is risk
+                try {
+                    long hi = (long) Math.floor(ob.validTo());
+                    if (hi < (long) Math.ceil(ob.validFrom())) hi = (long) Math.ceil(ob.validFrom());
+                    AABB last = ob.shape().worldBounds(ob.transformAt(hi));
+                    double err = ob.errorAt(hi);
+                    if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
+                    if (last != null && Double.isFinite(err)) {
+                        AABB inflated = new AABB(
+                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
+                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
+                        if (body.worldBounds(Transform3D.translation(pos)).intersects(inflated))
+                            return "obstacle prediction expired at wait position";
+                    }
+                } catch (RuntimeException ex) {
+                    return "obstacle expired and bounds unknown";
+                }
+                continue;
+            }
+            if (ob.validFrom() > fromTick + waitTicks) continue; // irrelevant
             // check every tick of the wait against the obstacle's swept bounds (conservative):
             AABB obBounds;
             try { obBounds = ob.boundsOver(fromTick, fromTick + waitTicks); }
@@ -239,12 +279,37 @@ public final class TemporalActionPlanner {
             trajBounds = trajBounds == null ? b : trajBounds.union(b);
         }
         List<DynamicObstacle> relevant = new ArrayList<>();
+        long actionEnd = startTick + action.ticks();
         for (DynamicObstacle ob : obstacles) {
-            // relevant only when the obstacle's window overlaps the action interval
-            if (ob.validTo() < startTick || ob.validFrom() > startTick + action.ticks()) continue;
+            // PHASE-26: an EXPIRED prediction is never extrapolated into "safe". If the obstacle's
+            // window ended before the action, its last-known volume (inflated by its error bound)
+            // remains a risk region: we cannot prove the entity left. Only obstacles whose
+            // last-known volume does not intersect the trajectory are skipped.
+            if (ob.validTo() < startTick) {
+                try {
+                    // last-known volume = the obstacle's pose at the END of its validity window
+                    // (not the sweep over its whole history, which would wrongly keep a moving
+                    // entity blocking every place it ever visited).
+                    long hi = (long) Math.floor(ob.validTo());
+                    if (hi < (long) Math.ceil(ob.validFrom())) hi = (long) Math.ceil(ob.validFrom());
+                    AABB last = ob.shape().worldBounds(ob.transformAt(hi));
+                    double err = ob.errorAt(hi);
+                    if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
+                    if (last != null && Double.isFinite(err)) {
+                        AABB inflated = new AABB(
+                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
+                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
+                        if (inflated.intersects(trajBounds)) return "obstacle prediction expired before action";
+                    }
+                } catch (RuntimeException ex) {
+                    return "obstacle expired and bounds unknown";
+                }
+                continue;
+            }
+            if (ob.validFrom() > actionEnd) continue; // not yet relevant
             try {
                 AABB obB = ob.boundsOver(Math.max(ob.validFrom(), startTick),
-                        Math.min(ob.validTo(), startTick + action.ticks()));
+                        Math.min(ob.validTo(), actionEnd));
                 if (obB != null && !obB.intersects(trajBounds)) continue; // spatially irrelevant
             } catch (RuntimeException ignored) { }
             relevant.add(ob);

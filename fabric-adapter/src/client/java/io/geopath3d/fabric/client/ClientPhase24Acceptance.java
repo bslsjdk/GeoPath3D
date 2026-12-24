@@ -95,6 +95,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
     private final List<FabricRuntimeRecovery.TraceRow> capturedTraces = new ArrayList<>();
     private String traceSummary = "";
     private boolean jumpStarted;
+    private boolean manualTakeoverLogged;
     private int setupPhaseTicks;
     private Path initialPath;
     private int scenarioBaseY;
@@ -187,6 +188,16 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 if (w == null) return;
                 var stone = Blocks.STONE.getDefaultState();
                 for (BlockPos pos : copy) w.setBlockState(pos, stone);
+            });
+        }
+        if (client.getServer() != null && !removedBlocks.isEmpty()) {
+            var server = client.getServer();
+            List<BlockPos> copy = new ArrayList<>(removedBlocks);
+            removedBlocks.clear();
+            server.execute(() -> {
+                var w = server.getOverworld();
+                if (w == null) return;
+                for (BlockPos pos : copy) w.setBlockState(pos, Blocks.STONE.getDefaultState());
             });
         }
         super.clearPlaced(client);
@@ -288,6 +299,13 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
 
         // collect traces from active recovery on the fly? traces are published at recovery end;
         // also capture from lastRecoveryTrace after terminal or resume
+        if (execution.state() == NavigationExecutionController.State.STALE && !recovering
+                && execution.recoveryEpisodes() - epBefore == 0 && !manualTakeoverLogged) {
+            manualTakeoverLogged = true;
+            event("STALE without recovery episode: status=" + execution.status()
+                    + " inputActive=" + execution.inputAdapter().isActive()
+                    + " autoJumpBefore=" + client.options.getAutoJump().getValue());
+        }
         if (!active) evaluateEnd(client);
     }
 
@@ -304,6 +322,19 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 event("outside-corridor block placed while airborne at y=" + round(player.getY()));
             }
             return;
+        }
+        // If the jump already landed before injection, trigger on landing platform immediately so recovery still runs
+        if (!injected1 && player.isOnGround() && player.getY() >= centerY + 0.95 && execTicks < 300) {
+            injected1 = true;
+            int fx = (int) Math.floor(player.getX()), fz = (int) Math.floor(player.getZ());
+            replaceFloor(client, fx, fz, Blocks.PACKED_ICE.getDefaultState());
+            if (scenario == 11) {
+                // remove support around the player for explicit failure
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dz = -1; dz <= 1; dz++)
+                        removeBlock(client, fx + dx, (int) Math.floor(player.getY()) - 1, fz + dz);
+            }
+            event("landed before mid-air hook; injected change at feet to trigger recovery");
         }
         // Inject world change while the player is genuinely airborne
         if (!injected1 && jumpAirborne(player) && execTicks >= 2) {
@@ -333,7 +364,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                             removeBlock(client, arenaX(dx), arenaY() - 1, arenaZ(dz));
                         }
                 }
-                case 5, 6, 7 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
+                case 5, 6, 7, 10 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 case 8 -> {
                     // Remove the floor ahead and sideways around the landing zone so no supported
                     // rest surface exists under the arc (walls remain at dz=±2, player falls into pit).
@@ -534,10 +565,13 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         }
     }
 
+    private final List<BlockPos> removedBlocks = new ArrayList<>();
+
     private void removeBlock(MinecraftClient client, int x, int y, int z) {
         if (client.getServer() == null) return;
         var server = client.getServer();
         BlockPos pos = new BlockPos(x, y, z);
+        removedBlocks.add(pos);
         server.execute(() -> {
             var w = server.getOverworld();
             if (w != null) w.setBlockState(pos, Blocks.AIR.getDefaultState());
@@ -709,7 +743,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             java.nio.file.Files.writeString(java.nio.file.Path.of(tp), tb.toString(),
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         } catch (Throwable ignored) { }
-        String metrics = " episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
+        String metrics = " status=\"" + escape(execution.status()) + "\" episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
                 + " failDetail=" + execution.lastRecoveryFailureDetail()
                 + " recoveryTicks=" + recoveryObservedTicks + " traceRows=" + tr.size()
                 + " generations=" + distinctGen + " genRows=[" + perGen + "]"

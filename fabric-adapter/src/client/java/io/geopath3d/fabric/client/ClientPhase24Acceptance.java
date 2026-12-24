@@ -3,6 +3,7 @@ package io.geopath3d.fabric.client;
 import io.geopath3d.action.Action;
 import io.geopath3d.action.ActionKind;
 import io.geopath3d.fabric.FabricNavigationExecution;
+import io.geopath3d.fabric.FabricNavigationService;
 import io.geopath3d.fabric.FabricPlayerStateAdapter;
 import io.geopath3d.fabric.FabricRuntimeRecovery;
 import io.geopath3d.math.Vector3;

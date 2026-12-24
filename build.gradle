@@ -53,6 +53,15 @@ tasks.register('benchmarkPhase22', JavaExec) {
     jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
 }
 
+tasks.register('benchmarkPhase26', JavaExec) {
+    group = 'verification'
+    description = 'Run PHASE-26 dynamic planning benchmark (A*/Dijkstra separate, 100 measured samples per cell).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Phase26DynamicBenchmark'
+    args = ['reports/benchmark/phase26']
+    jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
+}
+
 tasks.register('benchmarkPhase25', JavaExec) {
     group = 'verification'
     description = 'Run PHASE-25 dynamic planning benchmark (5 warmup + 30 measured per entity count).'

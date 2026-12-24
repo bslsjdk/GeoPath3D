@@ -24,6 +24,8 @@ jobs:
         run: ./gradlew benchmarkPhase23 --no-daemon
       - name: Run phase-25 dynamic planning benchmark
         run: ./gradlew benchmarkPhase25 --no-daemon
+      - name: Run phase-26 dynamic planning benchmark
+        run: ./gradlew benchmarkPhase26 --no-daemon
       - name: Collect environment
         run: |
           {

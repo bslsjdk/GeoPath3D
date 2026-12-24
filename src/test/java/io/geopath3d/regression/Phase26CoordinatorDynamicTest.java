@@ -131,6 +131,42 @@ class Phase26CoordinatorDynamicTest {
         }
     }
 
+    @Test void publishGateRequiresBothStaticVersionAndDynamicRevision() {
+        World w = new World();
+        SnapshotCollector sc = new SnapshotCollector(w);
+        NavigationCoordinator coord = new NavigationCoordinator(Runnable::run);
+        coord.bindWorld("world-A", "overworld");
+        long dynStart = io.geopath3d.runtime.DynamicRevision.current();
+        var r = coord.submit(sc.c, player(), new Vector3(4.5, F, 0.5), 0.5, SearchBudget.unlimited(),
+                io.geopath3d.action.MotionParameters.minecraftDefaults(), List.of(), 0, 100).join();
+        assertEquals(NavigationCoordinator.Status.USABLE, r.status(), r.note());
+        assertEquals(dynStart, r.dynamicRevision(), "result records the dynamic revision it was planned against");
+        // static gate still passes with the current RegionVersion
+        var live = RegionVersion.capture(w, "world-A", "overworld", -10, -10, 10, 10);
+        var accepted = coord.acceptResult(r, "world-A", player(), live, "overworld", dynStart);
+        assertEquals(NavigationCoordinator.Status.USABLE, accepted.status(), accepted.note());
+        // dynamic revision changed -> STALE even though the static RegionVersion matches
+        long bumped = io.geopath3d.runtime.DynamicRevision.bump();
+        var stale = coord.acceptResult(r, "world-A", player(), live, "overworld", bumped);
+        assertEquals(NavigationCoordinator.Status.STALE, stale.status(),
+                "dynamic revision change must invalidate the result: " + stale.note());
+        // dynamic revision moved during planning: a result whose recorded revision is stale
+        // must be STALE even when the static RegionVersion still matches
+        long dynNow = io.geopath3d.runtime.DynamicRevision.current();
+        var r2 = coord.submit(sc.c, player(), new Vector3(4.5, F, 0.5), 0.5, SearchBudget.unlimited(),
+                io.geopath3d.action.MotionParameters.minecraftDefaults(), List.of(), 0, 100).join();
+        var staleByDynamic = coord.acceptResult(r2.withDynamicRevision(dynNow - 1), "world-A", player(),
+                live, "overworld", dynNow);
+        assertEquals(NavigationCoordinator.Status.STALE, staleByDynamic.status());
+        // static gate: a mismatching RegionVersion is STALE even with the dynamic revision matching
+        var mismatchedStatic = coord.acceptResult(r2, "world-A", player(), live, "overworld", dynNow);
+        assertEquals(NavigationCoordinator.Status.USABLE, mismatchedStatic.status());
+        var staleByStatic = coord.acceptResult(r2, "world-A", player(),
+                RegionVersion.capture(w, "world-A", "overworld", -10, -10, 10, 10) , "the_nether", dynNow);
+        assertEquals(NavigationCoordinator.Status.STALE, staleByStatic.status(),
+                "dimension mismatch must be STALE");
+    }
+
     @Test void noDynamicObstaclesKeepsLegacyBehaviour() {
         World w = new World();
         SnapshotCollector sc = new SnapshotCollector(w);

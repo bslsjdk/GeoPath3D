@@ -49,14 +49,25 @@ public final class NavigationCoordinator {
     public record Result(long requestId, Status status, Path path, String note,
                          long snapshotRevision, long expandedNodes, long elapsedNanos,
                          boolean geometryValid, boolean coverageComplete,
-                         RegionVersion regionVersion) {
+                         RegionVersion regionVersion, long dynamicRevision) {
         public Result(long requestId, Status status, Path path, String note,
                       long snapshotRevision, long expandedNodes, long elapsedNanos,
                       boolean geometryValid, boolean coverageComplete) {
             this(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
-                    geometryValid, coverageComplete, null);
+                    geometryValid, coverageComplete, null, -1);
+        }
+        public Result(long requestId, Status status, Path path, String note,
+                      long snapshotRevision, long expandedNodes, long elapsedNanos,
+                      boolean geometryValid, boolean coverageComplete,
+                      RegionVersion regionVersion) {
+            this(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
+                    geometryValid, coverageComplete, regionVersion, -1);
         }
         public boolean usable() { return status == Status.USABLE; }
+        public Result withDynamicRevision(long revision) {
+            return new Result(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
+                    geometryValid, coverageComplete, regionVersion, revision);
+        }
     }
 
     private final Executor executor;
@@ -215,6 +226,7 @@ public final class NavigationCoordinator {
                 motion != null && env.hasSurfaceProperties());
         Object worldToken = collected.worldToken();
         long revision = snap.revision();
+        long dynRevAtStart = DynamicRevision.current();
         return CompletableFuture.supplyAsync(() -> {
             if (token.isCancelled()) return new Result(id, Status.CANCELLED, null, "cancelled", revision, 0, 0, false, false, versionToken);
             long t0 = System.nanoTime();
@@ -238,10 +250,17 @@ public final class NavigationCoordinator {
             PathValidator validator = new PathValidator(world, new io.geopath3d.collision.ContinuousCollisionDetector(), ContactPolicy.ALLOW_TOUCHING);
             ValidationResult vr = validator.validate(path);
             boolean ok = vr.valid() && cov;
+            // PHASE-26: publish gate — if the dynamic revision changed while the worker planned,
+            // the result is STALE (the observations it was planned against are gone).
+            if (DynamicRevision.current() != dynRevAtStart)
+                return new Result(id, Status.STALE, null,
+                        "dynamic revision changed during planning (start=" + dynRevAtStart
+                                + " now=" + DynamicRevision.current() + ")",
+                        revision, plan.stats().expanded(), elapsed, false, false, versionToken, dynRevAtStart);
             return new Result(id, ok ? Status.USABLE : Status.REJECTED, path,
                     "dynamic planner arrival=" + plan.arrivalTick() + " expanded=" + plan.stats().expanded()
                             + " wait=" + plan.stats().waitTransitions() + " validator.valid=" + vr.valid() + " coverage=" + cov,
-                    revision, plan.stats().expanded(), elapsed, vr.valid(), cov, versionToken);
+                    revision, plan.stats().expanded(), elapsed, vr.valid(), cov, versionToken, dynRevAtStart);
         }, executor).thenApply(res -> {
             if (res.requestId() == id && active != null && active.id() == id) lastResult = res;
             return res;
@@ -285,6 +304,22 @@ public final class NavigationCoordinator {
         return res;
     }
 
+    /**
+     * PHASE-26: final gate with the dynamic revision. The static RegionVersion AND the dynamic
+     * revision must both still be valid at publish time. A result planned against a dynamic
+     * revision that has since changed is STALE (dynamic observations moved on).
+     */
+    public Result acceptResult(Result res, Object currentWorldToken, PlayerState currentPlayer,
+                               RegionVersion currentRegionVersion, String currentDimension,
+                               long currentDynamicRevision) {
+        Result base = acceptResult(res, currentWorldToken, currentPlayer, currentRegionVersion, currentDimension);
+        if (base == null || !base.usable()) return base;
+        if (res.dynamicRevision() >= 0 && res.dynamicRevision() != currentDynamicRevision)
+            return stale(res, "dynamic revision changed during planning (planned=" + res.dynamicRevision()
+                    + " current=" + currentDynamicRevision + ")");
+        return base.withDynamicRevision(res.dynamicRevision());
+    }
+
     /** Backward-compatible overload used by older callers/tests: requires snapshot revision match. */
     public Result acceptResult(Result res, Object currentWorldToken, PlayerState currentPlayer,
                                long currentSnapshotRevision, String currentDimension) {
@@ -314,7 +349,7 @@ public final class NavigationCoordinator {
 
     private static Result stale(Result res, String note) {
         return new Result(res.requestId(), Status.STALE, null, note, res.snapshotRevision(),
-                res.expandedNodes(), res.elapsedNanos(), false, false, res.regionVersion());
+                res.expandedNodes(), res.elapsedNanos(), false, false, res.regionVersion(), res.dynamicRevision());
     }
 
     public void cancelActive() {

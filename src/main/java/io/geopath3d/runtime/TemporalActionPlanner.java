@@ -52,7 +52,16 @@ public final class TemporalActionPlanner {
                          double maxDisplacementPerTick, boolean allowWait) {}
 
     public record Stats(int expanded, int generated, int waitTransitions, int dynamicChecks,
-                        int unsupportedEdges, int openPeak, int positionStates, int timeStates) {}
+                        int unsupportedEdges, int openPeak, int positionStates, int timeStates,
+                        long actionGenerationNanos, long dynamicValidationNanos,
+                        long waitValidationNanos, long searchOverheadNanos, long revalidationNanos) {
+        /** Compatibility constructor for callers/tests that only track counters. */
+        public Stats(int expanded, int generated, int waitTransitions, int dynamicChecks,
+                     int unsupportedEdges, int openPeak, int positionStates, int timeStates) {
+            this(expanded, generated, waitTransitions, dynamicChecks, unsupportedEdges, openPeak,
+                    positionStates, timeStates, 0, 0, 0, 0, 0);
+        }
+    }
 
     public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {}
 
@@ -93,6 +102,7 @@ public final class TemporalActionPlanner {
         if (start == null || goal == null || obstacles == null) {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
+        long searchStart = System.nanoTime();
         support = new SupportModel(world, world.defaultPolicy());
         // PHASE-26: a macro rest start requires real ground support; an unsupported start must
         // never become a WAIT source or a goal-equal shortcut.
@@ -107,6 +117,7 @@ public final class TemporalActionPlanner {
         best.put(startNode.key, 0.0);
 
         int expanded = 0, generated = 0, waitTransitions = 0, dynamicChecks = 0, unsupported = 0, openPeak = 0;
+        long tGen = 0, tDyn = 0, tWait = 0;
         Node goalNode = null;
         Map<Vector3, Boolean> supportCache = new HashMap<>();
 
@@ -125,7 +136,9 @@ public final class TemporalActionPlanner {
                     if (dx == 0 && dz == 0) continue;
                     for (double dy : new double[]{0, 1, -1}) {
                         Vector3 target = new Vector3(cur.key.pos.x() + dx, cur.key.pos.y() + dy, cur.key.pos.z() + dz);
+                        long tg0 = System.nanoTime();
                         MoveCheck mc = checker.check(cur.key.pos, target);
+                        tGen += System.nanoTime() - tg0;
                         generated++;
                         if (!mc.allowed() || mc.action() == null) { if (!mc.allowed()) unsupported++; continue; }
                         Action action = mc.action();
@@ -137,7 +150,9 @@ public final class TemporalActionPlanner {
                                 p -> support.isSupported(profile, p));
                         if (!sup) continue;
                         // dynamic CCD over the whole action trajectory on the absolute time axis
+                        long td0 = System.nanoTime();
                         var dyn = validateDynamic(action, cur.key.tick, obstacles, predictionWindowEnd);
+                        tDyn += System.nanoTime() - td0;
                         dynamicChecks++;
                         if (dyn != null) { unsupported++; if (lastDynReason == null) lastDynReason = dyn + " tick=" + cur.key.tick + " action=" + action.kind(); continue; }
                         double ng = cur.g + duration;
@@ -159,7 +174,9 @@ public final class TemporalActionPlanner {
                     while (wait <= cfg.maxWaitTicks()) {
                         long tAfter = cur.key.tick + wait;
                         if (tAfter > predictionWindowEnd) break;
+                        long tw0 = System.nanoTime();
                         var wres = waitSafe(cur.key.pos, cur.key.tick, wait, obstacles, predictionWindowEnd);
+                        tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
                         if (wres == null) {
                             waitTransitions++;
@@ -195,7 +212,7 @@ public final class TemporalActionPlanner {
             }
             return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                            best.keySet().size(), 1));
+                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
         }
         // reconstruct
         List<PathSegment> segs = new ArrayList<>();
@@ -210,15 +227,20 @@ public final class TemporalActionPlanner {
         }
         pts.add(0, start);
         Path p = Path.ofWithSegments(pts, segs, profile, world.snapshot().revision());
+        long tr0 = System.nanoTime();
         var vr = new PathValidator(world).validate(p);
+        long tRev = System.nanoTime() - tr0;
         if (!vr.valid()) {
             return new Result(null, -1, false, "reconstructed path failed static validation",
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                             best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count()));
         }
+        long totalSearch = System.nanoTime() - searchStart;
+        long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);
         return new Result(p.withValidation(vr), goalNode.key.tick, true, null,
                 new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                        best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count()));
+                        best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                        tGen, tDyn, tWait, overhead, tRev));
     }
 
     /** Returns null when the WHOLE wait is proven safe, else a reason string. */

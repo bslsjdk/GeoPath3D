@@ -181,8 +181,11 @@ public final class FabricNavigationExecution {
         // PHASE-27: the plan's schedule and dynamic revision must still be valid at start time.
         long nowAbs = io.geopath3d.runtime.TickClock.current();
         if (plannedTimedPath != null || plannedDynamicRevision >= 0) {
+            // PHASE-27: a plan may start later than its planned start as long as the WHOLE
+            // shifted schedule is re-validated against the current observations below. The
+            // lead bound just limits how stale the timing may be (revalidation is the gate).
             var gate = io.geopath3d.runtime.PlanScheduleGate.validate(plannedTimedPath,
-                    nowAbs, plannedDynamicRevision, lastEntityRevision, 3);
+                    nowAbs, plannedDynamicRevision, lastEntityRevision, 200);
             if (!gate.accepted()) {
                 lastStatus = "rejected: " + gate.reason();
                 lastDynamicRisk = gate.reason();

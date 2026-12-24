@@ -4,6 +4,7 @@
 - 工作分支：`phase26`（从最新 bootstrap 创建）。
 - 代码验证 HEAD：`b2911f3`（七 workflow 全 success：build `51623752505`、benchmark `51623757395`、benchmark-phase2 `51623762451`、mc-adapter `51623767234`、fabric-adapter `51623772084`、fabric-client-selftest `51623776848`、fabric-client-autonav `51623781457`；phase26 job `159565864192` 20/20）。
 - 核心测试：**507/507 全绿**（Phase 19–25 历史测试全部保留；Phase26 新增 27 个测试）。
+- 快进 bootstrap 后（`f8a9579`）七 workflow 再次全部 success：build `51628243481`、benchmark `51628246162`、benchmark-phase2 `51628250278`、mc-adapter `51628254464`、fabric-adapter `51628259001`、fabric-client-selftest `51628263504`、fabric-client-autonav `51628268151`；push 触发的 autonav `51628243631` 首轮 phase23 因 Maven 429 失败，重跑后 success（基础设施限流，非代码问题）。
 
 ## 0. 结论速览
 

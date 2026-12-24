@@ -42,6 +42,7 @@ public final class FabricRuntimeRecovery {
     private final FabricNavigationService service;
     private FabricWorldStateSource source;
     private ClientWorld world;
+    private java.util.function.LongSupplier nowTickSupplier;
     private String dimension;
     private long requestId;
     private Vector3 goal;
@@ -123,6 +124,9 @@ public final class FabricRuntimeRecovery {
     // PHASE-25: dynamic entity bridge (set by FabricNavigationExecution)
     private java.util.function.Supplier<Long> dynamicRevisionSupplier;
     private java.util.function.Supplier<List<EntityObservation>> observationsSupplier;
+    /** PHASE-26: absolute tick supplier for dynamic replanning (same tick axis as observations). */
+    public void setNowTickSupplier(java.util.function.LongSupplier supplier) { this.nowTickSupplier = supplier; }
+
     public void setDynamicBridge(java.util.function.Supplier<Long> revisionSupplier,
                                  java.util.function.Supplier<List<EntityObservation>> observationsSupplier) {
         this.dynamicRevisionSupplier = revisionSupplier;
@@ -349,7 +353,10 @@ public final class FabricRuntimeRecovery {
         FabricWorldSnapshotService svc = snapshotService(snap);
         if (svc == null) return null;
         final long epoch = GLOBAL_EPOCH.get();
-        future = service.submitRequired(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited());
+        // PHASE-26: recovery replanning uses the same dynamic time-expanded branch as normal
+        // planning (same safety constraints); it never falls back to static-only planning.
+        future = service.submitDynamic(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited(),
+                world, nowTickSupplier == null ? 0 : nowTickSupplier.getAsLong());
         future.thenAccept(res -> { if (epoch == GLOBAL_EPOCH.get()) planResult = res; });
         return new RecoverySession.PlanHandle() {
             @Override public boolean done() { return epoch == GLOBAL_EPOCH.get() && planResult != null; }

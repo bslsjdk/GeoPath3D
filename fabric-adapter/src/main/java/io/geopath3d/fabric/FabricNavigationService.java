@@ -2,10 +2,16 @@ package io.geopath3d.fabric;
 
 import io.geopath3d.planning.SearchBudget;
 import io.geopath3d.math.Vector3;
+import io.geopath3d.runtime.DynamicAdapter;
+import io.geopath3d.runtime.DynamicRevision;
 import io.geopath3d.runtime.NavigationCoordinator;
+import io.geopath3d.runtime.ObservationResult;
 import io.geopath3d.runtime.PlayerState;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.runtime.EntityObservation;
+import java.util.List;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -41,6 +47,21 @@ public final class FabricNavigationService {
     private volatile ClientPlayerEntity lastPlayer;
     private volatile String dimension;
     private volatile long lastSnapshotRevision = Long.MIN_VALUE;
+    // PHASE-26: dynamic entity observation source shared with execution (client thread).
+    private volatile FabricEntityObservationSource entitySource;
+    private volatile List<EntityObservation> lastDynamicObservations = List.of();
+    private volatile ObservationResult lastObservationResult = ObservationResult.notInitialized();
+    private volatile long lastDynamicRevision = DynamicRevision.current();
+    private volatile long lastDynamicObservedTick = -1;
+    private volatile String dynamicRejectReason = null;
+
+    /** Client thread: registers the observation source used by normal (and recovery) planning. */
+    public void setEntityObservationSource(FabricEntityObservationSource src) { this.entitySource = src; }
+    public FabricEntityObservationSource entityObservationSource() { return entitySource; }
+    public List<EntityObservation> lastDynamicObservations() { return lastDynamicObservations; }
+    public ObservationResult lastObservationResult() { return lastObservationResult; }
+    public long lastDynamicRevision() { return lastDynamicRevision; }
+    public String lastDynamicRejectReason() { return dynamicRejectReason; }
 
     public long newRequestId() { return coordinator.newRequestId(); }
 
@@ -129,6 +150,58 @@ public final class FabricNavigationService {
     private static CompletableFuture<Result> rejectedMotion(String reason) {
         return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
                 null, reason, 0, 0, 0, false, false, null));
+    }
+
+    /**
+     * PHASE-26 P0-3: dynamic-aware planning for the NORMAL navigation entry. Client thread:
+     * reads the current dynamic observations (through the registered source) and submits the
+     * request to the coordinator's dynamic time-expanded branch. When observations are missing,
+     * failed, expired or the source is not initialized the request is REJECTED with an explicit
+     * reason — it never silently degrades to "no dynamic obstacles".
+     */
+    public CompletableFuture<Result> submitDynamic(FabricWorldSnapshotService collected,
+                                                   PlayerState player, Vector3 goal,
+                                                   double gridResolution, SearchBudget budget,
+                                                   ClientWorld world, long nowTick) {
+        if (collected == null || player == null || goal == null || world == null)
+            throw new IllegalArgumentException("collected snapshot, player, goal and world required");
+        ObservationResult obs;
+        FabricEntityObservationSource src = entitySource;
+        if (src == null) {
+            dynamicRejectReason = "dynamic observation source not initialized";
+            return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
+                    null, dynamicRejectReason, 0, 0, 0, false, false, null));
+        }
+        try {
+            var box = player.box();
+            AABB roi = AABB.of(box.minX() - 8, box.minY() - 6, box.minZ() - 8,
+                    box.maxX() + 12, box.maxY() + 8, box.maxZ() + 12);
+            obs = src.observeResult(world, nowTick, roi);
+        } catch (RuntimeException ex) {
+            dynamicRejectReason = "dynamic observation failed: " + ex;
+            return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
+                    null, dynamicRejectReason, 0, 0, 0, false, false, null));
+        }
+        lastObservationResult = obs;
+        if (!obs.usableForPlanning()) {
+            dynamicRejectReason = "dynamic observation unavailable: " + obs.status() + " (" + obs.reason() + ")";
+            return CompletableFuture.completedFuture(new Result(0, NavigationCoordinator.Status.REJECTED,
+                    null, dynamicRejectReason, 0, 0, 0, false, false, null));
+        }
+        lastDynamicObservations = obs.observations();
+        lastDynamicRevision = obs.revision();
+        lastDynamicObservedTick = obs.observedTick();
+        String dim = String.valueOf(world.getRegistryKey());
+        List<io.geopath3d.dynamic.DynamicObstacle> obstacles =
+                DynamicAdapter.obstacles(obs.observations(), world, dim, obs.observedTick());
+        MotionRead read = readMotion();
+        if (!read.ok()) return rejectedMotion(read.reason());
+        dynamicRejectReason = null;
+        return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget,
+                        read.motion(), obstacles, obs.observedTick(), obs.observedTick() + 80)
+                .thenApply(r -> new Result(r.requestId(), r.status(), r.path(), r.note(),
+                        r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),
+                        r.geometryValid(), r.coverageComplete(), r.regionVersion()));
     }
 
     private CompletableFuture<Result> submitInternal(FabricWorldSnapshotService collected,

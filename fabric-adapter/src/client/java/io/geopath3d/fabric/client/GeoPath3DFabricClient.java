@@ -71,7 +71,9 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     @Override public void onInitializeClient() {
         service = new FabricNavigationService();
         execution.setRecoveryService(service);
-        execution.setEntityObservationSource(new FabricEntityObservationSource(3, 60, 0.02));
+        FabricEntityObservationSource sharedObs = new FabricEntityObservationSource(3, 60, 0.02);
+        execution.setEntityObservationSource(sharedObs);
+        service.setEntityObservationSource(sharedObs);
         // PHASE-24: real client disconnect hook releases input, cancels snapshot/plan handles,
         // bumps generation and invalidates async epoch so late worker results cannot touch a new session.
         io.geopath3d.fabric.FabricClientSessionGuard.setListener(reason -> {
@@ -285,7 +287,11 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         Vector3 goal = pendingGoal;
         pendingGoal = null;
         long reqId = pendingRequest;
-        service.submitRequired(doneCollection, player, goal, 0.5, SearchBudget.unlimited()).thenAccept(res -> {
+        // PHASE-26: normal path planning goes through the dynamic time-expanded branch whenever
+        // the entity observation source is available; recovery replanning uses the same branch.
+        long nowTick = execution.ticks();
+        service.submitDynamic(doneCollection, player, goal, 0.5, SearchBudget.unlimited(),
+                client.world, nowTick).thenAccept(res -> {
             // completion is delivered on the planner thread; final gate runs on the client thread
             client.execute(() -> {
                 if (client.world == null || client.player == null) return;

@@ -1,0 +1,150 @@
+package io.geopath3d.runtime;
+
+import io.geopath3d.action.Action;
+import io.geopath3d.action.ActionTrajectory;
+import io.geopath3d.collision.ContactPolicy;
+import io.geopath3d.collision.DynamicCollisionDetector;
+import io.geopath3d.collision.DynamicSweepResult;
+import io.geopath3d.dynamic.DynamicObstacle;
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.math.Transform3D;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.movement.MovementProfile;
+
+import java.util.List;
+
+/**
+ * PHASE-26 P0-4: RUNNING-state dynamic safety monitor.
+ *
+ * Every tick the remaining part of the current action macro (from the current action tick to
+ * the action end) is re-validated against the latest dynamic observations on the ABSOLUTE tick
+ * axis. The old control must be blocked BEFORE it is applied again when any of these hold:
+ *  - an entity's (error-inflated) swept volume can collide with the remaining trajectory;
+ *  - a prediction window expires before the remaining action completes (cannot prove safety);
+ *  - an UNKNOWN model is inside the corridor (it can never be treated as static);
+ *  - the dynamic revision is stale (observations changed after the plan was accepted);
+ *  - the observation outcome is failed / not initialized / expired.
+ *
+ * The monitor never modifies the path: it returns a risk verdict + reason; the execution layer
+ * releases input first and then starts recovery or fails explicitly.
+ */
+public final class RunningDynamicMonitor {
+    public record Verdict(boolean risk, String reason, int checkedIntervals, int obstacles) {
+        public static Verdict safe(int intervals, int obstacles) {
+            return new Verdict(false, null, intervals, obstacles);
+        }
+        public static Verdict risk(String reason) { return new Verdict(true, reason, 0, 0); }
+    }
+
+    private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    private final ContactPolicy policy;
+
+    public RunningDynamicMonitor(ContactPolicy policy) {
+        if (policy == null) throw new IllegalArgumentException("policy required");
+        this.policy = policy;
+    }
+
+    /**
+     * @param action          the action macro currently executing
+     * @param actionTick      ticks of the action already issued (0-based)
+     * @param nowTick         absolute tick of the check
+     * @param windowEndTick   last tick the planner's prediction horizon covers
+     * @param profile         movement profile (collision shape)
+     * @param obstacles       adapted dynamic obstacles (absolute tick axis)
+     */
+    public Verdict check(Action action, int actionTick, long nowTick, long windowEndTick,
+                         MovementProfile profile, List<DynamicObstacle> obstacles) {
+        return check(action, actionTick, nowTick, windowEndTick, profile, obstacles, null, null);
+    }
+
+    /** Overload with dual revision gate: observed revision vs current revision. */
+    public Verdict check(Action action, int actionTick, long nowTick, long windowEndTick,
+                         MovementProfile profile, List<DynamicObstacle> obstacles,
+                         Long observedRevision, Long currentRevision) {
+        if (action == null || profile == null || obstacles == null) {
+            return Verdict.risk("monitor arguments missing");
+        }
+        if (observedRevision != null && currentRevision != null && observedRevision != currentRevision) {
+            return Verdict.risk("dynamic revision stale: observed=" + observedRevision
+                    + " current=" + currentRevision);
+        }
+        List<ActionTrajectory.Sample> samples = action.trajectory().samples();
+        int startIndex = Math.max(0, Math.min(actionTick, samples.size() - 1));
+        if (startIndex >= samples.size() - 1) {
+            // action already complete; nothing remaining to check
+            return Verdict.safe(0, obstacles.size());
+        }
+        // remaining interval spans [startTick, actionEndTick]; each sample i is at nowTick + (i - actionTick)
+        long endTick = nowTick + (samples.size() - 1 - startIndex);
+        if (endTick > windowEndTick) {
+            return Verdict.risk("remaining action ends at " + endTick + " beyond prediction horizon " + windowEndTick);
+        }
+        var body = profile.collisionShape();
+        // broad phase over the remaining trajectory volume
+        AABB remainingBounds = null;
+        for (int i = startIndex; i < samples.size(); i++) {
+            AABB b = body.worldBounds(Transform3D.translation(samples.get(i).position()));
+            remainingBounds = remainingBounds == null ? b : remainingBounds.union(b);
+        }
+        int intervals = 0;
+        for (DynamicObstacle ob : obstacles) {
+            // window gate: an obstacle relevant to the remaining time range whose window does not
+            // cover it cannot be proven safe -> risk
+            // spatial relevance FIRST (cheap, and a far-away obstacle must not force a window
+            // risk on the remaining action). Use the obstacle's own valid window for the bounds.
+            try {
+                AABB obBounds = ob.boundsOver(Math.max(ob.validFrom(), nowTick),
+                        Math.min(ob.validTo(), Math.max(ob.validTo(), nowTick)));
+                if (obBounds == null) continue;
+                if (!obBounds.intersects(remainingBounds)) continue;
+            } catch (RuntimeException ex) {
+                return Verdict.risk("obstacle " + ob.id() + " bounds unavailable: " + ex.getMessage());
+            }
+            // window gate: a spatially relevant obstacle whose prediction window does not cover
+            // the remaining action cannot be proven safe -> risk
+            if (ob.validFrom() > nowTick || ob.validTo() < endTick) {
+                return Verdict.risk("obstacle " + ob.id() + " prediction window ["
+                        + ob.validFrom() + "," + ob.validTo() + "] does not cover remaining action ["
+                        + nowTick + "," + endTick + "]");
+            }
+            // UNKNOWN model inside the corridor is always risk (never static)
+            var seg = ob.motionOver(nowTick, endTick);
+            if (seg == null || !seg.supported() || !seg.isConstantVelocity()) {
+                return Verdict.risk("obstacle " + ob.id() + " motion model not provable (UNKNOWN)");
+            }
+            double err = ob.maxErrorOver(nowTick, endTick);
+            if (!Double.isFinite(err)) {
+                return Verdict.risk("obstacle " + ob.id() + " error bound unknown");
+            }
+            // per-interval CCD over the remaining trajectory
+            for (int i = startIndex; i + 1 < samples.size(); i++) {
+                long t0 = nowTick + (i - startIndex);
+                long t1 = t0 + 1;
+                Vector3 pa = samples.get(i).position();
+                Vector3 pb = samples.get(i + 1).position();
+                Vector3 v = pb.subtract(pa);
+                DynamicSweepResult r = detector.sweep(body, Transform3D.translation(pa), v, ob, t0, t1, policy);
+                intervals++;
+                if (!r.supported()) {
+                    return Verdict.risk("ccd unsupported for obstacle " + ob.id() + ": " + r.reason());
+                }
+                if (r.collides(policy)) {
+                    return Verdict.risk("collision with obstacle " + ob.id() + " at t=" + r.time());
+                }
+            }
+        }
+        return Verdict.safe(intervals, obstacles.size());
+    }
+
+    /**
+     * Observation outcome gate: a failed / not-initialized / expired observation blocks
+     * execution; a successful empty observation is fine (no entities is not "unknown").
+     */
+    public static boolean observationBlocked(ObservationResult result) {
+        if (result == null) return true;
+        return switch (result.status()) {
+            case SUCCESS_WITH_ENTITIES, SUCCESS_NO_ENTITIES -> false;
+            case NOT_INITIALIZED, FAILED, EXPIRED -> true;
+        };
+    }
+}

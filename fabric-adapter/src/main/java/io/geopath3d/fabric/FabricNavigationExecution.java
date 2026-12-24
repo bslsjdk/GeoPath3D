@@ -3,7 +3,10 @@ package io.geopath3d.fabric;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.geometry.AABB;
 import io.geopath3d.runtime.EntityObservation;
+import io.geopath3d.runtime.DynamicAdapter;
 import io.geopath3d.runtime.DynamicRevision;
+import io.geopath3d.runtime.ObservationResult;
+import io.geopath3d.runtime.RunningDynamicMonitor;
 import io.geopath3d.path.Path;
 import io.geopath3d.runtime.ChunkCoverage;
 import io.geopath3d.runtime.ChunkKey;
@@ -73,6 +76,7 @@ public final class FabricNavigationExecution {
     // PHASE-25: dynamic entity observation source (client thread only) + last revision seen
     private FabricEntityObservationSource entitySource;
     private long lastEntityRevision = DynamicRevision.current();
+    private ObservationResult.Status lastObservationStatus = ObservationResult.Status.NOT_INITIALIZED;
     private volatile List<EntityObservation> lastObservations = List.of();
     public void setEntityObservationSource(FabricEntityObservationSource src) { this.entitySource = src; }
     public List<EntityObservation> lastEntityObservations() { return lastObservations; }
@@ -80,6 +84,11 @@ public final class FabricNavigationExecution {
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
     private boolean epochDisconnected;
+    // PHASE-26 P0-4: RUNNING-state dynamic monitor (blocks old control before it is applied)
+    private final RunningDynamicMonitor dynamicMonitor = new RunningDynamicMonitor(io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
+    private long acceptedDynamicRevision = -1;
+    private String lastDynamicRisk = "";
+    public String lastDynamicRisk() { return lastDynamicRisk; }
 
     public NavigationExecutionController.State state() { return controller.state(); }
     public String status() { return lastStatus; }
@@ -110,6 +119,7 @@ public final class FabricNavigationExecution {
         if (player == null || path == null || source == null || regionVersion == null || coverage == null)
             throw new IllegalArgumentException("player, path, source, version and coverage required");
         release();
+        acceptedDynamicRevision = lastEntityRevision;
         if (path.validationStatus() != Path.ValidationStatus.VALID) {
             lastStatus = "rejected: path not validated";
             return false;
@@ -191,7 +201,11 @@ public final class FabricNavigationExecution {
                 var box = ps.box();
                 var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
                         box.maxX() + 10, box.maxY() + 6, box.maxZ() + 10);
-                var obs = entitySource.observe(currentWorld, ticks, roi);
+                ObservationResult res = entitySource.observeResult(currentWorld, ticks, roi);
+                var obs = res.observations();
+                // PHASE-26: observation outcome is explicit — a failure/expired/missing result is
+                // NOT "no entities"; it is recorded and gates RUNNING execution below.
+                lastObservationStatus = res.status();
                 boolean materiallyChanged = obs.size() != lastObservations.size();
                 if (!materiallyChanged) {
                     for (int i = 0; i < obs.size(); i++) {
@@ -207,7 +221,39 @@ public final class FabricNavigationExecution {
                     lastObservations = obs;
                     lastEntityRevision = DynamicRevision.bump();
                 }
-            } catch (RuntimeException ignored) { }
+            } catch (RuntimeException ex) {
+                lastObservationStatus = ObservationResult.Status.FAILED;
+            }
+        }
+        // PHASE-26 P0-4: RUNNING dynamic gate runs BEFORE the controller's new control is applied.
+        // Any risk blocks the old trajectory: input is released first, the controller is marked
+        // STALE and recovery (or an explicit failure) takes over.
+        if (controller.state() == NavigationExecutionController.State.RUNNING
+                && controller.currentAction() != null && entitySource != null) {
+            var profile = controller.handle() == null ? null : controller.handle().path().movementProfile();
+            var action = controller.currentAction();
+            String riskReason = null;
+            if (RunningDynamicMonitor.observationBlocked(
+                    new ObservationResult(lastObservationStatus == null ? ObservationResult.Status.NOT_INITIALIZED
+                            : lastObservationStatus, lastObservations, ticks, lastEntityRevision, ""))) {
+                riskReason = "dynamic observation " + lastObservationStatus;
+            } else if (acceptedDynamicRevision >= 0 && acceptedDynamicRevision != lastEntityRevision) {
+                riskReason = "dynamic revision stale: accepted=" + acceptedDynamicRevision
+                        + " current=" + lastEntityRevision;
+            } else if (profile != null) {
+                var obstacles = DynamicAdapter.obstacles(lastObservations, currentWorld, dimension, ticks);
+                var verdict = dynamicMonitor.check(action, controller.actionTick(), ticks,
+                        ticks + 60, profile, obstacles);
+                if (verdict.risk()) riskReason = verdict.reason();
+            }
+            if (riskReason != null) {
+                lastDynamicRisk = riskReason;
+                input.release();
+                controller.abort(NavigationExecutionController.State.STALE, "dynamic risk: " + riskReason);
+                lastStatus = "invalidated: dynamic risk: " + riskReason;
+                if (recoveryService != null) beginRecovery(player, currentWorld, "dynamic risk: " + riskReason);
+                return isRecovering();
+            }
         }
         // live facts for the controller
         boolean frontBlocked = isFrontBlocked(player, currentWorld);
@@ -285,6 +331,7 @@ public final class FabricNavigationExecution {
         // PHASE-24: even when invalidating while airborne we pass the real in-flight action and
         // the action's CURRENT tick index, never a fake grounded action.
         recovery.setDynamicBridge(() -> lastEntityRevision, () -> lastObservations);
+        recovery.setNowTickSupplier(() -> ticks);
         recovery.begin(source, currentWorld, dimension, requestId, handle() == null ? null : handle().path().goal(),
                 motion, inFlight, actionTick, input, reason == null ? "path invalidated" : reason);
         recoveryStartTick = System.nanoTime();

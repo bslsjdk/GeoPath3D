@@ -304,7 +304,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             manualTakeoverLogged = true;
             event("STALE without recovery episode: status=" + execution.status()
                     + " inputActive=" + execution.inputAdapter().isActive()
-                    + " autoJumpBefore=" + client.options.getAutoJump().getValue());
+                    + " skipReason=" + execution.lastStaleSkippedRecoveryReason());
         }
         if (!active) evaluateEnd(client);
     }
@@ -587,95 +587,148 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         });
     }
 
+    private int settleResetTicks;
+    private long lastVersionSeen = Long.MIN_VALUE;
+    private int quietTicks;
+    private long ticks;
+
     @Override public void tick(MinecraftClient client) {
         if (!enabled() || finished) return;
-        // Reconnect state machine (real singleplayer rejoin via IntegratedServerLoader.start)
+        ticks++;
+        if (ticks > 60000) { finish(client, "timeout"); return; }
+
+        // 1) Reconnect state machine after a REAL disconnect
         if (disconnectDone) {
-            ticks++;
-            if (reconnectStage == 0) {
-                // disconnected and world cleared -> start rejoin
-                if (client.world == null || client.player == null || !client.isIntegratedServerRunning()) {
-                    reconnectWaitTicks++;
-                    if (reconnectWaitTicks >= 12) {
-                        reconnectWaitTicks = 0;
-                        if (rejoinSingleplayer(client)) {
-                            reconnectStage = 1; // waiting for world join
-                            event("rejoin started via IntegratedServerLoader.start");
-                        }
+            tickReconnect(client);
+            return;
+        }
+
+        // 2) No world / dead player between normal transitions: release input and wait for world
+        if (client.world == null || client.player == null) {
+            if (execution != null) execution.release();
+            return;
+        }
+        if (client.player.isDead()) { execution.release(); return; }
+        ClientWorld world = client.world;
+        ClientPlayerEntity player = client.player;
+
+        try {
+            switch (phase) {
+                case 0 -> {
+                    if (world.getRegistryKey() != World.OVERWORLD) {
+                        var server = client.getServer();
+                        if (server != null) server.execute(() -> {
+                            var sp = server.getPlayerManager().getPlayer(player.getUuid());
+                            if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
+                        });
+                        return;
+                    }
+                    super.init(client, world, player); // base init builds arena once, calls beginReset -> phase=1
+                    // base init's `beginReset` uses private fields; manage our own settle below instead:
+                    if (phase == 1) { phase = 1; settleResetTicks = 0; }
+                }
+                case 1 -> {
+                    // settle: teleport center once and clear placed blocks, wait quiet
+                    settleResetTicks++;
+                    if (settleResetTicks == 1) {
+                        execution.release();
+                        clearPlaced(client);
+                        var server = client.getServer();
+                        if (server != null) server.execute(() -> {
+                            var sp = server.getPlayerManager().getPlayer(player.getUuid());
+                            if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
+                        });
+                    }
+                    long v = source.environmentVersion();
+                    if (v != lastVersionSeen) { lastVersionSeen = v; quietTicks = 0; } else quietTicks++;
+                    boolean still = player.getVelocity().horizontalLengthSquared() < 0.0004 && player.isOnGround();
+                    if ((settleResetTicks >= 20 && quietTicks >= 20 && still)
+                            || settleResetTicks > 120) {
+                        lastVersionSeen = Long.MIN_VALUE; quietTicks = 0;
+                        phase = 2; setupTicks = 0;
                     }
                 }
-                return;
+                case 6 -> { super.arenaWait(client, player); if (phase != 6) { phase = 1; settleResetTicks = 0; } }
+                case 2 -> setup(client, world, player);
+                case 3 -> collect(client, player);
+                case 4 -> { /* async submit in flight */ }
+                case 5 -> executing(client, world, player);
+                default -> { }
             }
-            if (reconnectStage == 1) {
-                if (client.world != null && client.player != null && client.isIntegratedServerRunning()) {
-                    reconnectWaitTicks++;
-                    if (reconnectWaitTicks >= 20 && !worldSwitched) {
-                        reconnectWaitTicks = 0;
-                        if (reconnectToNetherPending) {
-                            // scenario 21: reconnect back to same server first, then teleport to nether (different dimension)
-                            reconnectToNetherPending = false;
-                            worldSwitched = true;
-                            var server = client.getServer();
-                            if (server != null) server.execute(() -> {
-                                var sp = server.getPlayerManager().getPlayer(client.player.getUuid());
-                                var nether = server.getWorld(World.NETHER);
-                                if (sp != null && nether != null) sp.teleport(nether, 0.5, 100.0, 0.5, 0f, 0f);
-                            });
-                            event("reconnected same server, teleporting to NETHER for different-dimension check");
-                        } else {
-                            reconnectStage = 2; // reconnected to same world; verify no auto execution
-                        }
+        } catch (Throwable t) {
+            event("phase24 error: " + t);
+            failScenario(client, "error:" + t);
+        }
+    }
+
+    private void tickReconnect(MinecraftClient client) {
+        if (reconnectStage == 0) {
+            if (client.world == null || client.player == null || !client.isIntegratedServerRunning()) {
+                reconnectWaitTicks++;
+                if (reconnectWaitTicks >= 12) {
+                    reconnectWaitTicks = 0;
+                    if (rejoinSingleplayer(client)) {
+                        reconnectStage = 1;
+                        event("rejoin started via IntegratedServerLoader.start");
                     }
-                } else reconnectWaitTicks = 0;
-            } else if (reconnectStage == 2 || (worldSwitched && client.world != null && client.world.getRegistryKey() == World.NETHER)) {
-                // Reconnected: assert no old execution is active and no input is applied; only a NEW user request may start.
-                if (client.world.getRegistryKey() == World.NETHER && !reconnectToNetherPending) {
-                    boolean pass = !execution.isActive() && !execution.inputAdapter().isActive()
-                            && (execution.lastRecoveryFailureDetail() != null || !reconnectStartedBefore);
-                    scenarioPassed = pass;
-                    scenarioDetail = "reconnect-different-dimension state=" + execution.state()
-                            + " active=" + execution.isActive() + " inputActive=" + execution.inputAdapter().isActive()
-                            + " failDetail=" + execution.lastRecoveryFailureDetail()
-                            + " world=" + client.world.getRegistryKey();
-                    // return to overworld for following scenarios
-                    var server = client.getServer();
-                    if (server != null) server.execute(() -> {
-                        var sp = server.getPlayerManager().getPlayer(client.player.getUuid());
-                        if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
-                    });
-                    recordResult(client);
-                    reconnectDoneCleanup();
-                    nextScenario(client);
-                    return;
                 }
-                if (client.world.getRegistryKey() != World.OVERWORLD) return; // waiting to land back
-                boolean pass = !execution.isActive() && !execution.inputAdapter().isActive();
-                // For scenario 20 (index 8), test that only a NEW user request starts new execution:
-                int idx = scenario - AIR_COUNT;
-                if (idx == 8) {
-                    // issue a brand-new user request; it must be allowed to plan fresh
-                    boolean oldStopped = !execution.isActive();
-                    pass = oldStopped;
-                    scenarioDetail = "reconnect-same-world newRequestAllowed=" + pass
-                            + " oldActiveBeforeNew=" + execution.isActive()
-                            + " failDetail=" + execution.lastRecoveryFailureDetail();
-                    recordResult(client);
-                    reconnectDoneCleanup();
-                    nextScenario(client);
-                    return;
-                }
-                scenarioPassed = pass;
-                scenarioDetail = "reconnect-same-world state=" + execution.state() + " active="
-                        + execution.isActive() + " inputActive=" + execution.inputAdapter().isActive()
-                        + " failDetail=" + execution.lastRecoveryFailureDetail();
-                recordResult(client);
-                reconnectDoneCleanup();
-                nextScenario(client);
-                return;
             }
             return;
         }
-        super.tick(client);
+        if (reconnectStage == 1) {
+            if (client.world != null && client.player != null && client.isIntegratedServerRunning()) {
+                reconnectWaitTicks++;
+                if (reconnectWaitTicks >= 20) {
+                    reconnectWaitTicks = 0;
+                    if (reconnectToNetherPending) {
+                        reconnectToNetherPending = false;
+                        worldSwitched = true;
+                        var server = client.getServer();
+                        if (server != null) server.execute(() -> {
+                            var sp = server.getPlayerManager().getPlayer(client.player.getUuid());
+                            var nether = server.getWorld(World.NETHER);
+                            if (sp != null && nether != null) sp.teleport(nether, 0.5, 100.0, 0.5, 0f, 0f);
+                        });
+                        reconnectStage = 2; // wait for NETHER arrival
+                        event("reconnected same server, teleporting to NETHER");
+                        return;
+                    }
+                    finishReconnectSameWorld(client);
+                    return;
+                }
+            } else reconnectWaitTicks = 0;
+            return;
+        }
+        if (reconnectStage == 2) {
+            if (client.world != null && client.world.getRegistryKey() == World.NETHER) {
+                boolean pass = !execution.isActive() && !execution.inputAdapter().isActive();
+                scenarioPassed = pass;
+                scenarioDetail = "reconnect-different-dimension state=" + execution.state()
+                        + " active=" + execution.isActive() + " inputActive=" + execution.inputAdapter().isActive()
+                        + " failDetail=" + execution.lastRecoveryFailureDetail()
+                        + " world=" + client.world.getRegistryKey();
+                // return to overworld for any remaining scenarios
+                var server = client.getServer();
+                if (server != null) server.execute(() -> {
+                    var sp = server.getPlayerManager().getPlayer(client.player.getUuid());
+                    if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
+                });
+                recordResult(client);
+                reconnectDoneCleanup();
+                nextScenario(client);
+            }
+        }
+    }
+
+    private void finishReconnectSameWorld(MinecraftClient client) {
+        boolean pass = !execution.isActive() && !execution.inputAdapter().isActive();
+        scenarioPassed = pass;
+        scenarioDetail = "reconnect-same-world state=" + execution.state()
+                + " active=" + execution.isActive() + " inputActive=" + execution.inputAdapter().isActive()
+                + " failDetail=" + execution.lastRecoveryFailureDetail();
+        recordResult(client);
+        reconnectDoneCleanup();
+        nextScenario(client);
     }
 
     private boolean reconnectStartedBefore;
@@ -745,7 +798,7 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
         } catch (Throwable ignored) { }
         String metrics = " status=\"" + escape(execution.status()) + "\" episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
                 + " failDetail=" + execution.lastRecoveryFailureDetail()
-                + " recoveryTicks=" + recoveryObservedTicks + " traceRows=" + tr.size()
+                + " skipReason=" + execution.lastStaleSkippedRecoveryReason() + " recoveryTicks=" + recoveryObservedTicks + " traceRows=" + tr.size()
                 + " generations=" + distinctGen + " genRows=[" + perGen + "]"
                 + " tickAvgMs=" + round(tickSamples == 0 ? 0 : totalTickNanos / 1e6 / tickSamples)
                 + " tickMaxMs=" + round(maxTickNanos / 1e6);

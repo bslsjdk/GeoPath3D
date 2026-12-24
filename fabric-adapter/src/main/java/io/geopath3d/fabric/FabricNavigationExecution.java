@@ -61,6 +61,8 @@ public final class FabricNavigationExecution {
     public List<FabricRuntimeRecovery.TraceRow> lastRecoveryTrace() { return lastRecoveryTrace; }
     private ReplanFailureReason lastRecoveryFailure;
     private String lastRecoveryFailureDetail = "";
+    private String lastStaleSkippedRecoveryReason = "";
+    public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
 
     public NavigationExecutionController.State state() { return controller.state(); }
@@ -198,6 +200,9 @@ public final class FabricNavigationExecution {
                 && !manual
                 && player != null) {
             beginRecovery(player, currentWorld, out.note());
+        } else if (out.state() == NavigationExecutionController.State.STALE) {
+            lastStaleSkippedRecoveryReason = (recoveryService == null ? "no-recovery-service " : "")
+                    + (manual ? "manual-takeover" : "") + " playerNull=" + (player == null);
         }
         return controller.isActive() || isRecovering();
     }

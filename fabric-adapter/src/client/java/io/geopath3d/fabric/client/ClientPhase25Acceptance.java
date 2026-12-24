@@ -351,4 +351,18 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
         recordResult(client);
         nextScenario(client);
     }
+
+    private final List<String> p25Results = new ArrayList<>();
+    @Override protected void recordResult(MinecraftClient client) {
+        super.recordResult(client);
+        p25Results.add("{\"scenario\":\"" + escape(NAMES[scenario]) + "\",\"passed\":" + scenarioPassed
+                + ",\"detail\":\"" + escape(scenarioDetail) + "\"}");
+        try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(outPath()))) {
+            w.println("{\"kind\":\"partial\",\"completed\":" + p25Results.size()
+                    + ",\"total\":" + NAMES.length + ",\"results\":[");
+            for (int i = 0; i < p25Results.size(); i++)
+                w.println("  " + p25Results.get(i) + (i + 1 < p25Results.size() ? "," : ""));
+            w.println("]}");
+        } catch (Exception ignored) { }
+    }
 }

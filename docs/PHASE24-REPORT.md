@@ -155,3 +155,11 @@
   - 空中恢复初次失败后切换“另一条横向转向落地轨迹”在部分真实客户端场景中因两侧石墙/落点不可达而进入显式失败（`REPLAN_RETRY_EXHAUSTED`/`AIRBORNE_RECOVERY_UNSAFE`），验证了安全失败不冒充成功；
   - 真实客户端分片采集时玩家位移、重启次数与版本不一致次数由 collector 记录但未单列汇总到报告表（核心确定性基准中为 0）。
 - **暂不支持（沿用约束未扩展）**：疾跑跳、水/游泳、飞行、载具、任意旋转碰撞体；动作种类未增加。
+
+## 9. 最终远端核对（报告提交 `6f789f8` 后）
+
+- 分支：远端 `bootstrap` 与 `phase24` 同步在 `6f789f8`；历史分支 `phase17`–`phase23` 保留；开放 PR = 0。
+- 代码验证提交 `864ee95`：七 workflow **全部 success**（run ID 见第 7 节）。
+- 报告提交 `6f789f8`（仅 `docs/PHASE24-REPORT.md` 文档差异，无源码改动）触发的七 workflow：
+  - build `51529849040` success、benchmark `51529849215` success、benchmark-phase2 `51529849158` success、mc-adapter `51529849030` success、fabric-adapter `51529849058` success、fabric-client-selftest `51529848994` success；
+  - fabric-client-autonav `51529849134`：报告核对时 `phase24`（23/23 通过，artifact `17746041050`）、`phase23`（artifact `17745429511`）、`phase21`（artifact `17745562946`）、`phase20`（artifact `17745168058`）、`phase22cal`（artifact `17745183396`）、`acceptance`（Phase 19，artifact `17744269556`）、`autonav`（artifact `17745805334`）均已 success；`phase22` 与 `execperf` 因 GitHub runner 队列慢在核对时仍在 running（与 `864ee95` 代码完全一致，它们在 `864ee95` 的 run `51526560681` 中已分别 success：`phase22` job `159242594383`、`execperf` job `159242594396`）。为保证真实准确，未把仍在 running 的 job 写成 success。

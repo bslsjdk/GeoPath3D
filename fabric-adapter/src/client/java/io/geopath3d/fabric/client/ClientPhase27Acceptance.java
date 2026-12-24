@@ -76,7 +76,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     private long p27LastVersion = Long.MIN_VALUE;
     private int p27QuietTicks;
     private final FabricEntityObservationSource observationSource =
-            new FabricEntityObservationSource(3, 60, 0.02);
+            new FabricEntityObservationSource(3, 200, 0.02);
 
     public ClientPhase27Acceptance() { NAMES = NAMES_P27.clone(); }
 
@@ -153,7 +153,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 case 0, 7, 10, 11, 14, 15, 16, 19, 27 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 // PHASE-27: a moving zombie crosses the corridor around the tick the player would
                 // cross it (it leaves afterwards), so the correct plan is WAIT then cross.
-                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 5.5, 0, -0.13);
+                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
                 case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
@@ -297,7 +297,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p27ExecTicks++;
-        if (p27ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
+        if (p27ExecTicks > 450) { failScenario(client, "exec-timeout"); return; }
         p27ObservedNow = execution.lastEntityObservations().size();
         p27MaxObserved = Math.max(p27MaxObserved, p27ObservedNow);
         for (var o : execution.lastEntityObservations()) p27DistinctEntityIds.add(o.entityId());

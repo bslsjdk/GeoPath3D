@@ -167,6 +167,9 @@ public final class FabricEntityObservationSource {
         return lastResult;
     }
 
+    /** PHASE-27: prediction horizon the source assigns to each observation. */
+    public int horizonTicks() { return horizonTicks; }
+
     private long lastRevision() { return io.geopath3d.runtime.DynamicRevision.current(); }
 
     private static boolean roiIntersects(AABB roi, net.minecraft.util.math.Box box) {

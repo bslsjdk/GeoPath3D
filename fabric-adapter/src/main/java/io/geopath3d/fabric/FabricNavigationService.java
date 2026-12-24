@@ -212,7 +212,7 @@ public final class FabricNavigationService {
         if (!read.ok()) return rejectedMotion(read.reason());
         dynamicRejectReason = null;
         long planStart = obs.observedTick();
-        long windowEnd = obs.observedTick() + 80;
+        long windowEnd = obs.observedTick() + Math.max(80, src.horizonTicks());
         lastDynamicPlanStartTick = planStart;
         lastDynamicWindowEnd = windowEnd;
         return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget,

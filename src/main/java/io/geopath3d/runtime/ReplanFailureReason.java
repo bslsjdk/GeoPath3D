@@ -14,5 +14,11 @@ public enum ReplanFailureReason {
     SNAPSHOT_CHANGED_DURING_PLANNING,
     PLAN_INVALID_AFTER_REVALIDATION,
     MANUAL_TAKEOVER,
-    REPLAN_RETRY_EXHAUSTED
+    REPLAN_RETRY_EXHAUSTED,
+    // PHASE-24: explicit chunk lifecycle failure reasons (old values preserved for compatibility)
+    CHUNK_UNLOADED,
+    CHUNK_RELOADING,
+    CHUNK_DATA_INCOMPLETE,
+    CHUNK_READY,
+    CHUNK_VERSION_UNRELIABLE
 }

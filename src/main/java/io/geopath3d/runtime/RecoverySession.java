@@ -44,6 +44,10 @@ public final class RecoverySession {
         RegionVersion completedVersion();
         long contentRevision();
         void cancel();
+        /** PHASE-24: optional diagnostics; default 0 keeps old adapters compatible. */
+        default int restartCount() { return 0; }
+        default long scannedBlocks() { return 0; }
+        default long versionInconsistencies() { return 0; }
         int minX(); int minY(); int minZ(); int maxX(); int maxY(); int maxZ();
     }
 
@@ -65,6 +69,23 @@ public final class RecoverySession {
         SnapshotSession startSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ);
         PlanHandle submitPlan(long generation, SnapshotSession snapshot, PlayerState start, Vector3 goal);
         RegionVersion liveVersion(int minX, int minZ, int maxX, int maxZ);
+        /** PHASE-24: local recovery snapshot collected in bounded per-tick slices (default = startSnapshot). */
+        default SnapshotSession startLocalSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+            return startSnapshot(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+        default RegionVersion liveVersionForChunks(java.util.Set<ChunkKey> chunks) {
+            if (chunks == null || chunks.isEmpty()) return null;
+            int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            for (ChunkKey k : chunks) {
+                minX = Math.min(minX, k.x() * 16); maxX = Math.max(maxX, k.x() * 16 + 15);
+                minZ = Math.min(minZ, k.z() * 16); maxZ = Math.max(maxZ, k.z() * 16 + 15);
+            }
+            RegionVersion v = liveVersion(minX, minZ, maxX, maxZ);
+            return v == null ? null : v.subset(chunks);
+        }
+        /** PHASE-24: change range since environment version; null when tracking unsupported. */
+        default WorldStateSource.ChangeRange changesBetween(long sinceEnvironmentVersion) { return null; }
+        default boolean supportsChangeTracking() { return false; }
     }
 
     public record Output(RecoveryState state, double forward, double sideways, float yawDegrees,
@@ -126,6 +147,21 @@ public final class RecoverySession {
     public String invalidationReason() { return invalidationReason; }
     public long totalRecoveryTicks() { return totalRecoveryTicks; }
     public int generationStaleCount() { return generationStale; }
+    // PHASE-24 stubs (implemented after red tests)
+    private int localBlocksPerSlice = 512;
+    private long lastEnvelopeVersion;
+    private java.util.Set<ChunkKey> envelopeChunks = java.util.Set.of();
+    private AABB envelopeBounds;
+    private String lastChunkStatus = "CHUNK_READY";
+    private long trajectoryGeneration;
+    public void setLocalBlocksPerSlice(int blocks) { this.localBlocksPerSlice = Math.max(1, blocks); }
+    public int localBlocksPerSlice() { return localBlocksPerSlice; }
+    public String lastChunkStatus() { return lastChunkStatus; }
+    public AABB envelopeBounds() { return envelopeBounds; }
+    public java.util.Set<ChunkKey> envelopeChunks() { return envelopeChunks; }
+    public long trajectoryGeneration() { return trajectoryGeneration; }
+    public long lastEnvelopeVersion() { return lastEnvelopeVersion; }
+
     /** PHASE-23: the validated braking samples (for tests/diagnostics); null when not braking. */
     public List<ActionTrajectory.Sample> brakePlanSamples() {
         return brakePlan == null ? null : brakePlan.samples();

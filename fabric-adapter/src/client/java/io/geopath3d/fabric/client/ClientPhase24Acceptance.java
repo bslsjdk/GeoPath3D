@@ -400,11 +400,8 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                 }
                 case 5, 6, 7, 10 -> replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 case 8 -> {
-                    int landingCx = ((int) Math.floor(player.getX() + 2.0)) >> 4;
-                    unloadChunk(client, landingCx, (int) Math.floor(player.getZ()) >> 4);
-                    unloadChunk(client, arenaChunkX + 1, arenaChunkZ);
-                    unloadedThisScenario = true;
-                    event("unloaded landing chunk cx=" + landingCx);
+                    // first trigger ordinary landing material change so recovery enters AIRBORNE_RECOVERY
+                    replaceFloor(client, arenaX(2), arenaZ(0), Blocks.PACKED_ICE.getDefaultState());
                 }
                 case 9 -> { // manual takeover right in mid-air (normal keys on real input after recovery aborts)
                     manualInjected = true;
@@ -413,7 +410,16 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
             }
             event("mid-air change injected for scenario " + scenario);
         }
-        if (scenario == 5 || scenario == 6 || scenario == 7 || scenario == 8) {
+        if (scenario == 8 && recovering && !injected2 && !player.isOnGround()) {
+            injected2 = true;
+            int landingCx = ((int) Math.floor(player.getX() + 1.5)) >> 4;
+            int landingCz = ((int) Math.floor(player.getZ())) >> 4;
+            unloadChunk(client, landingCx, landingCz);
+            unloadChunk(client, arenaChunkX + 1, arenaChunkZ);
+            unloadedThisScenario = true;
+            event("unloaded landing chunk (" + landingCx + "," + landingCz + ") mid-air during airborne recovery");
+        }
+        if (scenario == 5 || scenario == 6 || scenario == 7) {
             // fire secondary event AFTER recovery has started, on a subsequent tick
             if (recovering && !injected2 && recoveryObservedTicks >= (scenario == 8 ? 1 : 2)) {
                 injected2 = true;
@@ -423,10 +429,11 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                         unloadChunk(client, arenaChunkX + 1, arenaChunkZ);
                         unloadedThisScenario = true;
                     }
-                    case 7, 8 -> {
+                    case 7 -> {
                         removeBlock(client, arenaX(3), arenaY(), arenaZ(1));
                         placeBlock(client, arenaX(1), arenaY() + 2, arenaZ(0), "stone");
                     }
+                    case 8 -> { /* landing chunk unload already injected mid-air; let unload packet apply */ }
                 }
                 event("secondary event during airborne recovery: scenario " + scenario);
             }
@@ -681,6 +688,10 @@ public final class ClientPhase24Acceptance extends ClientPhase20Acceptance {
                             var sp = server.getPlayerManager().getPlayer(player.getUuid());
                             if (sp != null) sp.teleport(server.getOverworld(), centerX, centerY, centerZ, 0f, 0f);
                         });
+                    }
+                    if (settleResetTicks == 6) {
+                        refreshChunk(client, arenaChunkX, arenaChunkZ);
+                        refreshChunk(client, arenaChunkX + 1, arenaChunkZ);
                     }
                     long v = source.environmentVersion();
                     if (v != lastVersionSeen) { lastVersionSeen = v; quietTicks = 0; } else quietTicks++;

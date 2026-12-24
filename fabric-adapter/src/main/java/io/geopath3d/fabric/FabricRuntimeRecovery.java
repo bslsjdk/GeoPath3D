@@ -16,6 +16,8 @@ import io.geopath3d.runtime.RecoveryState;
 import io.geopath3d.runtime.RegionVersion;
 import io.geopath3d.runtime.ReplanFailureReason;
 import io.geopath3d.runtime.WorldStateSource;
+import io.geopath3d.runtime.EntityObservation;
+import io.geopath3d.runtime.DynamicRevision;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
@@ -118,6 +120,15 @@ public final class FabricRuntimeRecovery {
         abort(reason);
     }
 
+    // PHASE-25: dynamic entity bridge (set by FabricNavigationExecution)
+    private java.util.function.Supplier<Long> dynamicRevisionSupplier;
+    private java.util.function.Supplier<List<EntityObservation>> observationsSupplier;
+    public void setDynamicBridge(java.util.function.Supplier<Long> revisionSupplier,
+                                 java.util.function.Supplier<List<EntityObservation>> observationsSupplier) {
+        this.dynamicRevisionSupplier = revisionSupplier;
+        this.observationsSupplier = observationsSupplier;
+    }
+
     /** Starts a recovery episode for the given invalidation; releases original control input. */
     public void begin(FabricWorldStateSource source, ClientWorld world, String dimension, long requestId,
                       Vector3 goal, MotionParameters motion, Action inFlight, int actionTick,
@@ -186,6 +197,38 @@ public final class FabricRuntimeRecovery {
             }
             @Override public boolean supportsChangeTracking() {
                 return source.supportsChangeTracking();
+            }
+            @Override public Long currentDynamicRevision() {
+                return dynamicRevisionSupplier == null ? null : dynamicRevisionSupplier.get();
+            }
+            @Override public boolean dynamicRiskInEnvelope(long nowTick, List<AABB> remainingVolumes) {
+                if (observationsSupplier == null) return false;
+                var obs = observationsSupplier.get();
+                if (obs == null || obs.isEmpty()) return false;
+                for (EntityObservation o : obs) {
+                    if (o.isExpiredAt(nowTick)) return true; // expired observation = risk
+                    try {
+                        var p = o.predict(nowTick);
+                        // capability: UNKNOWN -> risk (never treated as static)
+                        if (!"CONSTANT_VELOCITY".equals(p.motionKind())) return true;
+                        for (AABB vol : remainingVolumes) {
+                            // sweep obstacle across the whole window; inflate by max error
+                            long lo = Math.max(nowTick, p.validFromTick());
+                            long hi = Math.min(nowTick + 40, p.validToTick());
+                            if (hi < lo) return true;
+                            AABB b = p.conservativeBoundsOver(lo, hi);
+                            double err = p.maxErrorOver(lo, hi);
+                            if (!Double.isFinite(err)) return true;
+                            AABB inflated = new AABB(
+                                    new Vector3(b.minX() - err, b.minY() - err, b.minZ() - err),
+                                    new Vector3(b.maxX() + err, b.maxY() + err, b.maxZ() + err));
+                            if (vol.intersects(inflated)) return true;
+                        }
+                    } catch (RuntimeException ex) {
+                        return true; // cannot prove safety -> risk
+                    }
+                }
+                return false;
             }
             @Override public RecoverySession.SnapshotSession startSnapshot(int minX, int minY, int minZ,
                                                                           int maxX, int maxY, int maxZ) {

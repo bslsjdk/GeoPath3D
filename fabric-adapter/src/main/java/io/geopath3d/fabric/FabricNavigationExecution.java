@@ -1,6 +1,9 @@
 package io.geopath3d.fabric;
 
 import io.geopath3d.math.Vector3;
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.runtime.EntityObservation;
+import io.geopath3d.runtime.DynamicRevision;
 import io.geopath3d.path.Path;
 import io.geopath3d.runtime.ChunkCoverage;
 import io.geopath3d.runtime.ChunkKey;
@@ -67,6 +70,13 @@ public final class FabricNavigationExecution {
     public int recoveryFailureCount() { return recoveryFailureCount; }
     private String lastRecoveryFailureDetail = "";
     private String lastStaleSkippedRecoveryReason = "";
+    // PHASE-25: dynamic entity observation source (client thread only) + last revision seen
+    private FabricEntityObservationSource entitySource;
+    private long lastEntityRevision = DynamicRevision.current();
+    private volatile List<EntityObservation> lastObservations = List.of();
+    public void setEntityObservationSource(FabricEntityObservationSource src) { this.entitySource = src; }
+    public List<EntityObservation> lastEntityObservations() { return lastObservations; }
+    public long lastEntityRevision() { return lastEntityRevision; }
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
     private boolean epochDisconnected;
@@ -174,6 +184,31 @@ public final class FabricNavigationExecution {
         }
         ticks++;
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        // PHASE-25: observe dynamic entities in the corridor region each tick (client thread);
+        // material changes bump the global DynamicRevision so recovery/envelope gates react.
+        if (entitySource != null) {
+            try {
+                var box = ps.box();
+                var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
+                        box.maxX() + 10, box.maxY() + 6, box.maxZ() + 10);
+                var obs = entitySource.observe(currentWorld, ticks, roi);
+                boolean materiallyChanged = obs.size() != lastObservations.size();
+                if (!materiallyChanged) {
+                    for (int i = 0; i < obs.size(); i++) {
+                        var a = obs.get(i); var b = lastObservations.get(i);
+                        if (a.entityId() != b.entityId()
+                                || a.position().distance(b.position()) > 0.25
+                                || a.velocity().distance(b.velocity()) > 0.05) {
+                            materiallyChanged = true; break;
+                        }
+                    }
+                }
+                if (materiallyChanged) {
+                    lastObservations = obs;
+                    lastEntityRevision = DynamicRevision.bump();
+                }
+            } catch (RuntimeException ignored) { }
+        }
         // live facts for the controller
         boolean frontBlocked = isFrontBlocked(player, currentWorld);
         boolean supported = hasGroundSupport(player, currentWorld);
@@ -249,6 +284,7 @@ public final class FabricNavigationExecution {
         int actionTick = controller.actionTick();
         // PHASE-24: even when invalidating while airborne we pass the real in-flight action and
         // the action's CURRENT tick index, never a fake grounded action.
+        recovery.setDynamicBridge(() -> lastEntityRevision, () -> lastObservations);
         recovery.begin(source, currentWorld, dimension, requestId, handle() == null ? null : handle().path().goal(),
                 motion, inFlight, actionTick, input, reason == null ? "path invalidated" : reason);
         recoveryStartTick = System.nanoTime();

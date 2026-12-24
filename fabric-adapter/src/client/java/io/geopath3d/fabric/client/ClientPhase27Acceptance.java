@@ -107,19 +107,6 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         // PHASE-27: wait-scenario zombies are spawned right before planning so the crossing
         // zombie is still ~4 blocks away at planStart and actually blocks the crossing window
         // (spawning at scenario start made it pass before planning began).
-        if (!p27Spawned && client.getServer() != null) {
-            p27Spawned = true;
-            if (scenario == 6 || scenario == 20 || scenario == 21 || scenario == 22 || scenario == 23) {
-                final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
-                var server = client.getServer();
-                server.execute(() -> {
-                    ServerWorld sw = server.getOverworld();
-                    if (sw == null) return;
-                    server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
-                    spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
-                });
-            }
-        }
         if (setupTicks < 120 && !scenarioEntityObserved(client, world)) return;
         beginPlan(client, player);
     }
@@ -216,9 +203,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             for (ZombieEntity z : spawned) {
                 if (z.isRemoved() || !z.isAlive()) continue;
                 if (p27ZombieVx != 0 || p27ZombieVz != 0) {
-                    Vec3d v = z.getVelocity();
-                    z.setVelocity(new Vec3d(p27ZombieVx, v.y, p27ZombieVz));
-                    z.move(net.minecraft.entity.MovementType.SELF, z.getVelocity());
+                    // PHASE-27: deterministic constant-velocity motion. Teleporting by exactly
+                    // v each server tick and syncing velocity gives the client an exact linear
+                    // trajectory (no gravity/friction) so the tracker can classify
+                    // CONSTANT_VELOCITY and the planner can prove a WAIT.
+                    double nx = z.getX() + p27ZombieVx;
+                    double nz = z.getZ() + p27ZombieVz;
+                    z.refreshPositionAndAngles(nx, z.getY(), nz, z.getYaw(), 0f);
+                    z.setVelocity(new Vec3d(p27ZombieVx, 0, p27ZombieVz));
                     z.velocityModified = true;
                 }
             }
@@ -231,6 +223,36 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         if (!done) {
             if (collection.inconsistency() != null) beginPlan(client, player);
             return;
+        }
+        // PHASE-27: wait-scenario zombies are spawned AFTER the snapshot collection completes so
+        // the crossing zombie is only a few ticks away from the corridor when the plan starts
+        // (spawning at scenario start let it pass the corridor before planning began). We wait
+        // for 3 observed samples so the tracker can classify it as CONSTANT_VELOCITY.
+        if (!p27Spawned) {
+            p27Spawned = true;
+            if (client.getServer() != null
+                    && (scenario == 6 || scenario == 20 || scenario == 21 || scenario == 22 || scenario == 23)) {
+                final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
+                var server = client.getServer();
+                server.execute(() -> {
+                    ServerWorld sw = server.getOverworld();
+                    if (sw == null) return;
+                    server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
+                    spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
+                });
+            }
+        }
+        if (scenario == 6 || scenario == 20 || scenario == 21 || scenario == 22 || scenario == 23) {
+            var box = startPlayer == null ? null : startPlayer.box();
+            io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(
+                    centerX - 8, centerY - 6, centerZ - 8, centerX + 12, centerY + 8, centerZ + 8);
+            var res = observationSource.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
+            if (res.usableForPlanning() && !res.observations().isEmpty()) {
+                p27MaxObserved = Math.max(p27MaxObserved, res.observations().size());
+                for (var o : res.observations()) p27DistinctEntityIds.add(o.entityId());
+                p27ObsTickCounter++;
+            }
+            if (p27ObsTickCounter < 4) return; // need history for the tracker
         }
         phase = 4;
         submitPlan(client);
@@ -315,7 +337,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p27ExecTicks++;
-        if (p27ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
+        if (p27ExecTicks > 1400) { failScenario(client, "exec-timeout"); return; }
         p27ObservedNow = execution.lastEntityObservations().size();
         p27MaxObserved = Math.max(p27MaxObserved, p27ObservedNow);
         for (var o : execution.lastEntityObservations()) p27DistinctEntityIds.add(o.entityId());

@@ -14,6 +14,7 @@ import io.geopath3d.runtime.WorldStateSource;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
+import java.util.List;
 import net.minecraft.util.math.BlockPos;
 
 /**
@@ -56,6 +57,8 @@ public final class FabricNavigationExecution {
     private int localSnapshotSlices;
     private long lastRecoveryEnvelopeVersion;
     private long lastRecoveryChunkLifecycle;
+    private List<FabricRuntimeRecovery.TraceRow> lastRecoveryTrace = List.of();
+    public List<FabricRuntimeRecovery.TraceRow> lastRecoveryTrace() { return lastRecoveryTrace; }
     private ReplanFailureReason lastRecoveryFailure;
     private String lastRecoveryFailureDetail = "";
     private long lastRecoveryGeneration;
@@ -259,6 +262,7 @@ public final class FabricNavigationExecution {
             // Clear the recovery episode first so the release below does not record the normal
             // handover as a recovery abort/failure.
             FabricRuntimeRecovery committed = recovery;
+            lastRecoveryTrace = committed.trace();
             recovery = null;
             try {
                 release();
@@ -284,6 +288,7 @@ public final class FabricNavigationExecution {
             }
         }
         if (out.state() == RecoveryState.FAILED || out.state() == RecoveryState.REPLAN_FAILED) {
+            lastRecoveryTrace = recovery.trace();
             lastRecoveryFailure = recovery.failure();
             lastRecoveryFailureDetail = recovery.failureDetail();
             lastStatus = "recovery failed: " + lastRecoveryFailure + " " + lastRecoveryFailureDetail;

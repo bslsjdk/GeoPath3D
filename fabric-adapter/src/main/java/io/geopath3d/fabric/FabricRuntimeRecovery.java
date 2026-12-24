@@ -21,6 +21,8 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * PHASE-23: Fabric binding of {@link RecoverySession}. Client thread only for all live reads
@@ -65,6 +67,14 @@ public final class FabricRuntimeRecovery {
     private long maxLocalDisplacementScaled;
     private int lastLocalSliceBlocks;
     private double maxBrakeStartError;
+    public record TraceRow(long localTick, double x, double y, double z, double vx, double vy, double vz,
+                           boolean onGround, float yaw, double forward, double sideways, boolean jumping,
+                           String state, long generation, long trajectoryGeneration,
+                           double envVersion, long chunkLifecycle, double envMinX, double envMinY, double envMinZ,
+                           double envMaxX, double envMaxY, double envMaxZ) {}
+    private final List<TraceRow> trace = new ArrayList<>();
+    public List<TraceRow> trace() { return List.copyOf(trace); }
+    public void clearTrace() { trace.clear(); }
 
     public FabricRuntimeRecovery(FabricNavigationService service, int maxAttempts, int coalesceTicks) {
         if (service == null) throw new IllegalArgumentException("service required");
@@ -191,6 +201,18 @@ public final class FabricRuntimeRecovery {
         };
         RecoverySession.Output out = session.tick(tick, real, ports);
         lastNote = out.detail() == null ? "" : out.detail();
+        AABB eb = session.currentEnvelope() != null ? session.currentEnvelope().bounds : null;
+        float outYaw = Float.isNaN(out.yawDegrees()) ? real.yawDegrees() : out.yawDegrees();
+        // record the input this tick is about to emit (applied by the caller right after)
+        double fwd = out.releaseInput() ? 0 : out.forward();
+        double side = out.releaseInput() ? 0 : out.sideways();
+        boolean jmp = !out.releaseInput() && out.jump();
+        long lc = source.chunkLifecycleVersion((int) Math.floor(ps.x()), (int) Math.floor(ps.z()));
+        trace.add(new TraceRow(tick, ps.x(), ps.y(), ps.z(), vel.x, vel.y, vel.z, ps.onGround(),
+                outYaw, fwd, side, jmp, out.state().name(), out.generation(),
+                session.trajectoryGeneration(), source.environmentVersion(), lc,
+                eb != null ? eb.minX() : 0, eb != null ? eb.minY() : 0, eb != null ? eb.minZ() : 0,
+                eb != null ? eb.maxX() : 0, eb != null ? eb.maxY() : 0, eb != null ? eb.maxZ() : 0));
         if (out.state() == RecoveryState.READY_TO_RESUME || out.state() == RecoveryState.RUNNING) {
             if (out.readyPath() != null) {
                 readyPath = out.readyPath();

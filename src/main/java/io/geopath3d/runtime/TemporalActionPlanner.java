@@ -198,7 +198,8 @@ public final class TemporalActionPlanner {
                     + " dynamicChecks=" + dynamicChecks + " expanded=" + expanded + " states=" + best.size()
                     + " firstReason=" + lastDynReason + ")",
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                            best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count()));
+                            best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                            tGen, tDyn, tWait, 0, 0));
         }
         // PHASE-26: goal already at the start position (no action needed): a zero-segment path
         // at the start position; callers that require movement check waypoints.size() >= 2.
@@ -233,7 +234,8 @@ public final class TemporalActionPlanner {
         if (!vr.valid()) {
             return new Result(null, -1, false, "reconstructed path failed static validation",
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                            best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count()));
+                            best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                            tGen, tDyn, tWait, 0, 0));
         }
         long totalSearch = System.nanoTime() - searchStart;
         long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);

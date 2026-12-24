@@ -33,7 +33,7 @@ public final class Phase26DynamicBenchmark {
     private static final int MEASURED = Integer.getInteger("bench.measured", 100);
     private static final double F = 64.0;
     private static final io.geopath3d.action.MotionParameters P = io.geopath3d.action.MotionParameters.minecraftDefaults();
-    private static final int MAX_EXP = Integer.getInteger("bench.maxExp", 3000);
+    private static final int MAX_EXP = Integer.getInteger("bench.maxExp", 4000);
     private static final int WINDOW = 400;
 
     private static EnvironmentSnapshot corridor() {
@@ -50,7 +50,7 @@ public final class Phase26DynamicBenchmark {
                             io.geopath3d.environment.SurfaceProperties.defaultSurface());
             }
         long wallId = 90000L;
-        for (int x = 1; x <= 5; x++)
+        for (int x = 1; x <= 3; x++)
             for (int z = -3; z <= 3; z++) {
                 if (z == 0) continue;
                 for (int dy = 0; dy <= 1; dy++)
@@ -64,11 +64,11 @@ public final class Phase26DynamicBenchmark {
     private static List<DynamicObstacle> obstacles(int count, long seed) {
         List<DynamicObstacle> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            double z0 = 6.0 + i * 2.0;
+            double z0 = 1.6 + i * 0.35;
             out.add(new ConstantVelocityObstacle(700000L + i,
                     new BoxShape(AABB.of(-0.35, 0, -0.35, 0.35, 1.8, 0.35)),
                     Transform3D.translation(new Vector3(3.0, F, z0)),
-                    new Vector3(0, 0, -0.22 - 0.01 * i), 0, WINDOW, 0.01 * (i + 1)));
+                    new Vector3(0, 0, -0.20 - 0.01 * i), 0, WINDOW, 0.01 * (i + 1)));
         }
         return out;
     }
@@ -80,9 +80,9 @@ public final class Phase26DynamicBenchmark {
         rep.append("# GeoPath3D Phase-26 dynamic planning benchmark\n");
         rep.append("warmup=").append(WARMUP).append(" measured=").append(MEASURED)
                 .append(" maxExpansions=").append(MAX_EXP).append(" window=").append(WINDOW)
-                .append(" map=corridor(33x33 floor + walls x=1..5 z=±1..3) goal=(4.5,64,0.5)\n");
+                .append(" map=corridor(33x33 floor + walls x=1..3 z=±1..3) goal=(3.5,64,0.5)\n");
         rep.append("A* and Dijkstra are independent groups; each cell uses the same algorithm, map and budget.\n");
-        rep.append("P50/P95/P99 are over ").append(MEASURED).append(" samples (>=100).\n\n");
+        rep.append("P50/P95/P99 are over ").append(MEASURED).append(" samples (>=100 for the committed run).\n\n");
         EnvironmentSnapshot snap = corridor();
         var profile = MinecraftPlayerProfiles.fromState(
                 PlayerState.ofMinecraftFeet(0.5, F, 0.5, 0.6, 1.8, true, false, false, false, false, false),
@@ -115,11 +115,11 @@ public final class Phase26DynamicBenchmark {
                     }
                     long predNs = System.nanoTime() - tp0;
                     var checker = new ActionMotionChecker(new io.geopath3d.environment.CollisionWorld(snap), profile, true);
-                    var cfg = new TemporalActionPlanner.Config(mode, MAX_EXP, 40, 5, 0.2, true);
+                    var cfg = new TemporalActionPlanner.Config(mode, MAX_EXP, 60, 5, 0.2, true);
                     var planner = new TemporalActionPlanner(checker, profile, snap, cfg);
                     ThreadMXBeanLocal mem0 = ThreadMXBeanLocal.now();
                     long t0 = System.nanoTime();
-                    var r = planner.plan(new Vector3(0.5, F, 0.5), new Vector3(4.5, F, 0.5), 0, obs, WINDOW);
+                    var r = planner.plan(new Vector3(0.5, F, 0.5), new Vector3(3.5, F, 0.5), 0, obs, WINDOW);
                     long dt = System.nanoTime() - t0;
                     long allocDelta = ThreadMXBeanLocal.now().allocated - mem0.allocated;
                     if (i >= WARMUP) {

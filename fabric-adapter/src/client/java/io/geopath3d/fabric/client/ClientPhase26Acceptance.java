@@ -121,41 +121,43 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
     private void buildScenario(MinecraftClient client, ClientPlayerEntity player) {
         if (client.getServer() == null) return;
         var server = client.getServer();
-        int sx = arenaX(3), sz = arenaZ(0);
+        // PHASE-26: spawn positions are relative to the PLAYER's centre (centerX/centerZ), which
+        // is where the route starts. arenaX() is the chunk corner and can be ~14 blocks away.
+        final double bx = centerX, by = centerY, bz = centerZ;
         server.execute(() -> {
             ServerWorld sw = server.getOverworld();
             if (sw == null) return;
             switch (scenario) {
-                case 0 -> spawnTracked(sw, sx, sz, 0, 0);
-                case 1, 5 -> spawnTracked(sw, sx, sz + 6, 0, -0.18);
-                case 2 -> spawnTracked(sw, arenaX(1), sz, 0.06, 0);
-                case 3 -> spawnTracked(sw, arenaX(6), sz, -0.08, 0);
-                case 4 -> spawnTracked(sw, sx, sz, 0, 0.25);
-                case 6 -> spawnTracked(sw, sx, sz, 0, 0);
-                case 7 -> spawnTracked(sw, arenaX(3), sz, 0, 0);
-                case 8 -> { buildPlatform(client); spawnTracked(sw, arenaX(4), sz, 0, 0); }
-                case 9 -> { buildPlatform(client); spawnTracked(sw, arenaX(4), sz, 0, 0); }
-                case 10, 11, 16 -> spawnTracked(sw, sx, sz, 0, 0);
-                case 12 -> spawnTracked(sw, sx, sz, 0, 0);
-                case 13 -> { /* new entity at exec */ }
-                case 14, 15, 17 -> spawnTracked(sw, sx, sz, 0, 0);
-                case 18 -> { buildPlatform(client); spawnTracked(sw, sx, sz, 0, 0); }
-                case 19 -> spawnTracked(sw, sx, sz, 0, 0);
+                case 0, 6, 7, 10, 11, 14, 15, 16, 17, 19 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
+                case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
+                case 3 -> spawnAt(sw, bx + 5.0, by, bz, -0.06, 0);
+                case 4 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0.20);
+                case 8 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
+                case 9 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 4.0, by, bz, 0, 0); }
+                case 12 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                case 13 -> { /* new entity at exec time */ }
+                case 18 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
                 default -> { }
+            }
+            if (scenario == 17) {
+                spawnAt(sw, bx + 5.0, by, bz + 1.0, 0, 0);
             }
         });
     }
 
-    private void buildPlatform(MinecraftClient client) {
+    private void buildPlatform(MinecraftClient client, double bx, double bz) {
+        int bx0 = (int) Math.floor(bx), bz0 = (int) Math.floor(bz);
         for (int dx = 2; dx <= 3; dx++)
             for (int dz = -1; dz <= 1; dz++)
-                placeBlock(client, arenaX(dx), arenaY(), arenaZ(dz), "stone");
+                placeBlock(client, bx0 + dx, arenaY(), bz0 + dz, "stone");
     }
 
-    private void spawnTracked(ServerWorld sw, int x, int zCol, double vx, double vz) {
+    /** Server thread: spawns a real zombie at world coordinates (x, y, z are feet-centre). */
+    private void spawnAt(ServerWorld sw, double x, double y, double z, double vx, double vz) {
         ZombieEntity zombie = EntityType.ZOMBIE.create(sw);
         if (zombie == null) return;
-        zombie.refreshPositionAndAngles(x + 0.5, arenaY(), zCol + 0.5, 0f, 0f);
+        zombie.refreshPositionAndAngles(x, y, z, 0f, 0f);
         zombie.setPersistent();
         zombie.setAiDisabled(true);
         sw.spawnEntity(zombie);
@@ -163,6 +165,12 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         spawned.add(zombie);
         FabricServerSampler.track(zombie, 1L);
         p26ZombieVx = vx; p26ZombieVz = vz;
+    }
+
+    private void buildPlatform(MinecraftClient client) {
+        for (int dx = 2; dx <= 3; dx++)
+            for (int dz = -1; dz <= 1; dz++)
+                placeBlock(client, arenaX(dx), arenaY(), arenaZ(dz), "stone");
     }
 
     private void driveZombies(MinecraftClient client) {
@@ -308,7 +316,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         if (sw == null) return;
                         ZombieEntity z = EntityType.ZOMBIE.create(sw);
                         if (z == null) return;
-                        z.refreshPositionAndAngles(arenaX(4) + 0.5, arenaY(), arenaZ(0) + 0.5, 0f, 0f);
+                        z.refreshPositionAndAngles(centerX + 4.0, centerY, centerZ, 0f, 0f);
                         z.setPersistent(); z.setAiDisabled(true);
                         sw.spawnEntity(z);
                         spawned.add(z);
@@ -323,7 +331,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     if (server != null) server.execute(() -> {
                         for (ZombieEntity z : spawned) {
                             if (!z.isRemoved()) {
-                                z.refreshPositionAndAngles(arenaX(2) + 0.5, arenaY(), arenaZ(0) + 0.5, 0f, 0f);
+                                z.refreshPositionAndAngles(centerX + 2.0, centerY, centerZ, 0f, 0f);
                                 z.velocityModified = true;
                             }
                         }

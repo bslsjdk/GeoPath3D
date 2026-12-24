@@ -20,7 +20,9 @@ import io.geopath3d.runtime.WorldStateSource;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.util.math.BlockPos;
 
 /**
@@ -86,6 +88,34 @@ public final class FabricNavigationExecution {
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
     private boolean epochDisconnected;
+    /**
+     * PHASE-26 P1-5: DynamicRevision bumps only when the new observation deviates beyond the
+     * accumulated prediction-error envelope of the previous observation (or the entity set /
+     * capability / velocity changes materially). Noise inside the error envelope does not
+     * invalidate a prediction; genuine deviation beyond it does.
+     */
+    private boolean revisionThresholdExceeded(List<EntityObservation> current, long nowTick) {
+        if (current.size() != lastObservations.size()) return true;
+        Map<Long, EntityObservation> prev = new HashMap<>();
+        for (EntityObservation o : lastObservations) prev.put(o.entityId(), o);
+        for (EntityObservation o : current) {
+            EntityObservation p = prev.get(o.entityId());
+            if (p == null) return true;
+            if (!p.motionCapability().equals(o.motionCapability())) return true;
+            double err;
+            try {
+                var pred = p.predict(nowTick);
+                err = pred.errorAt(nowTick);
+                if (!Double.isFinite(err)) return true; // UNKNOWN/expired: any change is material
+                var expected = pred.transformAt(nowTick).translation();
+                if (expected.distance(o.position()) > err + 0.05) return true;
+            } catch (RuntimeException ex) {
+                return true; // expired prediction: re-observation is material
+            }
+            if (p.velocity().distance(o.velocity()) > 0.05) return true;
+        }
+        return false;
+    }
     // PHASE-26 P0-4: RUNNING-state dynamic monitor (blocks old control before it is applied)
     private final RunningDynamicMonitor dynamicMonitor = new RunningDynamicMonitor(io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
     private long acceptedDynamicRevision = -1;
@@ -212,17 +242,7 @@ public final class FabricNavigationExecution {
                 // PHASE-26: observation outcome is explicit — a failure/expired/missing result is
                 // NOT "no entities"; it is recorded and gates RUNNING execution below.
                 lastObservationStatus = res.status();
-                boolean materiallyChanged = obs.size() != lastObservations.size();
-                if (!materiallyChanged) {
-                    for (int i = 0; i < obs.size(); i++) {
-                        var a = obs.get(i); var b = lastObservations.get(i);
-                        if (a.entityId() != b.entityId()
-                                || a.position().distance(b.position()) > 0.25
-                                || a.velocity().distance(b.velocity()) > 0.05) {
-                            materiallyChanged = true; break;
-                        }
-                    }
-                }
+                boolean materiallyChanged = revisionThresholdExceeded(obs, ticks);
                 if (materiallyChanged) {
                     lastObservations = obs;
                     lastEntityRevision = DynamicRevision.bump();
@@ -243,14 +263,12 @@ public final class FabricNavigationExecution {
                     new ObservationResult(lastObservationStatus == null ? ObservationResult.Status.NOT_INITIALIZED
                             : lastObservationStatus, lastObservations, ticks, lastEntityRevision, ""))) {
                 riskReason = "dynamic observation " + lastObservationStatus;
-            } else if (acceptedDynamicRevision >= 0 && acceptedDynamicRevision != lastEntityRevision) {
-                riskReason = "dynamic revision stale: accepted=" + acceptedDynamicRevision
-                        + " current=" + lastEntityRevision;
             } else if (profile != null) {
                 var obstacles = DynamicAdapter.obstacles(lastObservations, currentWorld, dimension, ticks);
                 var verdict = dynamicMonitor.check(action, controller.actionTick(), ticks,
                         ticks + 60, profile, obstacles);
                 if (verdict.risk()) riskReason = verdict.reason();
+                else acceptedDynamicRevision = lastEntityRevision; // revalidated against current observations
             }
             if (riskReason != null) {
                 lastDynamicRisk = riskReason;

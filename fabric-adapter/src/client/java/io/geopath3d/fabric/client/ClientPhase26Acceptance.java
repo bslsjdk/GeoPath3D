@@ -135,7 +135,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                 case 0, 6, 7, 10, 11, 14, 15, 16, 17, 19 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
-                case 3 -> spawnAt(sw, bx + 5.0, by, bz, -0.06, 0);
+                case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
                 case 4 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0.20);
                 case 8 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
                 case 9 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 4.0, by, bz, 0, 0); }
@@ -269,6 +269,10 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p26ExecTicks++;
+        if (p26ExecTicks == 1 && p26MaxObserved == 0 && spawned.isEmpty() && scenario != 13) {
+            // entity missing (spawn lost/despawned): respawn once at scenario start
+            buildScenario(client, player);
+        }
         if (p26ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
         p26ObservedNow = execution.lastEntityObservations().size();
         p26MaxObserved = Math.max(p26MaxObserved, p26ObservedNow);

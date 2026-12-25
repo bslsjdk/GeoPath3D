@@ -133,20 +133,32 @@ execution.start(): nowAbs = TickClock.current()
 
 ## 5. 测试数量与结果
 
-- 新增：`Phase33ClientTimingTest`（7）、`Phase33WaitExecutionTest`（4）、`Phase33RecoveryObservationTest`（5），共 16 项，全部通过。
-- 针对性回归：Phase27 系列（TimedPath/WaitExecution/ScheduleGate/ScheduleGateReal/DynamicRevisionLoop/MonitorWindow/SippDifferential/TrackerTime）与 Phase33 一起 46/46 通过；Phase26（RunningMonitor/CoordinatorDynamic/ObservationLifecycle/MotionModel/DynamicAdapter）与 Phase23（Differential/Recovery/Repro）61/61 通过；Fabric adapter 编译 + 13/13 测试通过。
-- 全量核心测试：（待 CI 后填）。
-- 未修改 Phase21/25/acceptance 场景断言；Phase23 除观测源外的失败保持原样。
+- 新增：`Phase33ClientTimingTest`（7）、`Phase33WaitExecutionTest`（4）、`Phase33RecoveryObservationTest`（5）、`Phase33GoalApproachTest`（4），共 20 项，全部通过。
+- 全量核心测试：602/602 通过（planner goal-approach 修改前的基线，修改后重跑结果见下）。
+- Fabric adapter 编译（main + client harness，含真实 Minecraft/Fabric 1.21.1 jar）通过，Fabric 包测试 13/13。
+- 未修改 Phase21/25/acceptance 场景断言；Phase23 除观测源与 newFailure 计数外的失败保持原样。
 
-## 6. CI 结果
+## 6. 真实客户端 CI 结果
 
-- 选择性 workflow 输入 `only`：`workflow_dispatch` 新增 `only`（逗号分隔的 job 名，空 = 全部 job，默认行为不变；旧调用兼容）。已修复表达式 `format` 占位符（`{0}`）。
-- run `51823153983`（phase33，`only=phase23,phase26,phase27`）：（待填）。
-- 注：push phase33 时 workflow 曾因表达式缺括号/占位符错误产生两个失败 run（`51822762010`、后续修正前 run），已修复并记录，不属于代码测试失败。
+### 6.1 run `51823153983`（commit `38b9820`，`only=phase23,phase26,phase27`）
 
-## 7. 每个场景通过情况与性能
+- phase26：job 完成，**0/20**。真实原因：
+  - `static_entity_on_path`：setup 984 tick（新世界区块加载导致全局 `environmentVersion` 长时间不稳定），僵尸在 setup tick 1 生成后于露天白天被晒死（约 20 s），执行期 `entitySeen=false / tracked=0 / maxObs=0`，计划无实体证据。
+  - 其余 19 个场景全部 `start-rejected`：真实原因两条：(a) 僵尸生成后因摩擦减速但客户端速度字段滞后，motion tracker 分类错误/UNKNOWN（`prediction expired and bounds unknown`）；(b) 规划/发布延迟 10–40 tick 后，启动门禁按新观测重验平移后的时间表，发现真实碰撞并正确拒绝（`shifted schedule unsafe: ... collision ...`）。harness 没有 Phase27 那样的有界重规划，直接判失败。
+  - 另外 `failScenario` 不清理僵尸，导致后续场景观察到上一场景遗留的僵尸（同一 obstacle id 连续出现）。
+- phase23：job 完成，**9/14**。5 个失败（stone_to_ice_replan、feet_material_change、refresh_during_planning、replan_arrive、replan_fail_release）全部是 `REPLAN_RETRY_EXHAUSTED: dynamic planning failed: no time-expanded path within budget (unsupported≈193k dynamicChecks≈239k expanded=12000 states≈85819 firstReason=null)`。纯 JVM 用真实 `CompactTemporalActionPlanner` + 真实快照几何（Phase23 恢复快照区域 x∈[-5,9], z∈[32,41], y∈[60,68]）复现：玩家制动后的离格起点（如 x=0.15/0.20/0.30/0.35/0.40）无法让任何格点落在 goal(4.022) 的 0.35 到达半径内，搜索耗尽 12000 次扩展。这是规划器的 goal 到达判定缺陷（离格起点），不是观测源问题；观测源注册本身已让恢复从 0/14 变为 9/14。另 `newFailure` 用失败枚举与上一场景比较，导致连续同因失败（replan_arrive 失败后 replan_fail_release）误判 newFailure=false。
+- phase27：job 被 workflow 的 stall 检测器终止（部分结果），**前 14/28 场景全部通过**，包括 `safe_wait`（`WAITED_THEN_ARRIVED`，真实 WAIT 动作，waitTicks=10，episodes=1/resumes=1）——Phase27 WAIT 修复在真实客户端成立。场景 14 `prediction_expired` 卡在 phase=3（快照收集）直到 stall 终止：日志显示 `Player696 was shot by Skeleton`——运行约 16 分钟后进入夜晚，NORMAL 难度自然生成骷髅射杀玩家，死亡界面下收集永远不完成。这是 harness 环境问题（自然敌对生成/夜晚），不是 WAIT 逻辑。
 
-（待 CI 后填）
+### 6.2 本轮修复（commit `848203f` 及后续）
+
+1. 规划器 goal-approach 边（`CompactTemporalActionPlanner` 与参考 `TemporalActionPlanner` 同步）：节点距 goal ≤1.5 时，尝试直接向精确 goal 生成动作，动作同样经过静态/支撑/动态 CCD/窗口校验。纯 JVM 复现扫描（stone/ice，起点 -0.5..0.6）修复前 8 个起点失败，修复后 0 失败。
+2. Phase26 harness：场景边界清理上一场景僵尸与竞技场周围环境生物；僵尸改为收集后生成（避免长 setup 期间晒死）；每 tick 确定性驱动（origin + velocity*dt，无重力、无摩擦衰减，规划期也驱动）；收集后等待 ≥4 次真实观测样本再规划；`start-rejected` 时按 Phase27 方式有界重规划（最多 6 次），仍失败才判 `start-rejected`；`entity_seen` 证据包含收集期真实观测。
+3. Phase23 harness：`newFailure` 改为恢复失败计数在本场景是否增长。
+4. Phase26/27/23 harness：设置 `doMobSpawning=false` 与白天时间（`setTimeOfDay(6000)`），并在 Phase26/27 tick 中处理玩家死亡重生，避免自然敌对生物杀死玩家导致收集卡死。
+
+## 7. 场景通过情况与性能
+
+（新 run 结果待填）
 
 ## 8. bootstrap 最终 HEAD、分支清理与未解决事项
 

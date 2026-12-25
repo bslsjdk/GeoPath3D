@@ -114,6 +114,15 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             maxTickNanos = 0; totalTickNanos = 0; tickSamples = 0; staleGenerations = 0;
             preTicks = 0; postTicks = 0; preMaxPos = 0; preMaxVel = 0; postMaxPos = 0; postMaxVel = 0;
             generationAfter = -1;
+            if (client.getServer() != null) {
+                var server = client.getServer();
+                server.execute(() -> {
+                    var sw = server.getOverworld();
+                    if (sw == null) return;
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_MOB_SPAWNING).set(false, server);
+                    sw.setTimeOfDay(6000);
+                });
+            }
             buildStructure(client, player);
             goal = goalFor();
             return;

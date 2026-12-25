@@ -115,6 +115,9 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     public void tick(MinecraftClient client) {
         // PHASE-27: moving scenario zombies are driven on the server every client tick (also
         // during planning) so their motion is continuous from observation through execution.
+        if (client.player != null && (client.player.isDead() || client.player.getHealth() <= 0f)) {
+            client.player.requestRespawn();
+        }
         if (isEnabled() && !finished && (p27ZombieVx != 0 || p27ZombieVz != 0)) driveZombies(client);
         super.tick(client);
     }
@@ -142,6 +145,11 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     for (var e : sw.getOtherEntities(null, box)) {
                         if (e instanceof net.minecraft.entity.mob.MobEntity || e instanceof net.minecraft.entity.passive.PassiveEntity) e.discard();
                     }
+                    // PHASE-33: no natural hostile spawns and always daytime. The previous run
+                    // reached night after ~16 min; a skeleton shot the player during scenario 14
+                    // and the snapshot collection never completed (14/28 scenarios, partial).
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_MOB_SPAWNING).set(false, server);
+                    sw.setTimeOfDay(6000);
                 });
             }
             if (execution != null && service != null) {

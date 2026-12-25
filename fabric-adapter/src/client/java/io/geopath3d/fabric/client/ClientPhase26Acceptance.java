@@ -103,6 +103,11 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         if (e instanceof net.minecraft.entity.mob.MobEntity
                                 || e instanceof net.minecraft.entity.passive.PassiveEntity) e.discard();
                     }
+                    // PHASE-33: no natural hostile spawns and always daytime. The scenario
+                    // zombies are spawned explicitly; a night-time skeleton shot the player in
+                    // the Phase27 real run, after which snapshot collection never completed.
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_MOB_SPAWNING).set(false, server);
+                    sw.setTimeOfDay(6000);
                 });
             }
             if (execution != null && service != null) {
@@ -137,6 +142,9 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         // planning), so their motion is continuous from observation through execution and the
         // client-observed velocity matches the real position (no friction decay / stale
         // velocity that the motion tracker would classify as UNKNOWN).
+        if (client.player != null && (client.player.isDead() || client.player.getHealth() <= 0f)) {
+            client.player.requestRespawn();
+        }
         if (isEnabled() && !finished && (p26ZombieVx != 0 || p26ZombieVz != 0)) driveZombies(client);
         super.tick(client);
     }

@@ -90,7 +90,7 @@ public class ClientPhase20Acceptance {
     protected int scenario, phase, ticks, scenarioTicks, stage, execTicks, setupTicks;
     protected int tickLimit = 30000;
     private final List<String> results = new ArrayList<>();
-    private final List<String> events = new ArrayList<>();
+    protected final List<String> events = new ArrayList<>();
     private int eventCount;
     protected FabricWorldStateSource source;
     protected FabricNavigationService service;

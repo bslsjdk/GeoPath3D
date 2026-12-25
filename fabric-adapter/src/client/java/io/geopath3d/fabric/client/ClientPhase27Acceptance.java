@@ -178,24 +178,42 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             if (sw == null) return;
             server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
             switch (scenario) {
+                case 8, 9, 18 -> buildPlatform(client, bx, bz);
+                case 6, 20, 21, 22, 23 -> buildCorridor(client, bx, bz);
+                default -> { }
+            }
+        });
+    }
+
+    /** PHASE-27: spawn the scenario's initial zombies right after the snapshot collection. */
+    private void spawnScenarioZombies(MinecraftClient client) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
+        server.execute(() -> {
+            ServerWorld sw = server.getOverworld();
+            if (sw == null) return;
+            server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
+            switch (scenario) {
                 case 0, 7, 10, 11, 14, 15, 16, 19, 27 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
-                // PHASE-27: a moving zombie crosses the corridor around the tick the player would
-                // cross it (it leaves afterwards), so the correct plan is WAIT then cross.
-                case 6, 20, 21, 22, 23 -> { buildCorridor(client, bx, bz); /* zombie spawned after the snapshot collection */ }
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
                 case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
                 case 4 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0.20);
-                case 8 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
-                case 9 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 4.0, by, bz, 0, 0); }
+                case 8, 9, 18 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 case 12 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
-                case 13 -> { /* new entity at exec time */ }
-                case 17 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
-                case 18 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
+                case 13 -> { /* new entity enters at exec time */ }
+                case 17 -> {
+                    spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                    spawnAt(sw, bx + 5.0, by, bz + 1.0, 0, 0);
+                }
                 case 24, 25, 26 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                // PHASE-27: wait scenarios — a zombie crossing the 1-block lane at x=3 at the
+                // time the player would cross; it leaves the lane afterwards, so WAIT is the
+                // only safe plan.
+                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 0.5, 0, -0.02);
                 default -> { }
             }
-            if (scenario == 17) spawnAt(sw, bx + 5.0, by, bz + 1.0, 0, 0);
         });
     }
 
@@ -248,26 +266,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             if (collection.inconsistency() != null) beginPlan(client, player);
             return;
         }
-        // PHASE-27: wait-scenario zombies are spawned AFTER the snapshot collection completes so
-        // the crossing zombie is only a few ticks away from the corridor when the plan starts
-        // (spawning at scenario start let it pass the corridor before planning began). We wait
-        // for 3 observed samples so the tracker can classify it as CONSTANT_VELOCITY.
+        // PHASE-27: spawn the scenario zombies AFTER the snapshot collection so their motion is
+        // deterministic from the first observed tick; wait for 4 observed samples so the tracker
+        // has real history (CONSTANT_VELOCITY) before planning.
         if (!p27Spawned) {
             p27Spawned = true;
-            if (client.getServer() != null
-                    && (scenario == 6 || scenario == 20 || scenario == 21 || scenario == 22 || scenario == 23)) {
-                final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
-                var server = client.getServer();
-                server.execute(() -> {
-                    ServerWorld sw = server.getOverworld();
-                    if (sw == null) return;
-                    server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
-                    spawnAt(sw, bx + 3.0, by, bz + 0.5, 0, -0.02);
-                });
-            }
+            spawnScenarioZombies(client);
         }
-        if (scenario == 6 || scenario == 20 || scenario == 21 || scenario == 22 || scenario == 23) {
-            var box = startPlayer == null ? null : startPlayer.box();
+        if (scenario != 13) {
             io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(
                     centerX - 8, centerY - 6, centerZ - 8, centerX + 12, centerY + 8, centerZ + 8);
             var res = observationSource.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
@@ -276,7 +282,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 for (var o : res.observations()) p27DistinctEntityIds.add(o.entityId());
                 p27ObsTickCounter++;
             }
-            if (p27ObsTickCounter < 4) return; // need history for the tracker
+            if (p27ObsTickCounter < 4) return;
         }
         phase = 4;
         submitPlan(client);
@@ -351,7 +357,12 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     boolean ok = execution.start(client.player, accepted.path(), accepted.requestId(),
                             source, live, collection.coverage(), collection.contentRevision(),
                             accepted.timedPath(), accepted.dynamicRevision());
-                    event("start=" + ok + " " + execution.status());
+                    event("start=" + ok + " " + execution.status() + " nowAbs="
+                            + io.geopath3d.runtime.TickClock.current()
+                            + " planStart=" + (accepted.timedPath() == null ? -1 : accepted.timedPath().planStartTick())
+                            + " shift=" + (accepted.timedPath() == null ? -1
+                                : io.geopath3d.runtime.TickClock.current() - accepted.timedPath().planStartTick())
+                            + " obsTick=" + service.lastDynamicObservedTick());
                     if (!ok) {
                         String st = execution.status() == null ? "" : execution.status();
                         boolean retryable = (st.contains("shifted schedule") || st.contains("plan schedule expired")
@@ -620,6 +631,9 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         summary.append("},\"results\":[\n");
         for (int i = 0; i < p27Results.size(); i++)
             summary.append("  ").append(p27Results.get(i)).append(i + 1 < p27Results.size() ? ",\n" : "\n");
+        summary.append("],\n\"events\":[\n");
+        for (int i = 0; i < events.size(); i++)
+            summary.append("  \"").append(escape(events.get(i))).append("\"").append(i + 1 < events.size() ? ",\n" : "\n");
         summary.append("]}");
         try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(outPath()))) {
             w.println(summary);

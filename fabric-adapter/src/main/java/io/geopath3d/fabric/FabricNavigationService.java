@@ -323,6 +323,7 @@ public final class FabricNavigationService {
                 r.coverageComplete(), r.regionVersion(), r.dynamicRevision(),
                 lastDynamicPlanStartTick, lastDynamicWindowEnd, lastDynamicTimedPath);
     }
+    public long lastDynamicObservedTick() { return lastDynamicObservedTick; }
     public long lastSnapshotRevision() { return lastSnapshotRevision; }
     public ClientWorld boundWorld() { return boundWorld; }
     public String dimension() { return dimension; }

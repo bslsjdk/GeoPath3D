@@ -78,11 +78,31 @@ bootstrap ← phase32（merge phase27 + phase31 链）
 
 ## 7. 全量核心测试结果
 
-（待后台全量测试完成后填入：测试数量、通过/失败、耗时。）
+- 合并后全量核心测试：**586 / 586 通过，0 失败、0 跳过**（包含 Phase27 历史测试、Phase28/29/30/31 测试、Phase32 新增 19 项整合差分测试；`javac -J-Xmx512m` + JUnit Console 6.1.3）。
+- Fabric adapter 编译（`javac -proc:none`，含 main + client 源码）通过；Fabric adapter 单元测试 **13 / 13 通过**（`AdapterContractTest`、`Phase22AutoJumpLifecycleTest`、`Phase22SafeFailTest`、`Phase24LifecycleGuardTest`）。
+- 合并过程中发现并修复一个 Phase27 回归：`RunningDynamicMonitor` 的“未来窗口”修复把**已过期预测窗口**也当成了不相关而跳过，导致 `Phase26RunningMonitorTest.expiredPredictionIsRisk` 失败。已修复为：未来窗口（validFrom > endTick）跳过；已过期窗口（validTo < nowTick）用最后已知膨胀体积与剩余轨迹相交判定，相交则 risk。`Phase26RunningMonitorTest` + `Phase27MonitorWindowTest` 9/9 通过，随后全量 586/586。
 
 ## 8. 真实客户端验证结果
 
-（待 dispatch 一次整合后的 `fabric-client-autonav` workflow 后填入：run ID、各 job 结果、phase27 28 个场景通过情况。）
+- 整合后 `fabric-client-autonav` workflow 手动 dispatch 一次（`workflow_dispatch`，ref `phase32`，HEAD `020eb86`）：**run `51814082085` 结论 `success`**，12 个客户端 job 全部 success（autonav、acceptance、phase20–phase27、execperf、phase22cal）；`template`/`session-reuse`/`single-phase20` 按条件跳过。未重复启动第二次完整客户端环境。
+- 各 job 场景级结果（artifact 实测）：
+
+| job | 通过/总数 | 失败场景 |
+|---|---|---|
+| phase20 | 15/15 | — |
+| phase21 | 11/13 | stairs_up、stairs_down |
+| phase22 | 7/7 | — |
+| phase23 | 5/14 | stone_to_ice_replan、ice_to_stone_replan、feet_material_change、material_no_geometry_change、obstacle_added_replan 等 9 项 |
+| phase24 | 23/23 | — |
+| phase25 | 15/20 | static_entity_on_path、crossing_path_early、same_direction、oncoming_pass、left_before_arrival |
+| phase26 | 5/20 | 15 项 `start-rejected`（见下） |
+| phase27 | **26/28** | safe_wait、wait_node_execution |
+| acceptance | 12/13 | deviation |
+| autonav / execperf / phase22cal | job success | — |
+
+- **phase27 核实**：28 场景中 26 通过、2 未通过（`safe_wait`、`wait_node_execution`：本次结果 `ARRIVED_SAFE` 但 `actions=[WALK]`、`waitTicks=0`，即场景未出现 WAIT，与 Phase27 旧 run `51769941820` 的 26/28 一致；不是 28/28 全绿）。
+- 与 `bootstrap 4215392` 基线 artifact 对比：acceptance 12/13 不变、phase20 15/15 不变、phase21 11/13 不变、phase23 5/14 不变、phase24 23/23 不变；phase22 6/7→**7/7**（+1）、phase25 0/20→**15/20**（+15，Phase28-31 的修复/优化）；phase26 20/20→**5/20**（-15）。
+- **phase26 变化的来源（如实记录）**：Phase27 给 `ClientPhase26Acceptance` 接入了 `execution.start(..., timedPath, dynamicRevision)` 时间表/动态版本门禁；phase26 场景的障碍物预测窗口短或计划开始延迟超过 600 tick，导致 `start=false rejected: plan schedule expired: started 956 ticks late (allowed 600)` / `shifted schedule unsafe: ... prediction expired`。在 `phase27` 分支自己的 artifact 中 phase26 为 **4/20**（16 项 start-rejected），合并后的 5/20 不低于 phase27 分支；这是 Phase27 线已有的未完成项，不是本次合并新引入的回归。
 
 ## 9. 性能对比（Phase32IntegrationBenchmark，`-Xmx512m`，reps=5）
 
@@ -106,8 +126,15 @@ bootstrap ← phase32（merge phase27 + phase31 链）
 
 ## 11. bootstrap 最终 HEAD 与分支清理
 
-（待合并与清理完成后填入。）
+- 合并方式：fast-forward（`bootstrap` 未受保护，`4215392` 是 `phase32` 的祖先，非 force push）。
+- bootstrap 最终 HEAD：见本文件所在提交（`phase32` 合并提交 `020eb86` 及其后的报告提交）。
+- 删除的远程分支：待清理后在此处记录（预期：phase17–phase31 及 phase32，前提是每个分支最新提交均为合并后 bootstrap 的祖先、无开放 PR、无运行中任务）。
 
 ## 12. 未完成事项
 
-（待补。）
+1. **phase27 真实客户端 26/28**：`safe_wait`、`wait_node_execution` 两个场景仍未出现 WAIT（`ARRIVED_SAFE` 但 `actions=[WALK]`、`waitTicks=0`），与 Phase27 旧 run 一致，未在本阶段修改场景/断言。
+2. **phase26 真实客户端 5/20**：Phase27 的 `start()` 时间表/动态版本门禁接入 `ClientPhase26Acceptance` 后，15 个场景因计划开始延迟超过 600 tick 或障碍物预测窗口过期被 `start-rejected`；`phase27` 分支自身为 4/20，本次合并没有引入更差结果，但属于 Phase27 线遗留问题，未在本阶段修复。
+3. **其他既有客户端失败**：phase23 5/14（9 项失败）、phase25 15/20（5 项失败）、phase21 11/13（stairs_up/down）、acceptance 12/13（deviation）——与 bootstrap 基线相同或已有改善，未在本阶段处理。
+4. **SIPP 仍为独立优化实现/差分参考**，未切换为运行时主规划器（按任务书要求）。
+5. 压缩版 A* 已接入 `NavigationCoordinator` 动态 A* 分支；`Phase32IntegrationDifferentialTest.runtimeDynamicAStarUsesCompactPlanner` 验证运行时确实调用压缩版；未对 Fabric 层所有调用点做额外重构。
+6. 量化状态身份（1e-9 网格）的安全边界与 Phase30/31 报告一致：依赖组内坐标差为 double 尾数噪声（≤3.6e-15），未来若出现更大量化误差需回退。

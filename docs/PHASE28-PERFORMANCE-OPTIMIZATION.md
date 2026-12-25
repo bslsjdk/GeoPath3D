@@ -181,3 +181,15 @@ docs/** / reports/** / **.md ──改动──▶ scope=none（core 测试都�
    - 各组场景仍需独立客户端，启动 + 世界加载 + 编译在 11 个并行 job 上各占 ~100–150 s。后续可做**经过隔离证明的场景合并**：必须先把每个 harness 的状态完全外置（世界种子固定、每场景专用隔离世界区域、区块 unload 验证、实体句柄强校验无跨场景存活、玩家背包/位置/版本计数全量快照前后一致断言），再用同一客户端顺序跑两组对比测试证明输出 JSON 逐项一致，才能合并。本阶段没有为省时间跳过隔离证明。
 2. **benchmark-phase2 串行执行（单 job 最长 ~1380s）**：`phase26` 动态基准一格 100 样本实测平均 ~768s，phase25 ~349s。后续可将各阶段基准拆成独立并行 job（它们互不写同一文件）而非塞进同一个 job 串行跑；或者给基准任务设 `inputs` 缓存（基准属性能测量，**不建议**缓存结果冒充新跑，优先并行拆 job）。
 3. **`Phase26SippTest` / `Phase26PlannerTest` 内部 15000/20000 展开预算下的差分**：它们主要在做时间扩展 Dijkstra 在窄走廊里的大量重复 tick 展开（`parkedBlocker` 在无等待时搜索迷宫直到预算耗尽）。进一步提速应针对规划器内部安全的等价状态合并（需严格证明保持 arrivalTick 最优性，避免重蹈未证明的剪枝），本阶段只做了安全的分配优化。
+
+### 5.3 云端 GitHub Actions 增量实测（最终 javac + JUnit 版，纯 core、零 Minecraft）
+
+在 `phase28` 分支上用 `build.yml` 的 `workflow_dispatch(files=...)` 真实跑了 CI 验证：
+
+| 模拟改动 | 选择器范围 | CI 结果 | 端到端 wall time | 测试步骤耗时 | 对照：全量 `./gradlew build` 基线 P50 |
+|---|---|---|---|---|---|
+| 改 `src/main/java/io/geopath3d/spatial/UniformGridSpatialIndex.java` | `core-subset`：仅 `SpatialIndexTest` 1 个测试类 | success（run `51780508299`，job `test` 16s） | **38 s** | **8 s**（javac 全量编译 + 测试） | 164 s → **快约 4.3 倍** |
+| 改 `SippActionPlanner.java`（早期 Gradle `test` 增量版） | 6 个相关测试类 | success（run `51779943354`） | 100 s | 67 s | 164 s |
+| 改 `SippActionPlanner.java`（javac+JUnit 版） | 6 个相关测试类 | success（run `51780205592`） | **86 s**（首轮含 JUnit jar 下载） | 49 s | 164 s → **快约 1.9 倍** |
+
+瓶颈确认与消除过程：初版增量跑 Gradle `./gradlew test -PselectedTests=...` 在 CI 上要 67s（本地离线实测 Gradle 冷启动配置占 ~60s，纯测试只占几秒），所以第二版把增量子集直接改成 `javac` + `junit-platform-console-standalone:6.1.3`（带 `actions/cache` 缓存），并在增量子集分支跳过 `Setup Gradle`。最终普通模块修改 38s 完成 CI 反馈，完全不触碰 Fabric/Minecraft。

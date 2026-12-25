@@ -190,7 +190,7 @@ public final class FabricNavigationExecution {
             // shifted schedule is re-validated against the current observations below. The
             // lead bound just limits how stale the timing may be (revalidation is the gate).
             var gate = io.geopath3d.runtime.PlanScheduleGate.validate(gateTimedPath,
-                    nowAbs, gateDynamicRevision, lastEntityRevision, 200);
+                    nowAbs, gateDynamicRevision, lastEntityRevision, 600);
             if (!gate.accepted()) {
                 lastStatus = "rejected: " + gate.reason();
                 lastDynamicRisk = gate.reason();
@@ -292,10 +292,13 @@ public final class FabricNavigationExecution {
      * Returns null when safe, else the reason.
      */
     private String revalidateShiftedSchedule(io.geopath3d.runtime.TimedPath tp, long shift, Path path) {
-        if (world == null) return "no world";
+        // the gate runs BEFORE this.world/this.dimension are assigned for the new execution
+        ClientWorld gateWorld = source == null ? null : source.world();
+        if (gateWorld == null) return "no world";
         if (path.movementProfile() == null) return "no profile";
         List<io.geopath3d.dynamic.DynamicObstacle> obstacles =
-                io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, world, dimension,
+                io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, gateWorld,
+                        String.valueOf(gateWorld.getRegistryKey()),
                         io.geopath3d.runtime.TickClock.current());
         long horizon = Long.MAX_VALUE;
         for (var ob : obstacles) horizon = Math.min(horizon, (long) ob.validTo());

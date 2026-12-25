@@ -77,7 +77,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     private long p27LastVersion = Long.MIN_VALUE;
     private int p27QuietTicks;
     private final FabricEntityObservationSource observationSource =
-            new FabricEntityObservationSource(3, 400, 0.02);
+            new FabricEntityObservationSource(3, 900, 0.02);
 
     public ClientPhase27Acceptance() { NAMES = NAMES_P27.clone(); tickLimit = 200000; }
 

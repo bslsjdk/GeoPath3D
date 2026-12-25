@@ -5,6 +5,15 @@ name: fabric-client-autonav
 # plans a path, and lets the real player walk to it via the input adapter (no teleport).
 on:
   workflow_dispatch:
+    inputs:
+      phase29Session:
+        description: 'Run ONLY the Phase 29 session-reuse benchmark (skips all standalone jobs)'
+        required: false
+        default: ''
+      groups:
+        description: 'Groups for the reused client session'
+        required: false
+        default: 'phase20,phase21,phase22'
   push:
     branches: [bootstrap]
     paths-ignore:
@@ -14,6 +23,7 @@ on:
 
 jobs:
   autonav:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -84,6 +94,7 @@ jobs:
           if-no-files-found: ignore
 
   acceptance:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -155,6 +166,7 @@ jobs:
           if-no-files-found: ignore
 
   phase20:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -226,6 +238,7 @@ jobs:
           if-no-files-found: ignore
 
   phase21:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -297,6 +310,7 @@ jobs:
           if-no-files-found: ignore
 
   phase22:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -368,6 +382,7 @@ jobs:
           if-no-files-found: ignore
 
   phase22cal:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -439,6 +454,7 @@ jobs:
           if-no-files-found: ignore
 
   phase23:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -510,6 +526,7 @@ jobs:
           if-no-files-found: ignore
 
   phase26:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -587,6 +604,7 @@ jobs:
           if-no-files-found: ignore
 
   phase25:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -664,6 +682,7 @@ jobs:
           if-no-files-found: ignore
 
   phase24:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 110
     steps:
@@ -755,6 +774,7 @@ jobs:
           if-no-files-found: ignore
 
   execperf:
+    if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -822,4 +842,157 @@ jobs:
             fabric-adapter/run/logs/latest.log
             /tmp/client-execperf.log
             /tmp/server.log
+          if-no-files-found: ignore
+
+  # Build ONE pristine deterministic world template and share it via artifact.
+  template:
+    if: ${{ inputs.phase29Session != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Create pristine singleplayer world template with Fabric server
+        run: |
+          set -euo pipefail
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/template-server.log 2>&1 &)
+          for i in $(seq 1 120); do
+            if grep -q 'Done (' /tmp/template-server.log 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep -q 'Done (' /tmp/template-server.log || { tail -50 /tmp/template-server.log; exit 1; }
+          pkill -f 'fabric-adapter' || true
+          for _ in $(seq 1 20); do pgrep -f 'fabric-adapter' >/dev/null || break; sleep 0.5; done
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls -la fabric-adapter/run/saves/world/level.dat
+      - name: Upload world template
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase29-world-template
+          path: fabric-adapter/run/saves/world
+          retention-days: 7
+
+  session-reuse:
+    if: ${{ inputs.phase29Session != '' }}
+    needs: template
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb and Mesa
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Download prebuilt world template (no runServer)
+        uses: actions/download-artifact@v4
+        with:
+          name: phase29-world-template
+          path: fabric-adapter/run/saves/world
+      - name: Run Phase 29 session-reuse benchmark under Xvfb
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          cp -r fabric-adapter/run/saves/world /tmp/p29-pristine-world
+          T0=$(date +%s)
+          ./gradlew -p fabric-adapter runClient --no-daemon \
+            -PsessionGroups="${{ inputs.groups }}" \
+            -PsessionTemplateDir=/tmp/p29-pristine-world \
+            -PsessionOutDir=fabric-adapter/build/phase29-session \
+            -PquickPlayWorld=world > /tmp/client-phase29.log 2>&1 &
+          GRADLE_PID=$!
+          SUM=fabric-adapter/build/phase29-session/session-summary.json
+          for i in $(seq 1 2400); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            if [ -f "$SUM" ]; then sleep 5; break; fi
+            sleep 2
+          done
+          pkill -9 -f 'GradleWrapperMain runClient' 2>/dev/null || true
+          T1=$(date +%s)
+          echo "session wall seconds = $((T1-T0))"
+          echo "{\"wallSeconds\":$((T1-T0))}" > fabric-adapter/build/phase29-session/wall.json
+          cat $SUM 2>/dev/null || { tail -100 /tmp/client-phase29.log; exit 1; }
+      - name: Upload session artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase29-session-reuse
+          path: |
+            fabric-adapter/build/phase29-session/**
+            fabric-adapter/build/*.json
+            fabric-adapter/build/*.metrics.json
+            /tmp/client-phase29.log
+          if-no-files-found: ignore
+
+  single-phase20:
+    if: ${{ inputs.phase29Session != '' }}
+    needs: template
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb and Mesa
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Download prebuilt world template (no runServer)
+        uses: actions/download-artifact@v4
+        with:
+          name: phase29-world-template
+          path: fabric-adapter/run/saves/world
+      - name: Run standalone Phase 20 (same template world) for comparison
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          T0=$(date +%s)
+          ./gradlew -p fabric-adapter runClient --no-daemon \
+            -Pphase20=1 -PquickPlayWorld=world > /tmp/client-p20.log 2>&1 &
+          GRADLE_PID=$!
+          for i in $(seq 1 1500); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+          done
+          wait $GRADLE_PID || true
+          T1=$(date +%s)
+          mkdir -p fabric-adapter/build/p29-single
+          echo "{\"wallSeconds\":$((T1-T0))}" > fabric-adapter/build/p29-single/wall.json
+          cp fabric-adapter/build/phase20.json fabric-adapter/build/p29-single/ 2>/dev/null || true
+          cp fabric-adapter/build/phase20.json.metrics.json fabric-adapter/build/p29-single/ 2>/dev/null || true
+          cat fabric-adapter/build/p29-single/wall.json
+      - name: Upload single run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase29-single-phase20
+          path: fabric-adapter/build/p29-single/**
           if-no-files-found: ignore

@@ -87,7 +87,7 @@ public final class ClientPhase29Session {
                 java.nio.file.Path od = java.nio.file.Path.of(sessionOutDir);
                 java.nio.file.Files.createDirectories(od);
                 java.nio.file.Files.writeString(od.resolve("session-started.json"),
-                        "{\"groups\":"" + String.join(",", groups) + "\",\"startMs\":" + totalStartMs + "}");
+                        "{\"groups\":\"" + String.join(",", groups) + "\",\"startMs\":" + totalStartMs + "}");
             } catch (Exception ignored) { }
         }
         if (client.world == null || client.player == null) {

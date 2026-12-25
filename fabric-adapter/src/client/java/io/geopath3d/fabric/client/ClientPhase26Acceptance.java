@@ -434,7 +434,15 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             p26Spawned = true;
             spawnScenarioZombies(client);
         }
-        if (p26ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
+        // PHASE-33: bounded recovery retries now include one extra goal-snapped dynamic plan
+        // per attempt (each full 12000-expansion plan is ~15 s of client ticks), so a blocked
+        // goal (new_entity_enters: the new zombie stands on the goal) needs up to ~3 attempts
+        // to exhaust; 700 ticks cut that off as exec-timeout. Keep the strict classification.
+        if (p26ExecTicks > 2500) { failScenario(client, "exec-timeout"); return; }
+        if (execution.isRecovering() && p26ExecTicks % 100 == 0) {
+            event("recovering tick=" + p26ExecTicks + " state=" + execution.recoveryState()
+                    + " status=" + execution.status());
+        }
         p26ObservedNow = execution.lastEntityObservations().size();
         p26MaxObserved = Math.max(p26MaxObserved, p26ObservedNow);
         if (p26ExecTicks == 1 || p26ExecTicks % 50 == 0) {

@@ -136,6 +136,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
 
     private void resetScenarioCounters() {
         p27ExecTicks = 0; p27PlanAttempts = 0;
+        if (service != null) service.setDynamicMaxExpansions(3500);
         p27ObservedNow = 0; p27MaxObserved = 0;
         p27RevisionStart = DynamicRevision.current();
         p27RevisionNow = p27RevisionStart;
@@ -288,6 +289,19 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         submitPlan(client);
     }
 
+    /**
+     * PHASE-27: re-plan using the EXISTING static snapshot (re-collecting the whole snapshot
+     * on every retry cost 30-80 ticks of wall time and pushed execution far past planStartTick).
+     * Only dynamic entities are re-observed inside submitDynamic.
+     */
+    private void replanDynamicNow(MinecraftClient client) {
+        if (collection == null || client.player == null) { beginPlan(client, client.player); return; }
+        startPlayer = FabricPlayerStateAdapter.capture(client.player);
+        goal = new Vector3(centerX + 4.5, centerY, centerZ);
+        phase = 4;
+        submitPlan(client);
+    }
+
     @Override
     protected void submitPlan(MinecraftClient client) {
         p27PlanAttempts++;
@@ -329,9 +343,9 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     if (!accepted.usable()) {
                         boolean transientRace = p27PlanAttempts < 6 && accepted.note() != null
                                 && (accepted.note().contains("live region version") || accepted.note().contains("newer request"));
-                        if (transientRace) { beginPlan(client, client.player); return; }
+                        if (transientRace) { replanDynamicNow(client); return; }
                         boolean blocked = accepted.note() != null && accepted.note().contains("GOAL_BLOCKED");
-                        if (blocked && p27PlanAttempts < 6) { beginPlan(client, client.player); return; }
+                        if (blocked && p27PlanAttempts < 6) { replanDynamicNow(client); return; }
                         if (accepted.note() != null && (accepted.note().contains("dynamic revision")
                                 || accepted.note().contains("dynamic") || accepted.note().contains("UNKNOWN")
                                 || accepted.note().contains("blocked") || accepted.note().contains("collision"))) {
@@ -367,7 +381,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                         String st = execution.status() == null ? "" : execution.status();
                         boolean retryable = (st.contains("shifted schedule") || st.contains("plan schedule expired")
                                 || st.contains("dynamic revision")) && p27PlanAttempts < 5;
-                        if (retryable) { beginPlan(client, client.player); return; }
+                        if (retryable) { replanDynamicNow(client); return; }
                         failScenario(client, "start-rejected:" + st);
                         return;
                     }

@@ -244,7 +244,7 @@ public final class NavigationCoordinator {
                         revision, 0, 0, false, false, versionToken);
             CollisionWorld world = new CollisionWorld(env);
             var checker = new io.geopath3d.action.ActionMotionChecker(world, profile, true);
-            var cfg = new TemporalActionPlanner.Config(TemporalActionPlanner.Mode.ASTAR, 12000, 60, 5, 0.2, true);
+            var cfg = new TemporalActionPlanner.Config(TemporalActionPlanner.Mode.ASTAR, dynamicMaxExpansions, 60, 5, 0.2, true);
             var planner = new TemporalActionPlanner(checker, profile, env, cfg);
             var plan = planner.plan(req.start(), req.goal(), startTick, obstacles, predictionWindowEnd);
             long elapsed = System.nanoTime() - t0;
@@ -362,6 +362,11 @@ public final class NavigationCoordinator {
                 res.expandedNodes(), res.elapsedNanos(), false, false, res.regionVersion(), res.dynamicRevision(),
                 res.timedPath(), res.planStartTick(), res.predictionWindowEnd());
     }
+
+    /** PHASE-27: expansion budget for the dynamic time-expanded branch (default 12000). */
+    private volatile int dynamicMaxExpansions = 12000;
+    public void setDynamicMaxExpansions(int v) { if (v < 100) throw new IllegalArgumentException("too small"); dynamicMaxExpansions = v; }
+    public int dynamicMaxExpansions() { return dynamicMaxExpansions; }
 
     public void cancelActive() {
         CancellationToken t = activeCancel;

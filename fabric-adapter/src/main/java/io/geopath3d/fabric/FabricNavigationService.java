@@ -315,6 +315,7 @@ public final class FabricNavigationService {
                 r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion());
     }
 
+    public void setDynamicMaxExpansions(int v) { coordinator.setDynamicMaxExpansions(v); }
     public void cancelActive() { coordinator.cancelActive(); }
     public Result lastResult() {
         var r = coordinator.lastResult();

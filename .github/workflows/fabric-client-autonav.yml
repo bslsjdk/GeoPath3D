@@ -884,7 +884,7 @@ jobs:
           retention-days: 7
 
   session-reuse:
-    if: ${{ inputs.phase29Session != '' }}
+    if: ${{ inputs.phase29Session != '' && inputs.singleOnly == '' }}
     needs: template
     runs-on: ubuntu-latest
     timeout-minutes: 90

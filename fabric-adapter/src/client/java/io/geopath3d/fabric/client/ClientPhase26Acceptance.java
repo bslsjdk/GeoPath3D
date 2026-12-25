@@ -107,6 +107,10 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     // zombies are spawned explicitly; a night-time skeleton shot the player in
                     // the Phase27 real run, after which snapshot collection never completed.
                     sw.getGameRules().get(net.minecraft.world.GameRules.DO_MOB_SPAWNING).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.RANDOM_TICK_SPEED).set(0, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_FIRE_TICK).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_WEATHER_CYCLE).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_DAYLIGHT_CYCLE).set(false, server);
                     sw.setTimeOfDay(6000);
                 });
             }

@@ -149,6 +149,10 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     // reached night after ~16 min; a skeleton shot the player during scenario 14
                     // and the snapshot collection never completed (14/28 scenarios, partial).
                     sw.getGameRules().get(net.minecraft.world.GameRules.DO_MOB_SPAWNING).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.RANDOM_TICK_SPEED).set(0, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_FIRE_TICK).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_WEATHER_CYCLE).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_DAYLIGHT_CYCLE).set(false, server);
                     sw.setTimeOfDay(6000);
                 });
             }

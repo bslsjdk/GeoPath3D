@@ -120,9 +120,14 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                     var sw = server.getOverworld();
                     if (sw == null) return;
                     sw.getGameRules().get(net.minecraft.world.GameRules.DO_MOB_SPAWNING).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.RANDOM_TICK_SPEED).set(0, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_FIRE_TICK).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_WEATHER_CYCLE).set(false, server);
+                    sw.getGameRules().get(net.minecraft.world.GameRules.DO_DAYLIGHT_CYCLE).set(false, server);
                     sw.setTimeOfDay(6000);
                 });
             }
+            if (scenario == 0) flattenRecoveryRegion(client);
             buildStructure(client, player);
             goal = goalFor();
             return;
@@ -136,6 +141,34 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         // quiet window for the first scenario only.
         if (setupTicks < 12 || quietTicks < (scenario == 0 ? 80 : 25)) return;
         beginPlan(client, player);
+    }
+
+    /**
+     * PHASE-33: the recovery snapshot spans [player-4, goal+4] and the path chunk scope adds a
+     * margin, which reaches ~12 blocks east of the arena centre while the shared arena only
+     * clears 6 blocks. Natural terrain there (flowing water, leaves) kept changing the chunk
+     * versions during recovery planning (run 51836485549: chunk version 41103 -> 45204 in one
+     * attempt), so the recovery publish check failed with R_start != R_publish. Flatten the
+     * whole recovery region to stone floor + air so the only world change is the scenario's
+     * own injected one.
+     */
+    private void flattenRecoveryRegion(MinecraftClient client) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        final int bx = arenaBaseX, by = arenaBaseY, bz = arenaBaseZ;
+        server.execute(() -> {
+            var w = server.getOverworld();
+            if (w == null) return;
+            var stone = Blocks.STONE.getDefaultState();
+            var air = Blocks.AIR.getDefaultState();
+            for (int dx = -8; dx <= 12; dx++)
+                for (int dz = -8; dz <= 8; dz++) {
+                    for (int dy = 0; dy <= 6; dy++)
+                        w.setBlockState(new BlockPos(bx + dx, by + dy, bz + dz), air);
+                    for (int dy = -1; dy >= -4; dy--)
+                        w.setBlockState(new BlockPos(bx + dx, by + dy, bz + dz), stone);
+                }
+        });
     }
 
     private Vector3 goalFor() {

@@ -156,7 +156,7 @@ public final class ClientPhase29Session {
                     // Remove REAL server-side entities (client.world.getEntities() holds synced copies
                     // whose discard() does not remove the authoritative server entity).
                     List<net.minecraft.entity.Entity> toRemove = new ArrayList<>();
-                    for (var e : w.getEntities()) {
+                    for (var e : w.getEntitiesByType(net.minecraft.util.TypeFilter.instanceOf(net.minecraft.entity.Entity.class), e -> true)) {
                         if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) toRemove.add(e);
                     }
                     for (var e : toRemove) e.discard();
@@ -204,7 +204,7 @@ public final class ClientPhase29Session {
                     var w = server.getOverworld();
                     if (w == null) return;
                     List<net.minecraft.entity.Entity> rem = new ArrayList<>();
-                    for (var e : w.getEntities()) {
+                    for (var e : w.getEntitiesByType(net.minecraft.util.TypeFilter.instanceOf(net.minecraft.entity.Entity.class), e -> true)) {
                         if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) rem.add(e);
                     }
                     for (var e : rem) e.discard();

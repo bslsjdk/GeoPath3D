@@ -292,11 +292,16 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             injectChange(client, player);
         }
         if (recovering && scenario == 9) {
-            // keep changing the world in the path corridor on every recovery tick so every
-            // planned result's R_publish differs from R_start and the bounded retry exhausts
-            changeCount++;
-            replaceFloor(client, arenaX(3), arenaZ(0),
-                    (changeCount % 2 == 0) ? Blocks.PACKED_ICE.getDefaultState() : Blocks.STONE.getDefaultState());
+            // keep changing the world in the path corridor while the recovery is PLANNING (not
+            // while it collects the snapshot) so the snapshot can complete and every planned
+            // result's R_publish differs from R_start: the bounded retry then exhausts. Changing
+            // on every recovery tick (including SNAPSHOT_REFRESH) made the collector restart
+            // forever and the scenario hit exec-timeout instead of retry exhaustion.
+            if (execution.recoveryState() == RecoveryState.PLANNING) {
+                changeCount++;
+                replaceFloor(client, arenaX(3), arenaZ(0),
+                        (changeCount % 2 == 0) ? Blocks.PACKED_ICE.getDefaultState() : Blocks.STONE.getDefaultState());
+            }
         }
         if (recovering && execTicks % 100 == 0) {
             event("recovering tick=" + execTicks + " state=" + execution.recoveryState()

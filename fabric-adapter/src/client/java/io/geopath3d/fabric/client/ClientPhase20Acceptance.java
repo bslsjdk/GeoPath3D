@@ -313,7 +313,13 @@ public class ClientPhase20Acceptance {
                     && player.isOnGround() && !player.isTouchingWater() && !player.isInLava()
                     && !player.getAbilities().flying && !player.isSwimming();
             boolean atCenter = Math.hypot(player.getX() - centerX, player.getZ() - centerZ) < 0.6;
-            long v = source.environmentVersion();
+            // PHASE-29: global environmentVersion() increments on unrelated chunk updates/mob
+            // traffic across the whole loaded area, so quietTicks almost never reached 30 and
+            // settle() timed out at 800 ticks (40s x 15 scenarios). Scope silence to the arena
+            // chunk (the region scenarios actually edit) when chunk versions are reliable.
+            long v = source.reliableChunkVersions()
+                    ? source.chunkVersion(arenaChunkX * 16, arenaChunkZ * 16)
+                    : source.environmentVersion();
             if (v != quietSinceVersion) { quietSinceVersion = v; quietTicks = 0; return; }
             quietTicks++;
             if (resetTicks < 15 || !stationary || !atCenter || quietTicks < 30) {

@@ -206,6 +206,7 @@ public final class ClientPhase29Session {
         if (++stateTicks < 45) return;
         int diff = goldenBlockDiff(client);
         long entities = countNonPlayerEntities(client);
+        if (diff > 0 && stateTicks % 30 == 0) log("blockDiff details: " + diffBlockDetails(client));
         boolean atSpawn = Math.hypot(client.player.getX() - goldenX, client.player.getZ() - goldenZ) < 0.6
                 && client.player.isOnGround()
                 && client.world.getRegistryKey() == net.minecraft.world.World.OVERWORLD;
@@ -248,6 +249,20 @@ public final class ClientPhase29Session {
             if (!w.getBlockState(bp).equals(entry.getValue())) diff++;
         }
         return diff;
+    }
+
+    private String diffBlockDetails(MinecraftClient client) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        var w = client.world;
+        for (var entry : goldenBlocks.entrySet()) {
+            var bp = new net.minecraft.util.math.BlockPos(entry.getKey().x(), entry.getKey().y(), entry.getKey().z());
+            if (!w.getBlockState(bp).equals(entry.getValue())) {
+                sb.append(bp.toString()).append(" want=").append(entry.getValue()).append(" got=").append(w.getBlockState(bp)).append("; ");
+                if (++n >= 5) break;
+            }
+        }
+        return sb.toString();
     }
 
     private static long countNonPlayerEntities(MinecraftClient client) {

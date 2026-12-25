@@ -57,6 +57,94 @@ public final class RunningDynamicMonitor {
         return check(action, actionTick, nowTick, windowEndTick, profile, obstacles, null, null);
     }
 
+    /**
+     * PHASE-33: validates a FUTURE step starting at absolute tick {@code stepStartTick} over the
+     * full prediction horizon window {@code windowEndTick}.
+     *
+     * Unlike {@link #check(Action, int, long, long, MovementProfile, List)}, this method is for
+     * re-validating a shifted schedule BEFORE execution: the step's trajectory intervals are
+     * placed on absolute ticks {@code stepStartTick + (sample.tick - firstSample.tick)} and every
+     * relevant obstacle's prediction window must cover {@code [stepStartTick, endTick]}.
+     * A future step tick is never treated as the observation time "now" — expiry is decided
+     * by whether the window covers the step, not by comparing the future tick to validTo.
+     */
+    public Verdict checkFutureStep(Action action, long stepStartTick, long windowEndTick,
+                                   MovementProfile profile, List<DynamicObstacle> obstacles) {
+        if (action == null || profile == null || obstacles == null) {
+            return Verdict.risk("monitor arguments missing");
+        }
+        List<ActionTrajectory.Sample> samples = action.trajectory().samples();
+        if (samples.size() < 2) return Verdict.risk("action trajectory too short");
+        long firstSampleTick = samples.get(0).tick();
+        long endTick = stepStartTick + (samples.get(samples.size() - 1).tick() - firstSampleTick);
+        if (endTick > windowEndTick) {
+            return Verdict.risk("step ends at " + endTick + " beyond prediction horizon " + windowEndTick);
+        }
+        var body = profile.collisionShape();
+        AABB trajBounds = null;
+        for (var smp : samples) {
+            AABB b = body.worldBounds(Transform3D.translation(smp.position()));
+            trajBounds = trajBounds == null ? b : trajBounds.union(b);
+        }
+        int intervals = 0;
+        for (DynamicObstacle ob : obstacles) {
+            if (ob.validFrom() > endTick) continue; // obstacle only exists after this step
+            AABB relevantBounds;
+            try {
+                double bStart = Math.max(ob.validFrom(), (double) stepStartTick);
+                double bEnd = Math.min(ob.validTo(), (double) endTick);
+                if (bEnd <= bStart) {
+                    // PHASE-33: an EXPIRED prediction is never "safe": if its last-known
+                    // inflated volume intersects the step it stays a risk (Phase-26 contract).
+                    // A purely future obstacle (validFrom > endTick) is irrelevant.
+                    if (ob.validTo() < stepStartTick) {
+                        long hi = (long) Math.floor(ob.validTo());
+                        if (hi < (long) Math.ceil(ob.validFrom())) hi = (long) Math.ceil(ob.validFrom());
+                        AABB last = ob.shape().worldBounds(ob.transformAt(hi));
+                        double err = ob.errorAt(hi);
+                        if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
+                        if (last == null || !Double.isFinite(err))
+                            return Verdict.risk("obstacle " + ob.id() + " prediction expired and bounds unknown");
+                        AABB inflated = new AABB(
+                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
+                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
+                        if (inflated.intersects(trajBounds))
+                            return Verdict.risk("obstacle " + ob.id()
+                                    + " prediction expired before step [" + stepStartTick + "," + endTick + "]");
+                    }
+                    continue;
+                }
+                relevantBounds = ob.boundsOver(bStart, bEnd);
+            } catch (RuntimeException ex) {
+                return Verdict.risk("obstacle " + ob.id() + " bounds unavailable: " + ex.getMessage());
+            }
+            if (relevantBounds == null || !relevantBounds.intersects(trajBounds)) continue;
+            if (ob.validFrom() > stepStartTick || ob.validTo() < endTick) {
+                return Verdict.risk("obstacle " + ob.id() + " prediction window ["
+                        + (long) ob.validFrom() + "," + (long) ob.validTo() + "] does not cover step ["
+                        + stepStartTick + "," + endTick + "]");
+            }
+            var seg = ob.motionOver(stepStartTick, endTick);
+            if (seg == null || !seg.supported() || !seg.isConstantVelocity()) {
+                return Verdict.risk("obstacle " + ob.id() + " motion model not provable (UNKNOWN)");
+            }
+            double err = ob.maxErrorOver(stepStartTick, endTick);
+            if (!Double.isFinite(err)) return Verdict.risk("obstacle " + ob.id() + " error bound unknown");
+            for (int i = 0; i + 1 < samples.size(); i++) {
+                long t0 = stepStartTick + (samples.get(i).tick() - firstSampleTick);
+                long t1 = stepStartTick + (samples.get(i + 1).tick() - firstSampleTick);
+                if (t1 <= t0) continue;
+                Vector3 pa = samples.get(i).position(), pb = samples.get(i + 1).position();
+                Vector3 v = pb.subtract(pa);
+                DynamicSweepResult r = detector.sweep(body, Transform3D.translation(pa), v, ob, t0, t1, policy);
+                intervals++;
+                if (!r.supported()) return Verdict.risk("ccd unsupported for obstacle " + ob.id() + ": " + r.reason());
+                if (r.collides(policy)) return Verdict.risk("collision with obstacle " + ob.id() + " at t=" + r.time());
+            }
+        }
+        return Verdict.safe(intervals, obstacles.size());
+    }
+
     /** Overload with dual revision gate: observed revision vs current revision. */
     public Verdict check(Action action, int actionTick, long nowTick, long windowEndTick,
                          MovementProfile profile, List<DynamicObstacle> obstacles,

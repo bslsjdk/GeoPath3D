@@ -246,7 +246,15 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 // PHASE-27: wait scenarios — a zombie crossing the 1-block lane at x=3 at the
                 // time the player would cross; it leaves the lane afterwards, so WAIT is the
                 // only safe plan.
-                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 5.0, 0, -0.10);
+                // PHASE-33: the old geometry (5.0 blocks away, vz=-0.10) crossed the lane at
+                // tick ~45-50 after planStart — inside the 51-tick planning/publish latency —
+                // so the first plan's WAIT:20 was already unnecessary by the time start() ran,
+                // and the replan produced a plain WALK. New geometry: 5.5 blocks away at
+                // vz=-0.20 (crosses the lane ~25 ticks after planStart and leaves it ~40 ticks
+                // later). Verified in a pure-JVM model against the real planner + real
+                // DynamicCollisionDetector + real DynamicAdapter: WAIT:20 is required, and the
+                // shifted schedule stays safe for start delays of 10..90 ticks.
+                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 5.5, 0, -0.20);
                 default -> { }
             }
         });
@@ -424,12 +432,17 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                         return;
                     }
                     if (accepted.timedPath() != null) {
-                        StringBuilder sb = new StringBuilder("plan steps=");
+                        StringBuilder sb = new StringBuilder("timeline planCompleteAbs="
+                                + io.geopath3d.runtime.TickClock.current()
+                                + " obsTick=" + service.lastDynamicObservedTick()
+                                + " windowEnd=" + service.lastDynamicWindowEnd()
+                                + " planStart=" + accepted.timedPath().planStartTick()
+                                + " arrival=" + accepted.timedPath().arrivalTick()
+                                + " waitTicks=" + accepted.timedPath().waitTicks()
+                                + " steps=");
                         for (var st : accepted.timedPath().steps())
                             sb.append(st.action().kind()).append(':').append(st.ticks())
                               .append('@').append(st.startTick()).append(' ');
-                        sb.append("arrival=").append(accepted.timedPath().arrivalTick())
-                          .append(" planStart=").append(accepted.timedPath().planStartTick());
                         event(sb.toString());
                     }
                     boolean ok = execution.start(client.player, accepted.path(), accepted.requestId(),

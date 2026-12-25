@@ -78,12 +78,15 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             resetScenarioCounters();
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
-                FabricEntityObservationSource src = new FabricEntityObservationSource(3, 60, 0.02);
+                // PHASE-33: horizon must cover the planning/publish/start latency plus the
+                // path duration; 60 ticks was shorter than the 76-tick path itself, so every
+                // scenario hit "prediction expired" at the start gate. 900 matches Phase27.
+                FabricEntityObservationSource src = new FabricEntityObservationSource(3, 900, 0.02);
                 if (client.player != null) src.registerSelf(client.player.getUuid());
                 execution.setEntityObservationSource(src);
                 service.setEntityObservationSource(src);
             }
-            p26StartTick = ticks;
+            p26StartTick = io.geopath3d.runtime.TickClock.current();
             FabricServerSampler.clearTracked();
             FabricServerSampler.startRecording();
             buildScenario(client, player);
@@ -106,7 +109,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         var box = startPlayer == null ? null : startPlayer.box();
         double x = centerX, y = centerY, z = centerZ;
         io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(x - 8, y - 6, z - 8, x + 12, y + 8, z + 8);
-        var res = src.observeResult(world, ticks, roi);
+        // PHASE-33: absolute client tick (harness ticks is a local counter reset per scenario)
+        var res = src.observeResult(world, io.geopath3d.runtime.TickClock.current(), roi);
         if (res.usableForPlanning() && !res.observations().isEmpty()) {
             p26MaxObserved = Math.max(p26MaxObserved, res.observations().size());
             for (var o : res.observations()) p26DistinctEntityIds.add(o.entityId());
@@ -229,7 +233,11 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         final long epoch = FabricNavigationExecution.sessionEpoch();
         final int currentPhase = phase;
         final Vector3 currentGoal = goal;
-        long nowTick = execution.ticks();
+        // PHASE-33: submitDynamic's nowTick is the absolute observation tick shared with
+        // TickClock/PlanScheduleGate/TimedPath. execution.ticks() is the LOCAL counter since
+        // start() (0 while idle), which made planStartTick ~600+ ticks behind the gate's
+        // TickClock.current() and produced false "started N ticks late" rejections.
+        long nowTick = io.geopath3d.runtime.TickClock.current();
         // PHASE-26: normal entry is the dynamic-aware FabricNavigationService.submitDynamic.
         service.submitDynamic(collection, startPlayer, currentGoal, 0.5,
                 SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000),

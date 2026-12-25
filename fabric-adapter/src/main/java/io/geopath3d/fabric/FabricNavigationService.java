@@ -325,6 +325,8 @@ public final class FabricNavigationService {
                 lastDynamicPlanStartTick, lastDynamicWindowEnd, lastDynamicTimedPath);
     }
     public long lastDynamicObservedTick() { return lastDynamicObservedTick; }
+    /** PHASE-33: prediction window end of the most recent dynamic submission (diagnostics). */
+    public long lastDynamicWindowEnd() { return lastDynamicWindowEnd; }
     public long lastSnapshotRevision() { return lastSnapshotRevision; }
     public ClientWorld boundWorld() { return boundWorld; }
     public String dimension() { return dimension; }

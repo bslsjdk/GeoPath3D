@@ -156,8 +156,10 @@ public final class FabricRuntimeRecovery {
         this.recoveryStartTick = -1;
         session.setMotion(motion);
         session.beginExecution(goal, requestId, world, dimension);
+        // PHASE-33: begin on the same absolute tick axis used by tick() and submitDynamic
+        this.tick = nowTickSupplier != null ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
         // invalidate bumps the generation and records the in-flight action
-        session.invalidate(0, reason, inFlight, actionTick);
+        session.invalidate(this.tick, reason, inFlight, actionTick);
         // stop issuing the original path's controls at once; the real player may still coast
         if (input != null) input.apply(0, 0, false);
     }
@@ -178,7 +180,9 @@ public final class FabricRuntimeRecovery {
             session.abort("world gone or changed");
             return failed("world gone or changed");
         }
-        tick++;
+        // PHASE-33: absolute client tick axis (was a local tick++ starting at 0, mixing local
+        // durations with absolute prediction-window ticks in dynamicRiskInEnvelope).
+        tick = nowTickSupplier != null ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
         if (recoveryStartTick < 0) recoveryStartTick = tick;
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
         var vel = player.getVelocity();
@@ -356,8 +360,10 @@ public final class FabricRuntimeRecovery {
         final long epoch = GLOBAL_EPOCH.get();
         // PHASE-26: recovery replanning uses the same dynamic time-expanded branch as normal
         // planning (same safety constraints); it never falls back to static-only planning.
+        long submitNowTick = nowTickSupplier != null
+                ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
         future = service.submitDynamic(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited(),
-                world, nowTickSupplier == null ? 0 : nowTickSupplier.getAsLong());
+                world, submitNowTick);
         future.thenAccept(res -> { if (epoch == GLOBAL_EPOCH.get()) planResult = res; });
         return new RecoverySession.PlanHandle() {
             @Override public boolean done() { return epoch == GLOBAL_EPOCH.get() && planResult != null; }

@@ -69,6 +69,7 @@ public final class FabricEntityObservationSource {
     private final Set<UUID> selfIds = new HashSet<>();
     private final Set<UUID> presentIds = new HashSet<>();
     private final Set<Long> presentLongIds = new HashSet<>();
+    private final java.util.Map<Long, Long> lastSeenTick = new java.util.HashMap<>();
     private final Set<UUID> dimensionIds = new HashSet<>();
     private String lastDimension;
 
@@ -148,8 +149,17 @@ public final class FabricEntityObservationSource {
                 out.add(EntityObservation.fromClassification(id, e.getType().toString(), shape, centre, v,
                         nowTick, world, dim, nowTick + horizonTicks, c));
             }
-            // lifecycle: history for entities no longer in the ROI is dropped (bounded map)
-            tracker.retainOnly(presentLongIds);
+            // PHASE-33 lifecycle: never evict an entity's motion history merely because one
+            // caller's ROI (e.g. a narrower start-gate box) excluded it while it is still alive
+            // nearby — that caused spurious UNKNOWN ("insufficient history") on the next
+            // planning/gate call. Drop history only for entities whose position no longer moves
+            // relative to the world (removed entities disappear from world.getEntities() and
+            // are aged out after horizonTicks) or that have not been seen for horizonTicks.
+            for (long pid : presentLongIds) lastSeenTick.put(pid, nowTick);
+            lastSeenTick.entrySet().removeIf(e -> nowTick - e.getValue() > horizonTicks);
+            java.util.Set<Long> keep = new java.util.HashSet<>(presentLongIds);
+            keep.addAll(lastSeenTick.keySet());
+            tracker.retainOnly(keep);
             if (out.isEmpty()) {
                 lastResult = ObservationResult.noEntities(nowTick, lastRevision());
                 return lastResult;

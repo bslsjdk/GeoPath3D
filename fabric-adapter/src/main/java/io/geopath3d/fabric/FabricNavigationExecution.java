@@ -278,8 +278,10 @@ public final class FabricNavigationExecution {
         if (entitySource == null || w == null || player == null) return null;
         try {
             var box = FabricPlayerStateAdapter.capture(player).box();
-            var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
-                    box.maxX() + 10, box.maxY() + 6, box.maxZ() + 10);
+            // PHASE-33: same ROI bounds as FabricNavigationService.submitDynamic (never narrower),
+            // so a gate observation never drops entities that the planner observed.
+            var roi = AABB.of(box.minX() - 8, box.minY() - 6, box.minZ() - 8,
+                    box.maxX() + 12, box.maxY() + 8, box.maxZ() + 12);
             return entitySource.observeResult(w, nowAbs, roi);
         } catch (RuntimeException ex) {
             return null;
@@ -297,22 +299,20 @@ public final class FabricNavigationExecution {
         ClientWorld gateWorld = gateSource == null ? null : gateSource.world();
         if (gateWorld == null) return "no world";
         if (path.movementProfile() == null) return "no profile";
+        long nowAbs = io.geopath3d.runtime.TickClock.current();
         List<io.geopath3d.dynamic.DynamicObstacle> obstacles =
                 io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, gateWorld,
-                        String.valueOf(gateWorld.getRegistryKey()),
-                        io.geopath3d.runtime.TickClock.current());
-        // windowEnd passed to the monitor is the horizon limit of the current observations
-        // (each fresh observation is valid to obsTick + horizon). Do NOT pass min(ob.validTo())
-        // of *all* obstacles — that wrongly rejected in-window steps whose action ended after
-        // one obstacle's horizon. The monitor still checks each obstacle's own validTo itself.
+                        String.valueOf(gateWorld.getRegistryKey()), nowAbs);
+        // PHASE-33: check each shifted step at its absolute future start tick over the fresh
+        // observations' horizon window (never pass future tick t as the monitor's "now" tick,
+        // which misclassified future steps as expired-now predictions).
+        long horizon = entitySource != null ? entitySource.horizonTicks() : 240;
+        long windowEnd = nowAbs + horizon;
         var monitor = new RunningDynamicMonitor(io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
         for (var step : tp.steps()) {
             long stepStart = step.startTick() + shift;
-            for (int k = 0; k < step.ticks(); k++) {
-                long t = stepStart + k;
-                var v = monitor.check(step.action(), k, t, t + 10000, path.movementProfile(), obstacles);
-                if (v.risk()) return "step " + step.action().kind() + " at tick " + t + ": " + v.reason();
-            }
+            var v = monitor.checkFutureStep(step.action(), stepStart, windowEnd, path.movementProfile(), obstacles);
+            if (v.risk()) return "step " + step.action().kind() + " at tick " + stepStart + ": " + v.reason();
         }
         return null;
     }
@@ -323,6 +323,8 @@ public final class FabricNavigationExecution {
             input.release();
             return false;
         }
+        // PHASE-33: keep ticks on the absolute client clock even while recovery drives input
+        this.ticks = (int) io.geopath3d.runtime.TickClock.current();
         // PHASE-23: a recovery episode drives the real input itself until the new plan is safely
         // committed or the recovery fails explicitly.
         if (recovery != null && recovery.isRecovering()) {
@@ -479,7 +481,8 @@ public final class FabricNavigationExecution {
         // PHASE-24: even when invalidating while airborne we pass the real in-flight action and
         // the action's CURRENT tick index, never a fake grounded action.
         recovery.setDynamicBridge(() -> lastEntityRevision, () -> lastObservations);
-        recovery.setNowTickSupplier(() -> ticks);
+        // PHASE-33: recovery absolute tick supplier must use the global TickClock (execution ticks do not advance during recovery).
+        recovery.setNowTickSupplier(io.geopath3d.runtime.TickClock::current);
         recovery.begin(source, currentWorld, dimension, requestId, handle() == null ? null : handle().path().goal(),
                 motion, inFlight, actionTick, input, reason == null ? "path invalidated" : reason);
         recoveryStartTick = System.nanoTime();

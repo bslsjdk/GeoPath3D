@@ -88,7 +88,18 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
     protected void setup(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         setupTicks++;
         if (setupTicks == 1) {
-            if (execution != null && service != null) execution.setRecoveryService(service);
+            if (execution != null && service != null) {
+                execution.setRecoveryService(service);
+                // PHASE-33: recovery replanning goes through FabricNavigationService.submitDynamic,
+                // which REJECTS with "dynamic observation source not initialized" when no source
+                // is registered. Phase23 never created one (every dynamic replan failed with
+                // REPLAN_RETRY_EXHAUSTED). Register the same source on both service and execution.
+                io.geopath3d.fabric.FabricEntityObservationSource src =
+                        new io.geopath3d.fabric.FabricEntityObservationSource(3, 900, 0.02);
+                if (client.player != null) src.registerSelf(client.player.getUuid());
+                execution.setEntityObservationSource(src);
+                service.setEntityObservationSource(src);
+            }
             planAttempts = 0;
             recEpisodesAtStart = execution == null ? 0 : execution.recoveryEpisodes();
             recResumesAtStart = execution == null ? 0 : execution.recoveryResumes();

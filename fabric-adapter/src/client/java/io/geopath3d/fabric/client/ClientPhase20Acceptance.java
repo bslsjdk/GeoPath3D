@@ -167,6 +167,7 @@ public class ClientPhase20Acceptance {
         ClientPlayerEntity player = client.player;
         try {
             long p29T0 = ticks;
+            int p29PhaseBefore = phase;
             switch (phase) {
                 case 0 -> init(client, world, player);
                 case 1 -> settle(client, world, player);
@@ -177,7 +178,7 @@ public class ClientPhase20Acceptance {
                 case 6 -> extra(client, world, player);
                 default -> { }
             }
-            p29AccumulatePhase(p29T0, phase);
+            p29AccumulatePhase(p29T0, p29PhaseBefore);
         } catch (Throwable t) {
             event("error: " + t);
             failScenario(client, "error:" + t);

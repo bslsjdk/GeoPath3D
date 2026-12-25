@@ -927,6 +927,10 @@ jobs:
           for i in $(seq 1 2400); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             if [ -f "$SUM" ]; then sleep 5; break; fi
+            if (( i % 60 == 0 )); then
+              echo "--- session progress at tick $i ---"
+              grep -E 'phase29-session|GeoPath3D\]\[phase20\]' /tmp/client-phase29.log 2>/dev/null | tail -12 || true
+            fi
             sleep 2
           done
           pkill -9 -f 'GradleWrapperMain runClient' 2>/dev/null || true

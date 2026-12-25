@@ -7,6 +7,10 @@ on:
         description: 'Optional git base sha for incremental test selection (empty = full build)'
         required: false
         default: ''
+      files:
+        description: 'Optional comma-separated changed file paths to test the selector directly'
+        required: false
+        default: ''
   push:
     branches: [bootstrap, main, master]
   pull_request:
@@ -36,15 +40,21 @@ jobs:
             BASE="HEAD~1"
           fi
           # manual dispatch without an explicit base runs the full build (keeps a full entry point)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.files }}" ]; then
+            IFS=',' read -ra FA <<< "${{ inputs.files }}"
+            OUT=$(python3 tools/test_selector.py --files "${FA[@]}")
+          else
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${{ inputs.base }}" ]; then
             echo "scope=core-full" >> "$GITHUB_OUTPUT"
             echo "classes=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            BASE="${{ inputs.base }}"
           fi
-          OUT=$(python3 tools/test_selector.py --base "$BASE" --head "${{ github.sha }}")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${{ inputs.files }}" ]; then
+            OUT=$(python3 tools/test_selector.py --base "${{ inputs.base }}" --head "${{ github.sha }}")
+          elif [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            OUT=$(python3 tools/test_selector.py --base "$BASE" --head "${{ github.sha }}")
+          fi
           echo "$OUT" > selector-result.json
           echo "$OUT" | python3 -c "import json,sys; print(json.load(sys.stdin)['reason'])"
           SCOPE=$(echo "$OUT" | python3 -c "import json,sys; print(json.load(sys.stdin)['scope'])")

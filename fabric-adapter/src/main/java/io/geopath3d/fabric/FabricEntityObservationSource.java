@@ -89,6 +89,9 @@ public final class FabricEntityObservationSource {
         this.horizonTicks = horizonTicks;
     }
 
+    /** Clears per-entity motion history (test scenario boundary: positions jump on arena reset). */
+    public void clearMotionHistory() { tracker.clear(); }
+
     public void registerSelf(UUID playerId) { if (playerId != null) selfIds.add(playerId); }
     public void clearSelf() { selfIds.clear(); }
 

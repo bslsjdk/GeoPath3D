@@ -80,7 +80,17 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     private long p27LastVersion = Long.MIN_VALUE;
     private int p27QuietTicks;
     private final FabricEntityObservationSource observationSource =
-            new FabricEntityObservationSource(3, 900, 0.02);
+            new FabricEntityObservationSource(3, 900, 0.02,
+                    new EntityMotionTrackerConfigCustom(0.02, 0.08).config());
+
+    /** Tracker config for the harness: tolerance for packet-timing velocity jitter (not teleport or drift). */
+    private static final class EntityMotionTrackerConfigCustom {
+        final io.geopath3d.runtime.EntityMotionTracker.Config config;
+        EntityMotionTrackerConfigCustom(double velTol, double posTol) {
+            config = new io.geopath3d.runtime.EntityMotionTracker.Config(3, posTol, 0.02, velTol, 0.12, 4.0, 3.0);
+        }
+        io.geopath3d.runtime.EntityMotionTracker.Config config() { return config; }
+    }
 
     public ClientPhase27Acceptance() { NAMES = NAMES_P27.clone(); tickLimit = 200000; }
 
@@ -114,6 +124,26 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         setupTicks++;
         if (setupTicks == 1) {
             resetScenarioCounters();
+            // clean up previous scenario's entities & motion history (arena reset teleports the
+            // player, so old histories/positions belong to a previous test)
+            observationSource.clearMotionHistory();
+            if (client.getServer() != null) {
+                var server = client.getServer();
+                final List<ZombieEntity> prev = new ArrayList<>(spawned);
+                spawned.clear();
+                server.execute(() -> {
+                    ServerWorld sw = server.getOverworld();
+                    if (sw == null) return;
+                    for (ZombieEntity z : prev) if (!z.isRemoved()) z.discard();
+                    // remove ambient mobs within the test arena so stray bees/sheep (insufficient
+                    // history -> UNKNOWN) do not perturb the scenario's deterministic geometry.
+                    var box = new net.minecraft.util.math.Box(centerX - 14, centerY - 4, centerZ - 14,
+                            centerX + 14, centerY + 8, centerZ + 14);
+                    for (var e : sw.getOtherEntities(null, box)) {
+                        if (e instanceof net.minecraft.entity.mob.MobEntity || e instanceof net.minecraft.entity.passive.PassiveEntity) e.discard();
+                    }
+                });
+            }
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
                 if (client.player != null) observationSource.registerSelf(client.player.getUuid());
@@ -155,6 +185,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         p27LowFreqStride = scenario == 27 ? 6 : 1;
         p27Spawned = false;
         p27ObsTickCounter = 0;
+        p27Spawned = false;
         p27EpBefore = execution == null ? 0 : execution.recoveryEpisodes();
         p27ResBefore = execution == null ? 0 : execution.recoveryResumes();
         p27FailBefore = execution == null ? 0 : execution.recoveryFailureCount();
@@ -215,7 +246,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 // PHASE-27: wait scenarios — a zombie crossing the 1-block lane at x=3 at the
                 // time the player would cross; it leaves the lane afterwards, so WAIT is the
                 // only safe plan.
-                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 8.6, 0, -0.10);
+                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 5.0, 0, -0.10);
                 default -> { }
             }
         });
@@ -291,6 +322,43 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         if (collection == null || client.player == null) { beginPlan(client, client.player); return; }
         startPlayer = FabricPlayerStateAdapter.capture(client.player);
         goal = new Vector3(centerX + 4.5, centerY, centerZ);
+        phase = 4;
+        submitPlan(client);
+    }
+
+    @Override
+    protected void extra(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
+        if (!arenaBuilt) { arenaWait(client, player); return; }
+        // PHASE-27: never run Phase-20 scenario-specific hooks (indices differ); phase 6 is only
+        // used for the initial arena build.
+        phase = 1;
+    }
+
+    @Override
+    protected void collect(MinecraftClient client, ClientPlayerEntity player) {
+        boolean done = collection.collectSlice(512);
+        if (!done) {
+            if (collection.inconsistency() != null) beginPlan(client, player);
+            return;
+        }
+        // PHASE-27: spawn the scenario zombies AFTER the snapshot collection so their motion is
+        // deterministic from the first observed tick; wait for >=3 observed samples so the
+        // tracker has real history (CONSTANT_VELOCITY) before planning.
+        if (!p27Spawned) {
+            p27Spawned = true;
+            spawnScenarioZombies(client);
+        }
+        if (scenario != 13) {
+            io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(
+                    centerX - 8, centerY - 6, centerZ - 8, centerX + 12, centerY + 8, centerZ + 8);
+            var res = observationSource.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
+            if (res.usableForPlanning() && !res.observations().isEmpty()) {
+                p27MaxObserved = Math.max(p27MaxObserved, res.observations().size());
+                for (var o : res.observations()) p27DistinctEntityIds.add(o.entityId());
+                p27ObsTickCounter++;
+            }
+            if (p27ObsTickCounter < 4) return;
+        }
         phase = 4;
         submitPlan(client);
     }

@@ -93,8 +93,14 @@ public final class RunningDynamicMonitor {
             // spatial relevance FIRST (cheap, and a far-away obstacle must not force a window
             // risk on the remaining action). Use the obstacle's own valid window for the bounds.
             try {
-                AABB obBounds = ob.boundsOver(Math.max(ob.validFrom(), nowTick),
-                        Math.min(ob.validTo(), Math.max(ob.validTo(), nowTick)));
+                // broad phase over the remaining action interval intersected with the
+                // obstacle's window. The previous expression (min(validTo, max(validTo, now)))
+                // inverted the range whenever nowTick < validFrom (future obstacle), throwing
+                // and being treated as a risk.
+                double bStart = Math.max(ob.validFrom(), nowTick);
+                double bEnd = Math.min(ob.validTo(), endTick);
+                if (bEnd < bStart) continue; // obstacle window does not overlap remaining action
+                AABB obBounds = ob.boundsOver(bStart, bEnd);
                 if (obBounds == null) continue;
                 if (!obBounds.intersects(remainingBounds)) continue;
             } catch (RuntimeException ex) {

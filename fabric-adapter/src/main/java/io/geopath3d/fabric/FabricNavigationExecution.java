@@ -91,7 +91,7 @@ public final class FabricNavigationExecution {
     public FabricEntityObservationSource entityObservationSource() { return entitySource; }
     public ObservationResult.Status lastObservationStatus() { return lastObservationStatus; }
     public List<EntityObservation> lastEntityObservations() { return lastObservations; }
-    public long lastEntityRevision() { return lastEntityRevision; }
+    public long lastEntityRevision() { return io.geopath3d.runtime.DynamicRevision.current(); }
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
     private boolean epochDisconnected;
@@ -190,7 +190,7 @@ public final class FabricNavigationExecution {
             // shifted schedule is re-validated against the current observations below. The
             // lead bound just limits how stale the timing may be (revalidation is the gate).
             var gate = io.geopath3d.runtime.PlanScheduleGate.validate(gateTimedPath,
-                    nowAbs, gateDynamicRevision, lastEntityRevision, 600);
+                    nowAbs, gateDynamicRevision, io.geopath3d.runtime.DynamicRevision.current(), 600);
             if (!gate.accepted()) {
                 lastStatus = "rejected: " + gate.reason();
                 lastDynamicRisk = gate.reason();
@@ -223,6 +223,7 @@ public final class FabricNavigationExecution {
                 }
             }
         }
+        lastEntityRevision = io.geopath3d.runtime.DynamicRevision.current();
         acceptedDynamicRevision = gateDynamicRevision >= 0 ? gateDynamicRevision : lastEntityRevision;
         epochDisconnected = false;
         this.source = source;
@@ -368,6 +369,7 @@ public final class FabricNavigationExecution {
                 if (materiallyChanged) {
                     lastObservations = obs;
                     lastEntityRevision = DynamicRevision.bump();
+                    acceptedDynamicRevision = Math.max(acceptedDynamicRevision, lastEntityRevision);
                 }
             } catch (RuntimeException ex) {
                 lastObservationStatus = ObservationResult.Status.FAILED;

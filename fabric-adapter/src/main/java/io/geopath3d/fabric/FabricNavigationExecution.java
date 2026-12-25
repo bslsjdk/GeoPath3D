@@ -198,10 +198,22 @@ public final class FabricNavigationExecution {
             }
             // A plan proven at planStartTick executed later is NOT automatically safe: the
             // entity positions at the shifted absolute ticks differ. Re-validate the WHOLE
-            // shifted schedule against the current observations before any control is issued.
+            // shifted schedule against FRESH observations (taken now, not the last execution
+            // tick's — the executor does not tick while the plan is computed on the worker).
             if (gateTimedPath != null) {
                 long shift = nowAbs - gateTimedPath.planStartTick();
                 if (shift > 0) {
+                    ObservationResult fresh = observeNow(source.world(), player, nowAbs);
+                    if (fresh == null) {
+                        lastStatus = "rejected: shifted schedule unsafe: dynamic observation unavailable";
+                        lastDynamicRisk = "dynamic observation unavailable at start";
+                        return false;
+                    }
+                    var freshObs = fresh.observations();
+                    // material change since the plan's snapshot -> revision gate already rejects;
+                    // here we only need the latest positions for the shifted revalidation
+                    lastObservations = freshObs;
+                    lastObservationStatus = fresh.status();
                     String why = revalidateShiftedSchedule(gateTimedPath, shift, path);
                     if (why != null) {
                         lastStatus = "rejected: shifted schedule unsafe: " + why;
@@ -260,6 +272,19 @@ public final class FabricNavigationExecution {
         return start(player, path, requestId, source, regionVersion, coverage, snapshotRevision);
     }
 
+    /** PHASE-27: fresh observation at the start gate (client thread). Null when unavailable. */
+    private ObservationResult observeNow(ClientWorld w, ClientPlayerEntity player, long nowAbs) {
+        if (entitySource == null || w == null || player == null) return null;
+        try {
+            var box = FabricPlayerStateAdapter.capture(player).box();
+            var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
+                    box.maxX() + 10, box.maxY() + 6, box.maxZ() + 10);
+            return entitySource.observeResult(w, nowAbs, roi);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
     /**
      * PHASE-27: re-validates a schedule shifted by {@code shift} ticks against the current
      * observations. Every step (including WAIT) must remain safe at its shifted absolute ticks
@@ -270,7 +295,8 @@ public final class FabricNavigationExecution {
         if (world == null) return "no world";
         if (path.movementProfile() == null) return "no profile";
         List<io.geopath3d.dynamic.DynamicObstacle> obstacles =
-                io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, world, dimension, ticks);
+                io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, world, dimension,
+                        io.geopath3d.runtime.TickClock.current());
         long horizon = Long.MAX_VALUE;
         for (var ob : obstacles) horizon = Math.min(horizon, (long) ob.validTo());
         if (obstacles.isEmpty()) horizon = Long.MAX_VALUE;

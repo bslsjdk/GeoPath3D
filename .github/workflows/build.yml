@@ -80,16 +80,32 @@ jobs:
           java-version: '21'
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-      # PHASE-28: the old workflow ran './gradlew test' AND './gradlew build' (two Gradle
-      # invocations, test executed twice on cache miss). Now:
-      #   - incremental scope -> compile + ONLY selected test classes (no jar/bench tasks)
-      #   - core-full scope   -> single './gradlew build' (build already depends on test)
-      - name: Incremental core tests (selected classes)
+      # PHASE-28: incremental scope bypasses Gradle startup/config overhead (~60 s measured
+      # offline for only 2 classes) by compiling straight with javac and running JUnit's own
+      # console launcher. Same tests, same assertions; full scope keeps standard './gradlew build'.
+      - name: Cache JUnit console standalone jar
+        if: needs.plan.outputs.scope == 'core-subset'
+        uses: actions/cache@v4
+        with:
+          path: .ci-junit-console.jar
+          key: junit-console-6.1.3
+      - name: Incremental core tests (javac + JUnit console, no Gradle startup)
         if: needs.plan.outputs.scope == 'core-subset'
         run: |
           set -euo pipefail
-          echo "Running selected classes: ${{ needs.plan.outputs.classes }}"
-          ./gradlew test -PselectedTests="${{ needs.plan.outputs.classes }}" --no-daemon
+          if [ ! -s .ci-junit-console.jar ]; then
+            curl -fsSL -o .ci-junit-console.jar https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/6.1.3/junit-platform-console-standalone-6.1.3.jar
+          fi
+          mkdir -p .ci-out/main .ci-out/test
+          find src/main/java -name '*.java' > main.list
+          javac -J-Xmx768m --release 21 -encoding UTF-8 -nowarn -d .ci-out/main @main.list
+          find src/test/java -name '*.java' > test.list
+          javac -J-Xmx768m --release 21 -encoding UTF-8 -nowarn -cp .ci-out/main:.ci-junit-console.jar -d .ci-out/test @test.list
+          echo "Selected test classes: ${{ needs.plan.outputs.classes }}"
+          ARGS=()
+          IFS=',' read -ra CL <<< "${{ needs.plan.outputs.classes }}"
+          for c in "${CL[@]}"; do [ -n "$c" ] && ARGS+=(--select-class "$c"); done
+          java -Xmx768m -jar .ci-junit-console.jar execute --class-path .ci-out/main:.ci-out/test "${ARGS[@]}" --details=summary --disable-banner
       - name: Full core build and test (fallback / manual / shared-core change)
         if: needs.plan.outputs.scope == 'core-full' || needs.plan.outputs.scope == 'none'
         run: |

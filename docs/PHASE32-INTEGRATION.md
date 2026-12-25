@@ -127,8 +127,9 @@ bootstrap ← phase32（merge phase27 + phase31 链）
 ## 11. bootstrap 最终 HEAD 与分支清理
 
 - 合并方式：fast-forward（`bootstrap` 未受保护，`4215392` 是 `phase32` 的祖先，非 force push）。
-- bootstrap 最终 HEAD：见本文件所在提交（`phase32` 合并提交 `020eb86` 及其后的报告提交）。
-- 删除的远程分支：待清理后在此处记录（预期：phase17–phase31 及 phase32，前提是每个分支最新提交均为合并后 bootstrap 的祖先、无开放 PR、无运行中任务）。
+- **bootstrap 最终 HEAD**：`5a7b2cb`（fast-forward 自 `phase32` 的 `5a7b2cb`，包含 merge commit `020eb86`、整合提交与报告提交；本报告补充提交后 HEAD 再前移一个文档提交）。
+- **删除的远程分支**：`phase17`、`phase18`、`phase19`、`phase20`、`phase21`、`phase22`、`phase23`、`phase24`、`phase25`、`phase26`、`phase27`、`phase28`、`phase29`、`phase30`、`phase31`、`phase32`（全部验证为合并后 bootstrap 的祖先、无开放 PR、无运行中任务后删除；提交历史保留在 bootstrap 中）。
+- 剩余远程分支：仅 `bootstrap`。
 
 ## 12. 未完成事项
 

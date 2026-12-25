@@ -65,6 +65,10 @@ public final class RecoverySession {
         RegionVersion version();
         long revision();
         void cancel();
+        /** PHASE-27: timed schedule of the new plan (may be null for legacy handles). */
+        default TimedPath timedPath() { return null; }
+        /** PHASE-27: dynamic revision the new plan was validated against (-1 = unknown). */
+        default long dynamicRevision() { return -1; }
     }
 
     /** Adapter ports; all live reads happen on the caller's thread. */
@@ -108,7 +112,16 @@ public final class RecoverySession {
     public record Output(RecoveryState state, double forward, double sideways, float yawDegrees,
                          boolean jump, boolean releaseInput, Path readyPath, long generation,
                          RegionVersion version, ChunkCoverage coverage, long revision,
-                         long requestId, ReplanFailureReason failure, String detail) {
+                         long requestId, ReplanFailureReason failure, String detail,
+                         TimedPath timedPath, long dynamicRevision) {
+        /** Compatibility constructor without the PHASE-27 schedule fields. */
+        public Output(RecoveryState state, double forward, double sideways, float yawDegrees,
+                      boolean jump, boolean releaseInput, Path readyPath, long generation,
+                      RegionVersion version, ChunkCoverage coverage, long revision,
+                      long requestId, ReplanFailureReason failure, String detail) {
+            this(state, forward, sideways, yawDegrees, jump, releaseInput, readyPath, generation,
+                    version, coverage, revision, requestId, failure, detail, null, -1);
+        }
         static Output of(RecoveryState s, boolean release, String detail) {
             return new Output(s, 0, 0, Float.NaN, false, release, null, 0, null, null, 0, 0, null, detail);
         }
@@ -894,16 +907,21 @@ public final class RecoverySession {
         // the planned start must be the real rest state used for planning
         plannedStart = real.player().feet();
         readyPath = path;
+        readyTimedPath = planHandle == null ? null : planHandle.timedPath();
+        readyDynamicRevision = planHandle == null ? -1 : planHandle.dynamicRevision();
         readyVersion = snapshot.completedVersion();
         readyCoverage = snapshot.coverage();
         readyRevision = resRevision;
         readyChunks = List.copyOf(pathChunks);
         machine.transition(RecoveryState.READY_TO_RESUME);
         return new Output(RecoveryState.READY_TO_RESUME, 0, 0, real.yawDegrees(), false, true, readyPath,
-                gen, readyVersion, readyCoverage, readyRevision, requestId, null, "plan ready");
+                gen, readyVersion, readyCoverage, readyRevision, requestId, null, "plan ready",
+                readyTimedPath, readyDynamicRevision);
     }
 
     private Path readyPath;
+    private TimedPath readyTimedPath;
+    private long readyDynamicRevision = -1;
     private RegionVersion readyVersion;
     private ChunkCoverage readyCoverage;
     private long readyRevision;
@@ -948,10 +966,14 @@ public final class RecoverySession {
         ChunkCoverage cov = readyCoverage;
         long rev = readyRevision;
         long gen = planGeneration;
+        TimedPath tp = readyTimedPath;
+        long dr = readyDynamicRevision;
         readyPath = null;
+        readyTimedPath = null;
+        readyDynamicRevision = -1;
         if (snapshot != null) { snapshot.cancel(); snapshot = null; }
         return new Output(RecoveryState.RUNNING, 0, 0, Float.NaN, false, true, p, gen, v, cov, rev,
-                requestId, null, "resumed with generation " + gen);
+                requestId, null, "resumed with generation " + gen, tp, dr);
     }
 
     /** Aborts recovery from outside (stop / world switch / disconnect): cancels work, no input. */

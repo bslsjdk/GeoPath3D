@@ -29,8 +29,19 @@ public final class FabricNavigationService {
     public record Result(long requestId, NavigationCoordinator.Status status, io.geopath3d.path.Path path,
                          String note, long snapshotRevision, long expandedNodes, long elapsedNanos,
                          boolean geometryValid, boolean coverageComplete,
-                         io.geopath3d.runtime.RegionVersion regionVersion) {
+                         io.geopath3d.runtime.RegionVersion regionVersion,
+                         long dynamicRevision, long planStartTick, long predictionWindowEnd,
+                         io.geopath3d.runtime.TimedPath timedPath) {
         public boolean usable() { return status == NavigationCoordinator.Status.USABLE; }
+
+        /** Compatibility constructor: legacy results carry no dynamic schedule. */
+        public Result(long requestId, NavigationCoordinator.Status status, io.geopath3d.path.Path path,
+                      String note, long snapshotRevision, long expandedNodes, long elapsedNanos,
+                      boolean geometryValid, boolean coverageComplete,
+                      io.geopath3d.runtime.RegionVersion regionVersion) {
+            this(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
+                    geometryValid, coverageComplete, regionVersion, -1, -1, -1, null);
+        }
     }
 
     /** PHASE-22: request mode. PHYSICS_ACTIONS_REQUIRED never degrades to straight-line paths. */
@@ -53,6 +64,9 @@ public final class FabricNavigationService {
     private volatile ObservationResult lastObservationResult = ObservationResult.notInitialized();
     private volatile long lastDynamicRevision = DynamicRevision.current();
     private volatile long lastDynamicObservedTick = -1;
+    private volatile long lastDynamicPlanStartTick = -1;
+    private volatile long lastDynamicWindowEnd = -1;
+    private volatile io.geopath3d.runtime.TimedPath lastDynamicTimedPath;
     private volatile String dynamicRejectReason = null;
 
     /** Client thread: registers the observation source used by normal (and recovery) planning. */
@@ -197,11 +211,17 @@ public final class FabricNavigationService {
         MotionRead read = readMotion();
         if (!read.ok()) return rejectedMotion(read.reason());
         dynamicRejectReason = null;
+        long planStart = obs.observedTick();
+        long windowEnd = obs.observedTick() + Math.max(80, src.horizonTicks());
+        lastDynamicPlanStartTick = planStart;
+        lastDynamicWindowEnd = windowEnd;
         return coordinator.submit(collected.collectorForSubmit(), player, goal, gridResolution, budget,
-                        read.motion(), obstacles, obs.observedTick(), obs.observedTick() + 80)
+                        read.motion(), obstacles, planStart, windowEnd)
                 .thenApply(r -> new Result(r.requestId(), r.status(), r.path(), r.note(),
                         r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),
-                        r.geometryValid(), r.coverageComplete(), r.regionVersion()));
+                        r.geometryValid(), r.coverageComplete(), r.regionVersion(),
+                        r.dynamicRevision(), planStart, windowEnd,
+                        r.timedPath() != null ? r.timedPath() : lastDynamicTimedPath));
     }
 
     private CompletableFuture<Result> submitInternal(FabricWorldSnapshotService collected,
@@ -248,12 +268,39 @@ public final class FabricNavigationService {
             snapshotToken = snapshotToken.subset(keys);
             currentToken = currentToken.subset(keys);
         }
+        // PHASE-27: the dynamic revision recorded in the result must survive the wrap and be
+        // checked by the dual-gate coordinator overload together with the static RegionVersion.
         var r = coordinator.acceptResult(new NavigationCoordinator.Result(res.requestId(), res.status(),
                         res.path(), res.note(), res.snapshotRevision(), res.expandedNodes(),
-                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), snapshotToken),
-                currentWorld, currentPlayer, currentToken, currentDimension);
+                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), snapshotToken,
+                        res.dynamicRevision()),
+                currentWorld, currentPlayer, currentToken, currentDimension,
+                io.geopath3d.runtime.DynamicRevision.current());
         return new Result(r.requestId(), r.status(), r.path(), r.note(), r.snapshotRevision(),
-                r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion());
+                r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion(),
+                r.dynamicRevision(), res.planStartTick(), res.predictionWindowEnd(), res.timedPath());
+    }
+
+    /** PHASE-27: dual-gate accept with an explicit current dynamic revision. */
+    public Result acceptResult(Result res, ClientWorld currentWorld, PlayerState currentPlayer,
+                               io.geopath3d.runtime.RegionVersion currentRegionVersion,
+                               String currentDimension, long currentDynamicRevision) {
+        if (res == null) return null;
+        io.geopath3d.runtime.RegionVersion snapshotToken = res.regionVersion();
+        io.geopath3d.runtime.RegionVersion currentToken = currentRegionVersion;
+        if (snapshotToken != null && currentToken != null && res.path() != null) {
+            var keys = io.geopath3d.runtime.RegionVersion.pathChunkKeys(res.path().waypoints(), 1.0);
+            snapshotToken = snapshotToken.subset(keys);
+            currentToken = currentToken.subset(keys);
+        }
+        var r = coordinator.acceptResult(new NavigationCoordinator.Result(res.requestId(), res.status(),
+                        res.path(), res.note(), res.snapshotRevision(), res.expandedNodes(),
+                        res.elapsedNanos(), res.geometryValid(), res.coverageComplete(), snapshotToken,
+                        res.dynamicRevision()),
+                currentWorld, currentPlayer, currentToken, currentDimension, currentDynamicRevision);
+        return new Result(r.requestId(), r.status(), r.path(), r.note(), r.snapshotRevision(),
+                r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion(),
+                r.dynamicRevision(), res.planStartTick(), res.predictionWindowEnd(), res.timedPath());
     }
 
     /** Legacy overload: passes the result's own token as "current" only when explicitly asked. */
@@ -268,13 +315,16 @@ public final class FabricNavigationService {
                 r.expandedNodes(), r.elapsedNanos(), r.geometryValid(), r.coverageComplete(), r.regionVersion());
     }
 
+    public void setDynamicMaxExpansions(int v) { coordinator.setDynamicMaxExpansions(v); }
     public void cancelActive() { coordinator.cancelActive(); }
     public Result lastResult() {
         var r = coordinator.lastResult();
         return r == null ? null : new Result(r.requestId(), r.status(), r.path(), r.note(),
                 r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(), r.geometryValid(),
-                r.coverageComplete(), r.regionVersion());
+                r.coverageComplete(), r.regionVersion(), r.dynamicRevision(),
+                lastDynamicPlanStartTick, lastDynamicWindowEnd, lastDynamicTimedPath);
     }
+    public long lastDynamicObservedTick() { return lastDynamicObservedTick; }
     public long lastSnapshotRevision() { return lastSnapshotRevision; }
     public ClientWorld boundWorld() { return boundWorld; }
     public String dimension() { return dimension; }

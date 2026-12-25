@@ -35,7 +35,8 @@ public final class EntityObservation {
     private final double errorRatePerTick;    // linear velocity error per tick (>=0); NaN = unknown
     private final double baseError;           // positional error at the observation instant
     private final double accelBound;          // per-tick acceleration upper bound (model B; 0 for A)
-    private final String model;               // CONSTANT_VELOCITY / BOUNDED_ACCELERATION / UNKNOWN
+    private final String model;
+    private String unknownReason = ""; // diagnostic reason when model is UNKNOWN
 
     public EntityObservation(long entityId, String entityType, Shape3D shape, Vector3 position,
                              Vector3 velocity, long observedTick, Object worldToken, String dimension,
@@ -112,9 +113,12 @@ public final class EntityObservation {
                                                        EntityMotionTracker.Classification c) {
         if (c == null || c.model() == EntityMotionTracker.Model.UNKNOWN
                 || !Double.isFinite(c.baseError()) || !Double.isFinite(c.velocityError())
-                || !Double.isFinite(c.accelBound()))
-            return unknownMotion(entityId, entityType, shape, position, velocity, observedTick,
+                || !Double.isFinite(c.accelBound())) {
+            EntityObservation u = unknownMotion(entityId, entityType, shape, position, velocity, observedTick,
                     worldToken, dimension);
+            u.unknownReason = c == null ? "no classification" : String.valueOf(c.reason());
+            return u;
+        }
         if (c.model() == EntityMotionTracker.Model.CONSTANT_VELOCITY)
             return new EntityObservation(entityId, entityType, shape, position, velocity, observedTick,
                     worldToken, dimension, validToTick, c.baseError(), c.velocityError(), 0.0,
@@ -126,6 +130,7 @@ public final class EntityObservation {
     public double baseError() { return baseError; }
     public double accelBound() { return accelBound; }
     public String model() { return model; }
+    public String unknownReason() { return unknownReason; }
 
     /** Factory for an entity whose motion model could NOT be proven (never treated as static). */
     public static EntityObservation unknownMotion(long entityId, String entityType, Shape3D shape,

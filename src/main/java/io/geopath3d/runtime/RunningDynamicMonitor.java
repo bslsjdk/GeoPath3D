@@ -93,8 +93,35 @@ public final class RunningDynamicMonitor {
             // spatial relevance FIRST (cheap, and a far-away obstacle must not force a window
             // risk on the remaining action). Use the obstacle's own valid window for the bounds.
             try {
-                AABB obBounds = ob.boundsOver(Math.max(ob.validFrom(), nowTick),
-                        Math.min(ob.validTo(), Math.max(ob.validTo(), nowTick)));
+                // broad phase over the remaining action interval intersected with the
+                // obstacle's window. The previous expression (min(validTo, max(validTo, now)))
+                // inverted the range whenever nowTick < validFrom (future obstacle), throwing
+                // and being treated as a risk.
+                double bStart = Math.max(ob.validFrom(), nowTick);
+                double bEnd = Math.min(ob.validTo(), endTick);
+                if (bEnd < bStart) {
+                    // PHASE-32: distinguish an EXPIRED prediction from a purely FUTURE obstacle.
+                    // An expired window is never "safe": if its last-known inflated volume
+                    // intersects the remaining trajectory it stays a risk (Phase-26 contract).
+                    // A future obstacle (validFrom > endTick) is irrelevant to this action.
+                    if (ob.validTo() < nowTick) {
+                        long hi = (long) Math.floor(ob.validTo());
+                        if (hi < (long) Math.ceil(ob.validFrom())) hi = (long) Math.ceil(ob.validFrom());
+                        AABB last = ob.shape().worldBounds(ob.transformAt(hi));
+                        double err = ob.errorAt(hi);
+                        if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
+                        if (last == null || !Double.isFinite(err))
+                            return Verdict.risk("obstacle " + ob.id() + " prediction expired and bounds unknown");
+                        AABB inflated = new AABB(
+                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
+                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
+                        if (inflated.intersects(remainingBounds))
+                            return Verdict.risk("obstacle " + ob.id()
+                                    + " prediction expired before remaining action");
+                    }
+                    continue;
+                }
+                AABB obBounds = ob.boundsOver(bStart, bEnd);
                 if (obBounds == null) continue;
                 if (!obBounds.intersects(remainingBounds)) continue;
             } catch (RuntimeException ex) {

@@ -89,6 +89,9 @@ public final class FabricEntityObservationSource {
         this.horizonTicks = horizonTicks;
     }
 
+    /** Clears per-entity motion history (test scenario boundary: positions jump on arena reset). */
+    public void clearMotionHistory() { tracker.clear(); }
+
     public void registerSelf(UUID playerId) { if (playerId != null) selfIds.add(playerId); }
     public void clearSelf() { selfIds.clear(); }
 
@@ -141,7 +144,7 @@ public final class FabricEntityObservationSource {
                         -(box.getLengthX() / 2.0), 0, -(box.getLengthZ() / 2.0),
                         box.getLengthX() / 2.0, box.getLengthY(), box.getLengthZ() / 2.0));
                 long id = entityId(e);
-                var c = tracker.record(id, centre, v);
+                var c = tracker.record(id, nowTick, centre, v);
                 out.add(EntityObservation.fromClassification(id, e.getType().toString(), shape, centre, v,
                         nowTick, world, dim, nowTick + horizonTicks, c));
             }
@@ -166,6 +169,9 @@ public final class FabricEntityObservationSource {
         lastResult = ObservationResult.failed(reason);
         return lastResult;
     }
+
+    /** PHASE-27: prediction horizon the source assigns to each observation. */
+    public int horizonTicks() { return horizonTicks; }
 
     private long lastRevision() { return io.geopath3d.runtime.DynamicRevision.current(); }
 

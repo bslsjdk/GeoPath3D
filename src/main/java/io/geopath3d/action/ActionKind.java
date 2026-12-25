@@ -17,5 +17,12 @@ public enum ActionKind {
     /** Free fall after leaving a support surface. */
     FALL,
     /** Landing transition onto a valid support surface (the last phase of a jump/fall). */
-    LAND
+    LAND,
+    /**
+     * PHASE-27: wait in place at a real grounded rest state. Zero displacement, zero control
+     * (forward=0, sideways=0, jump=false), ground support required every tick. This is a REAL
+     * executable macro produced by the time-expanded planner when it proved that moving earlier
+     * would collide; it is never fabricated by the executor.
+     */
+    WAIT
 }

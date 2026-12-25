@@ -48,12 +48,16 @@ public final class SippActionPlanner {
                          double maxDisplacementPerTick) {}
 
     public record Result(Path path, long arrivalTick, boolean success, String reason, int expanded,
-                         int generated, int safeIntervals, int waitTransitions) {}
+                         int generated, int safeIntervals, int waitTransitions, TimedPath timedPath) {
+        /** Compatibility constructor. */
+        public Result(Path path, long arrivalTick, boolean success, String reason, int expanded,
+                      int generated, int safeIntervals, int waitTransitions) {
+            this(path, arrivalTick, success, reason, expanded, generated, safeIntervals, waitTransitions, null);
+        }
+    }
 
     /**
      * PHASE-31: SIPP state-space diagnostics (audit only; never changes search decisions).
-     * Counters separate genuine state differences (position, safe interval, arrival tick) from
-     * floating-point duplicates of the same physical rest position.
      */
     public record Diagnostics(
             int expandedStates, int generatedStates, int uniquePositionStates, int uniqueIntervals,
@@ -120,6 +124,8 @@ public final class SippActionPlanner {
     private final CollisionWorld world;
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    /** PHASE-27: WAIT actions per plan, per position: one simulation builds all durations. */
+    private final java.util.Map<String, Action[]> waitCache = new java.util.HashMap<>();
     private SupportModel support;
 
     public SippActionPlanner(ActionMotionChecker checker, MovementProfile profile,
@@ -133,6 +139,7 @@ public final class SippActionPlanner {
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
         audit.reset();
+        waitCache.clear();
         try {
             return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
         } finally {
@@ -188,10 +195,19 @@ public final class SippActionPlanner {
             if (cfg.maxWaitTicks() > 0 && cur.tick + 1 <= curInterval[1]) {
                 long dep = Math.min(curInterval[1], cur.tick + cfg.maxWaitTicks());
                 for (long t = cur.tick + cfg.departureGranularity(); t <= dep; t += cfg.departureGranularity()) {
+                    int waitTicks = (int) (t - cur.tick);
+                    // PHASE-27: SIPP wait is a REAL executable WAIT action at the grounded rest
+                    // position (zero displacement, zero control), never an invisible time jump.
+                    Action[] waits = waitCache.computeIfAbsent(
+                            cur.key.pos.x() + "," + cur.key.pos.y() + "," + cur.key.pos.z(),
+                            k -> io.geopath3d.action.WaitAction.buildPrefixes(
+                                    profile, world, cur.key.pos, cfg.maxWaitTicks()));
+                    Action waitAction = waits != null && waitTicks <= waits.length ? waits[waitTicks - 1] : null;
+                    if (waitAction == null) continue;
                     waitTransitions++;
-                    double ng = cur.g + (t - cur.tick);
+                    double ng = cur.g + waitTicks;
                     Key nk = new Key(cur.key.pos, cur.key.interval);
-                    Node n = new Node(nk, t, ng, cur, null, (int) (t - cur.tick));
+                    Node n = new Node(nk, t, ng, cur, waitAction, waitTicks);
                     audit.generated++;
                     if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
                         if (best.containsKey(nk)) audit.reopened++;
@@ -235,12 +251,39 @@ public final class SippActionPlanner {
                             int idx = intervalIndex(tgtIntervals, arr);
                             if (idx < 0) continue;
                             chosen = dep;
-                            double ng = cur.g + (dep - cur.tick) + action.ticks();
+                            // PHASE-27: a delayed departure (dep > cur.tick) is a REAL WAIT
+                            // before the action. Insert the WAIT node explicitly so the
+                            // reconstructed schedule contains the waiting ticks and its total
+                            // duration equals the arrival tick (no implicit time gap).
+                            Node parent = cur;
+                            double baseG = cur.g;
+                            if (dep > cur.tick) {
+                                int waitTicks = (int) (dep - cur.tick);
+                                Action[] waits = waitCache.computeIfAbsent(
+                                        cur.key.pos.x() + "," + cur.key.pos.y() + "," + cur.key.pos.z(),
+                                        k -> io.geopath3d.action.WaitAction.buildPrefixes(
+                                                profile, world, cur.key.pos, cfg.maxWaitTicks()));
+                                Action waitAction = waits != null && waitTicks <= waits.length ? waits[waitTicks - 1] : null;
+                                if (waitAction == null) { chosen = -1; break; }
+                                Key wk = new Key(cur.key.pos, cur.key.interval);
+                                baseG = cur.g + waitTicks;
+                                parent = new Node(wk, dep, baseG, cur, waitAction, waitTicks);
+                                Double oldW = best.get(wk);
+                                audit.generated++;
+                                if (oldW == null || baseG < oldW - 1e-12) {
+                                    if (oldW != null) audit.reopened++;
+                                    best.put(wk, baseG);
+                                    audit.nodes.put(wk, parent);
+                                    open.add(parent);
+                                    audit.pushes++;
+                                } else audit.dominated++;
+                            }
+                            double ng = baseG + action.ticks();
                             Key nk = new Key(action.end(), idx);
                             if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
                                 if (best.containsKey(nk)) audit.reopened++;
                                 best.put(nk, ng);
-                                Node nn = new Node(nk, arr, ng, cur, action, (int) (dep - cur.tick));
+                                Node nn = new Node(nk, arr, ng, parent, action, 0);
                                 audit.nodes.put(nk, nn);
                                 open.add(nn);
                                 audit.pushes++;
@@ -271,8 +314,10 @@ public final class SippActionPlanner {
         if (!vr.valid())
             return new Result(null, -1, false, "reconstructed path failed static validation",
                     expanded, generated, actualIntervalCount, waitTransitions);
-        return new Result(p.withValidation(vr), goalNode.tick, true, null, expanded, generated,
-                actualIntervalCount, waitTransitions);
+        Path validated = p.withValidation(vr);
+        TimedPath timed = TimedPath.of(validated, startTick, goalNode.tick, DynamicRevision.current());
+        return new Result(validated, goalNode.tick, true, null, expanded, generated,
+                actualIntervalCount, waitTransitions, timed);
     }
 
     private static int intervalIndex(List<long[]> intervals, long t) {
@@ -289,6 +334,9 @@ public final class SippActionPlanner {
         long openStart = -1;
         for (long t = fromTick; t <= windowEnd; t++) {
             boolean safe = true;
+            // at the final tick of the window a resting position is checked as an instant, not
+            // as [t, t+1] (which would exceed the prediction window and wrongly mark it unsafe)
+            boolean lastTick = t == windowEnd;
             for (DynamicObstacle ob : obstacles) {
                 try {
                     if (ob.validTo() < t) {
@@ -304,8 +352,8 @@ public final class SippActionPlanner {
                         continue;
                     }
                     if (ob.validFrom() > t) continue;
-                    AABB b = ob.boundsOver(t, t + 1);
-                    double err = ob.maxErrorOver(t, t + 1);
+                    AABB b = ob.boundsOver(t, lastTick ? t : t + 1);
+                    double err = ob.maxErrorOver(t, lastTick ? t : t + 1);
                     if (!Double.isFinite(err)) { safe = false; break; }
                     if (body.intersects(inflate(b, err))) { safe = false; break; }
                 } catch (RuntimeException ex) {
@@ -391,6 +439,7 @@ public final class SippActionPlanner {
         int intervalComputations;
         long intervalTicks;
         double devSum, devMax;
+        int dynChecks;
         Map<Key, Double> best;
         Map<Vector3, List<long[]>> intervals;
         Map<Key, Node> nodes;
@@ -413,8 +462,8 @@ public final class SippActionPlanner {
             for (Map.Entry<Key, Double> e : best.entrySet()) {
                 Key k = e.getKey();
                 Node n = nodes.get(k);
-                exactPos.add(k.pos);
                 if (n != null) ticks.add(n.tick);
+                exactPos.add(k.pos);
                 String p9 = Math.round(k.pos.x() * 1e9) + "," + Math.round(k.pos.y() * 1e9) + "," + Math.round(k.pos.z() * 1e9);
                 String p3 = Math.round(k.pos.x() * 1e3) + "," + Math.round(k.pos.y() * 1e3) + "," + Math.round(k.pos.z() * 1e3);
                 q9.merge(p9, 1, Integer::sum);
@@ -434,8 +483,5 @@ public final class SippActionPlanner {
                     ticks.size(), q9.size(), dup9, q3.size(), dup3, intervalComputations, intervalTicks,
                     intervals.size(), devCount == 0 ? 0 : devSum / devCount, devMax, best.size(), totalIntervals);
         }
-
-        int dynamicChecks() { return dynChecks; }
-        int dynChecks;
     }
 }

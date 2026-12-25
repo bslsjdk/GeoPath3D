@@ -74,7 +74,13 @@ public final class CompactTemporalActionPlanner {
         }
     }
 
-    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {}
+    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats,
+                         TimedPath timedPath) {
+        /** Compatibility constructor (no timed schedule). */
+        public Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {
+            this(path, arrivalTick, success, reason, stats, null);
+        }
+    }
 
     /**
      * PHASE-30: state-space diagnostics (audit only; never changes search decisions).
@@ -110,6 +116,11 @@ public final class CompactTemporalActionPlanner {
                     + ",\"bestSize\":" + bestSize + "}";
         }
     }
+
+    private static final java.util.concurrent.atomic.AtomicLong PLAN_CALLS = new java.util.concurrent.atomic.AtomicLong();
+    /** PHASE-32: number of plan() calls handled by the compact planner (runtime wiring check). */
+    public static long planCalls() { return PLAN_CALLS.get(); }
+    public static void resetPlanCalls() { PLAN_CALLS.set(0); }
 
     private volatile Diagnostics lastDiagnostics = new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
@@ -151,6 +162,8 @@ public final class CompactTemporalActionPlanner {
     private final CollisionWorld world;
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    /** PHASE-27: WAIT actions per plan, per position: one simulation builds all durations. */
+    private final java.util.Map<String, Action[]> waitCache = new java.util.HashMap<>();
     private SupportModel support;
     private String lastDynReason;
 
@@ -164,7 +177,9 @@ public final class CompactTemporalActionPlanner {
 
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        PLAN_CALLS.incrementAndGet();
         audit.reset();
+        waitCache.clear();
         try {
             return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
         } finally {
@@ -268,7 +283,19 @@ public final class CompactTemporalActionPlanner {
                         var wres = waitSafe(cur.pos, cur.key.tick, wait, obstacles, predictionWindowEnd);
                         tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
-                        if (wres == null) {
+                        if (wres != null) {
+                            // wait safety is monotone in wait length: the whole interval is
+                            // checked, so every longer wait includes the same unsafe tick.
+                            break;
+                        }
+                        // PHASE-27: a proven WAIT is a REAL executable action (grounded rest
+                        // macro, zero displacement, zero control), never an invisible time jump.
+                        Action[] waits = waitCache.computeIfAbsent(
+                                cur.pos.x() + "," + cur.pos.y() + "," + cur.pos.z(),
+                                k -> io.geopath3d.action.WaitAction.buildPrefixes(
+                                        profile, world, cur.pos, cfg.maxWaitTicks()));
+                        Action waitAction = waits != null && wait <= waits.length ? waits[wait - 1] : null;
+                        if (waitAction != null) {
                             waitTransitions++;
                             double ng = cur.g + wait;
                             Key nk = new Key(cur.key.qx, cur.key.qy, cur.key.qz, tAfter);
@@ -277,7 +304,7 @@ public final class CompactTemporalActionPlanner {
                             if (old == null || ng < old - 1e-12) {
                                 if (old != null) audit.reopened++;
                                 best.put(nk, ng);
-                                open.add(new Node(nk, ng, cur.pos, cur, null, wait));
+                                open.add(new Node(nk, ng, cur.pos, cur, waitAction, wait));
                                 audit.pushes++;
                             } else audit.dominated++;
                         }
@@ -294,21 +321,8 @@ public final class CompactTemporalActionPlanner {
                             best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
                             tGen, tDyn, tWait, 0, 0));
         }
-        // PHASE-26: goal already at the start position (no action needed): a zero-segment path
-        // at the start position; callers that require movement check waypoints.size() >= 2.
-        if (goalNode.parent == null) {
-            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
-            var vr0 = new PathValidator(world).validate(rest);
-            if (!vr0.valid()) {
-                return new Result(null, -1, false, "start failed static validation",
-                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                                best.keySet().size(), 1));
-            }
-            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
-                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
-        }
-        // reconstruct
+        // reconstruct (PHASE-27: WAIT nodes carry a real WAIT action, so every proven time
+        // edge — move or wait — becomes an executable path segment)
         List<PathSegment> segs = new ArrayList<>();
         List<Vector3> pts = new ArrayList<>();
         Node n = goalNode;
@@ -320,6 +334,19 @@ public final class CompactTemporalActionPlanner {
             n = n.parent;
         }
         pts.add(0, start);
+        if (segs.isEmpty()) {
+            // zero-length schedule (goal at start)
+            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
+            var vr0 = new PathValidator(world).validate(rest);
+            if (!vr0.valid())
+                return new Result(null, -1, false, "start failed static validation",
+                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                                best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
+            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0),
+                    null);
+        }
         Path p = Path.ofWithSegments(pts, segs, profile, world.snapshot().revision());
         long tr0 = System.nanoTime();
         var vr = new PathValidator(world).validate(p);
@@ -332,10 +359,12 @@ public final class CompactTemporalActionPlanner {
         }
         long totalSearch = System.nanoTime() - searchStart;
         long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);
-        return new Result(p.withValidation(vr), goalNode.key.tick, true, null,
+        Path validated = p.withValidation(vr);
+        TimedPath timed = TimedPath.of(validated, startTick, goalNode.key.tick, DynamicRevision.current());
+        return new Result(validated, goalNode.key.tick, true, null,
                 new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                         best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
-                        tGen, tDyn, tWait, overhead, tRev));
+                        tGen, tDyn, tWait, overhead, tRev), timed);
     }
 
     /** Returns null when the WHOLE wait is proven safe, else a reason string. */
@@ -381,6 +410,12 @@ public final class CompactTemporalActionPlanner {
             if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
         }
         return null;
+    }
+
+    /** PHASE-32: read-only wrapper for differential tests (same check the search uses). */
+    public boolean dynamicSafe(Action action, long startTick, List<DynamicObstacle> obstacles,
+                               long predictionWindowEnd) {
+        return validateDynamic(action, startTick, obstacles, predictionWindowEnd) == null;
     }
 
     /** Per-interval dynamic CCD over an action trajectory; null when fully proven safe. */

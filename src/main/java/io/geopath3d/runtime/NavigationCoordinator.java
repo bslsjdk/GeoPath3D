@@ -49,12 +49,20 @@ public final class NavigationCoordinator {
     public record Result(long requestId, Status status, Path path, String note,
                          long snapshotRevision, long expandedNodes, long elapsedNanos,
                          boolean geometryValid, boolean coverageComplete,
-                         RegionVersion regionVersion, long dynamicRevision) {
+                         RegionVersion regionVersion, long dynamicRevision,
+                         TimedPath timedPath, long planStartTick, long predictionWindowEnd) {
         public Result(long requestId, Status status, Path path, String note,
                       long snapshotRevision, long expandedNodes, long elapsedNanos,
                       boolean geometryValid, boolean coverageComplete) {
             this(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
-                    geometryValid, coverageComplete, null, -1);
+                    geometryValid, coverageComplete, null, -1, null, -1, -1);
+        }
+        public Result(long requestId, Status status, Path path, String note,
+                      long snapshotRevision, long expandedNodes, long elapsedNanos,
+                      boolean geometryValid, boolean coverageComplete,
+                      RegionVersion regionVersion, long dynamicRevision) {
+            this(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
+                    geometryValid, coverageComplete, regionVersion, dynamicRevision, null, -1, -1);
         }
         public Result(long requestId, Status status, Path path, String note,
                       long snapshotRevision, long expandedNodes, long elapsedNanos,
@@ -66,7 +74,7 @@ public final class NavigationCoordinator {
         public boolean usable() { return status == Status.USABLE; }
         public Result withDynamicRevision(long revision) {
             return new Result(requestId, status, path, note, snapshotRevision, expandedNodes, elapsedNanos,
-                    geometryValid, coverageComplete, regionVersion, revision);
+                    geometryValid, coverageComplete, regionVersion, revision, timedPath, planStartTick, predictionWindowEnd);
         }
     }
 
@@ -236,8 +244,12 @@ public final class NavigationCoordinator {
                         revision, 0, 0, false, false, versionToken);
             CollisionWorld world = new CollisionWorld(env);
             var checker = new io.geopath3d.action.ActionMotionChecker(world, profile, true);
-            var cfg = new TemporalActionPlanner.Config(TemporalActionPlanner.Mode.ASTAR, 12000, 60, 5, 0.2, true);
-            var planner = new TemporalActionPlanner(checker, profile, env, cfg);
+            // PHASE-32: runtime dynamic A* now uses the validated compact planner
+            // (1e-9 normalized state identity + real coordinates for physics/collision).
+            // TemporalActionPlanner remains the differential reference implementation.
+            var cfg = new CompactTemporalActionPlanner.Config(CompactTemporalActionPlanner.Mode.ASTAR,
+                    dynamicMaxExpansions, 60, 5, 0.2, true);
+            var planner = new CompactTemporalActionPlanner(checker, profile, env, cfg);
             var plan = planner.plan(req.start(), req.goal(), startTick, obstacles, predictionWindowEnd);
             long elapsed = System.nanoTime() - t0;
             if (token.isCancelled() || active == null || active.id() != id)
@@ -256,11 +268,13 @@ public final class NavigationCoordinator {
                 return new Result(id, Status.STALE, null,
                         "dynamic revision changed during planning (start=" + dynRevAtStart
                                 + " now=" + DynamicRevision.current() + ")",
-                        revision, plan.stats().expanded(), elapsed, false, false, versionToken, dynRevAtStart);
+                        revision, plan.stats().expanded(), elapsed, false, false, versionToken, dynRevAtStart,
+                        null, startTick, predictionWindowEnd);
             return new Result(id, ok ? Status.USABLE : Status.REJECTED, path,
                     "dynamic planner arrival=" + plan.arrivalTick() + " expanded=" + plan.stats().expanded()
                             + " wait=" + plan.stats().waitTransitions() + " validator.valid=" + vr.valid() + " coverage=" + cov,
-                    revision, plan.stats().expanded(), elapsed, vr.valid(), cov, versionToken, dynRevAtStart);
+                    revision, plan.stats().expanded(), elapsed, vr.valid(), cov, versionToken, dynRevAtStart,
+                    plan.timedPath(), startTick, predictionWindowEnd);
         }, executor).thenApply(res -> {
             if (res.requestId() == id && active != null && active.id() == id) lastResult = res;
             return res;
@@ -349,8 +363,14 @@ public final class NavigationCoordinator {
 
     private static Result stale(Result res, String note) {
         return new Result(res.requestId(), Status.STALE, null, note, res.snapshotRevision(),
-                res.expandedNodes(), res.elapsedNanos(), false, false, res.regionVersion(), res.dynamicRevision());
+                res.expandedNodes(), res.elapsedNanos(), false, false, res.regionVersion(), res.dynamicRevision(),
+                res.timedPath(), res.planStartTick(), res.predictionWindowEnd());
     }
+
+    /** PHASE-27: expansion budget for the dynamic time-expanded branch (default 12000). */
+    private volatile int dynamicMaxExpansions = 12000;
+    public void setDynamicMaxExpansions(int v) { if (v < 100) throw new IllegalArgumentException("too small"); dynamicMaxExpansions = v; }
+    public int dynamicMaxExpansions() { return dynamicMaxExpansions; }
 
     public void cancelActive() {
         CancellationToken t = activeCancel;

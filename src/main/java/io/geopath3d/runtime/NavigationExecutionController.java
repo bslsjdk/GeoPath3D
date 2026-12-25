@@ -148,6 +148,7 @@ public final class NavigationExecutionController {
     // tolerance away and keeps moving for one more tick before the next segment begins, so the
     // start check must allow that much slack. More than a block away is genuinely lost.
     private static final double ACTION_START_TOLERANCE = 1.0;
+    private static final class ActionKindName { static final String WAIT = "WAIT"; }
     private static final double ACTION_END_TOLERANCE = 0.5;
     private double progressAnchorX, progressAnchorZ;
     private String lastNote = "";
@@ -502,6 +503,45 @@ public final class NavigationExecutionController {
                     false, ActionPhase.PREP, segs.get(segmentIndex).action().kind().name());
         }
 
+        // PHASE-27: WAIT contract. A WAIT macro must be executed with zero controls at a REAL
+        // grounded rest position; no air wait, no support loss, no position teleport. The full
+        // wait duration must elapse before the next action starts.
+        if (action.kind() == io.geopath3d.action.ActionKind.WAIT) {
+            if (!p.onGround()) {
+                fail(State.FAILED, "WAIT requires ground: player is airborne");
+                return out();
+            }
+            if (!in.supported()) {
+                fail(State.FAILED, "WAIT lost ground support");
+                return out();
+            }
+            double drift = Math.hypot(p.x() - action.start().x(), p.z() - action.start().z());
+            if (drift > 0.05 || Math.abs(p.y() - action.start().y()) > 0.25) {
+                fail(State.FAILED, "WAIT position changed: drift=" + round(drift));
+                return out();
+            }
+            if (actionTick >= action.ticks()) {
+                // full wait duration elapsed: move to the next action (revalidated next tick)
+                segmentIndex++;
+                waypointIndex = segmentIndex + 1;
+                currentAction = null;
+                actionTick = 0;
+                lastPlayer = p;
+                if (segmentIndex >= segs.size()) {
+                    state = State.ARRIVED; lastForward = 0; lastSideways = 0; lastNote = "arrived at goal";
+                    return out();
+                }
+                lastNote = "wait complete; action " + segs.get(segmentIndex).action().kind() + " ready";
+                return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, false, lastNote,
+                        false, ActionPhase.PREP, segs.get(segmentIndex).action().kind().name());
+            }
+            actionTick++;
+            lastForward = 0; lastSideways = 0;
+            lastPlayer = p;
+            lastNote = "waiting " + actionTick + "/" + action.ticks();
+            return new Output(state, 0, 0, yaw, end, waypointIndex, false, lastNote,
+                    false, ActionPhase.PREP, ActionKindName.WAIT);
+        }
         float actionYaw = parseFloat(action.params().get("yaw"), yaw);
         double forward = parseDouble(action.params().get("forward"), 1.0);
         // PHASE-22: the per-tick control recorded in the validated trajectory is authoritative

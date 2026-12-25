@@ -525,6 +525,80 @@ jobs:
             /tmp/server.log
           if-no-files-found: ignore
 
+  phase27:
+    if: ${{ inputs.phase29Session == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Install Xvfb, Mesa software GL and narrator native libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 mesa-utils libflite1 libopenal1
+      - name: Create a singleplayer world with the Fabric server
+        run: |
+          set -euo pipefail
+          mkdir -p fabric-adapter/run
+          echo "eula=true" > fabric-adapter/run/eula.txt
+          (./gradlew -p fabric-adapter runServer --args="nogui" > /tmp/server.log 2>&1 &) || true
+          for i in $(seq 1 120); do
+            if grep -q 'Done (' /tmp/server.log 2>/dev/null; then break; fi
+            sleep 2
+          done
+          grep -q 'Done (' /tmp/server.log || { tail -50 /tmp/server.log; exit 1; }
+          pkill -f 'fabric-adapter' || true
+          for _ in $(seq 1 20); do pgrep -f 'fabric-adapter' >/dev/null || break; sleep 0.5; done
+          mkdir -p fabric-adapter/run/saves
+          if [ -d fabric-adapter/run/world ]; then
+            rm -rf fabric-adapter/run/saves/world
+            mv fabric-adapter/run/world fabric-adapter/run/saves/world
+          fi
+          ls fabric-adapter/run/saves/world/level.dat
+      - name: Run the Phase 27 timed-schedule scenarios under Xvfb
+        run: |
+          set -euo pipefail
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          mkdir -p fabric-adapter/run
+          printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
+          ./gradlew -p fabric-adapter runClient --no-daemon \
+            -Pphase27=1 -PquickPlayWorld=world > /tmp/client-phase27.log 2>&1 &
+          GRADLE_PID=$!
+          OUT=fabric-adapter/build/phase27.json
+          STALL=0; LAST_N=0
+          for i in $(seq 1 1100); do
+            if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
+            sleep 2
+            N=$(grep -c '"scenario":' "$OUT" 2>/dev/null || echo 0)
+            if [ "$N" = "$LAST_N" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_N=$N; fi
+            if [ "$STALL" -gt 1100 ]; then
+              echo "progress stalled; terminating for partial artifacts"
+              pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
+              sleep 3; break
+            fi
+          done
+          pkill -9 -f 'GradleWrapperMain runClient' 2>/dev/null || true
+          echo "=== phase27.json ==="
+          cat $OUT 2>/dev/null || { echo "no phase27 output"; tail -100 /tmp/client-phase27.log; exit 1; }
+      - name: Upload Phase 27 acceptance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-client-phase27
+          path: |
+            fabric-adapter/build/phase27.json
+            fabric-adapter/build/phase27.json.progress
+            fabric-adapter/run/logs/latest.log
+            /tmp/client-phase27.log
+            /tmp/server.log
+          if-no-files-found: ignore
+
   phase26:
     if: ${{ inputs.phase29Session == '' }}
     runs-on: ubuntu-latest

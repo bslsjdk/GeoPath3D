@@ -51,6 +51,13 @@ public final class FabricNavigationExecution {
     private boolean pausedNeedsRevalidate;
     private String lastStatus = "idle";
     private int ticks;
+    private int execTicksSinceStart;
+    // PHASE-27: schedule + dynamic revision the accepted plan was validated against
+    private io.geopath3d.runtime.TimedPath plannedTimedPath;
+    private long plannedDynamicRevision = -1;
+    private long executionStartTick = -1;
+    public io.geopath3d.runtime.TimedPath plannedTimedPath() { return plannedTimedPath; }
+    public long executionStartTick() { return executionStartTick; }
     // PHASE-23: runtime recovery after a valid invalidation (brake / airborne / replan)
     private FabricRuntimeRecovery recovery;
     private FabricNavigationService recoveryService;
@@ -84,7 +91,7 @@ public final class FabricNavigationExecution {
     public FabricEntityObservationSource entityObservationSource() { return entitySource; }
     public ObservationResult.Status lastObservationStatus() { return lastObservationStatus; }
     public List<EntityObservation> lastEntityObservations() { return lastObservations; }
-    public long lastEntityRevision() { return lastEntityRevision; }
+    public long lastEntityRevision() { return io.geopath3d.runtime.DynamicRevision.current(); }
     public String lastStaleSkippedRecoveryReason() { return lastStaleSkippedRecoveryReason; }
     private long lastRecoveryGeneration;
     private boolean epochDisconnected;
@@ -131,7 +138,10 @@ public final class FabricNavigationExecution {
     public int currentWaypointIndex() { return controller.currentWaypointIndex(); }
     public Vector3 currentWaypoint() { return controller.currentWaypoint(); }
     public NavigationExecutionController controller() { return controller; }
-    public int ticks() { return ticks; }
+    /** Per-execution tick counter since start() (kept for Phase 19-26 harnesses). */
+    public int ticks() { return execTicksSinceStart; }
+    /** PHASE-27: absolute client tick from the shared TickClock (planning/observation/execution axis). */
+    public long absoluteTick() { return io.geopath3d.runtime.TickClock.current(); }
     public void setRecoveryService(FabricNavigationService service) { this.recoveryService = service; }
     public boolean isRecovering() { return recovery != null && recovery.isRecovering(); }
     public RecoveryState recoveryState() { return recovery == null ? RecoveryState.RUNNING : recovery.state(); }
@@ -154,8 +164,12 @@ public final class FabricNavigationExecution {
                          ChunkCoverage coverage, long snapshotRevision) {
         if (player == null || path == null || source == null || regionVersion == null || coverage == null)
             throw new IllegalArgumentException("player, path, source, version and coverage required");
+        // PHASE-27: capture the planned schedule BEFORE release() clears it (release() nulls the
+        // planned fields; capturing afterwards made the schedule/dynamic gate a no-op in the
+        // real client).
+        final io.geopath3d.runtime.TimedPath gateTimedPath = plannedTimedPath;
+        final long gateDynamicRevision = plannedDynamicRevision;
         release();
-        acceptedDynamicRevision = lastEntityRevision;
         if (path.validationStatus() != Path.ValidationStatus.VALID) {
             lastStatus = "rejected: path not validated";
             return false;
@@ -169,6 +183,48 @@ public final class FabricNavigationExecution {
             lastStatus = "rejected: path revision mismatch";
             return false;
         }
+        // PHASE-27: the plan's schedule and dynamic revision must still be valid at start time.
+        long nowAbs = io.geopath3d.runtime.TickClock.current();
+        if (gateTimedPath != null || gateDynamicRevision >= 0) {
+            // PHASE-27: a plan may start later than its planned start as long as the WHOLE
+            // shifted schedule is re-validated against the current observations below. The
+            // lead bound just limits how stale the timing may be (revalidation is the gate).
+            var gate = io.geopath3d.runtime.PlanScheduleGate.validate(gateTimedPath,
+                    nowAbs, gateDynamicRevision, io.geopath3d.runtime.DynamicRevision.current(), 600);
+            if (!gate.accepted()) {
+                lastStatus = "rejected: " + gate.reason();
+                lastDynamicRisk = gate.reason();
+                return false;
+            }
+            // A plan proven at planStartTick executed later is NOT automatically safe: the
+            // entity positions at the shifted absolute ticks differ. Re-validate the WHOLE
+            // shifted schedule against FRESH observations (taken now, not the last execution
+            // tick's — the executor does not tick while the plan is computed on the worker).
+            if (gateTimedPath != null) {
+                long shift = nowAbs - gateTimedPath.planStartTick();
+                if (shift > 0) {
+                    ObservationResult fresh = observeNow(source.world(), player, nowAbs);
+                    if (fresh == null) {
+                        lastStatus = "rejected: shifted schedule unsafe: dynamic observation unavailable";
+                        lastDynamicRisk = "dynamic observation unavailable at start";
+                        return false;
+                    }
+                    var freshObs = fresh.observations();
+                    // material change since the plan's snapshot -> revision gate already rejects;
+                    // here we only need the latest positions for the shifted revalidation
+                    lastObservations = freshObs;
+                    lastObservationStatus = fresh.status();
+                    String why = revalidateShiftedSchedule(gateTimedPath, shift, path, source);
+                    if (why != null) {
+                        lastStatus = "rejected: shifted schedule unsafe: " + why;
+                        lastDynamicRisk = why;
+                        return false;
+                    }
+                }
+            }
+        }
+        lastEntityRevision = io.geopath3d.runtime.DynamicRevision.current();
+        acceptedDynamicRevision = gateDynamicRevision >= 0 ? gateDynamicRevision : lastEntityRevision;
         epochDisconnected = false;
         this.source = source;
         this.world = source.world();
@@ -181,7 +237,14 @@ public final class FabricNavigationExecution {
         RegionVersion scoped = regionVersion.subset(pathChunks);
         this.startVersion = scoped;
         this.requestId = requestId;
-        this.ticks = 0;
+        // PHASE-27: execution/observation/planning share the single absolute client TickClock.
+        // Resetting a local counter to 0 here used to break the schedule relationship
+        // t_actionStart = t_plannedStart + sum(d_i + w_i) and observation tick alignment.
+        this.plannedTimedPath = gateTimedPath;
+        this.plannedDynamicRevision = gateDynamicRevision;
+        this.execTicksSinceStart = 0;
+        this.ticks = (int) io.geopath3d.runtime.TickClock.current();
+        this.executionStartTick = io.geopath3d.runtime.TickClock.current();
         this.pausedNeedsRevalidate = false;
         try {
             controller.start(new NavigationExecutionController.ExecutionHandle(requestId, path,
@@ -194,6 +257,64 @@ public final class FabricNavigationExecution {
         }
         lastStatus = "started";
         return true;
+    }
+
+    /**
+     * PHASE-27: start with the plan's timed schedule and the dynamic revision it was validated
+     * against. The schedule gate (missed plan start, changed dynamic revision) runs before any
+     * control is issued; a rejected plan leaves input released.
+     */
+    public boolean start(ClientPlayerEntity player, Path path, long requestId,
+                         FabricWorldStateSource source, RegionVersion regionVersion,
+                         ChunkCoverage coverage, long snapshotRevision,
+                         io.geopath3d.runtime.TimedPath timedPath, long dynamicRevision) {
+        this.plannedTimedPath = timedPath;
+        this.plannedDynamicRevision = dynamicRevision;
+        return start(player, path, requestId, source, regionVersion, coverage, snapshotRevision);
+    }
+
+    /** PHASE-27: fresh observation at the start gate (client thread). Null when unavailable. */
+    private ObservationResult observeNow(ClientWorld w, ClientPlayerEntity player, long nowAbs) {
+        if (entitySource == null || w == null || player == null) return null;
+        try {
+            var box = FabricPlayerStateAdapter.capture(player).box();
+            var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
+                    box.maxX() + 10, box.maxY() + 6, box.maxZ() + 10);
+            return entitySource.observeResult(w, nowAbs, roi);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * PHASE-27: re-validates a schedule shifted by {@code shift} ticks against the current
+     * observations. Every step (including WAIT) must remain safe at its shifted absolute ticks
+     * and every relevant obstacle's prediction window must cover the shifted schedule.
+     * Returns null when safe, else the reason.
+     */
+    private String revalidateShiftedSchedule(io.geopath3d.runtime.TimedPath tp, long shift, Path path, FabricWorldStateSource gateSource) {
+        // the gate runs BEFORE this.source/world/dimension are assigned: use the parameters
+        ClientWorld gateWorld = gateSource == null ? null : gateSource.world();
+        if (gateWorld == null) return "no world";
+        if (path.movementProfile() == null) return "no profile";
+        List<io.geopath3d.dynamic.DynamicObstacle> obstacles =
+                io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, gateWorld,
+                        String.valueOf(gateWorld.getRegistryKey()),
+                        io.geopath3d.runtime.TickClock.current());
+        // windowEnd passed to the monitor is the horizon limit of the current observations
+        // (each fresh observation is valid to obsTick + horizon). Do NOT pass min(ob.validTo())
+        // of *all* obstacles — that wrongly rejected in-window steps whose action ended after
+        // one obstacle's horizon. The monitor still checks each obstacle's own validTo itself.
+        var monitor = new RunningDynamicMonitor(io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
+        for (var step : tp.steps()) {
+            long stepStart = step.startTick() + shift;
+            for (int k = 0; k < step.ticks(); k++) {
+                long t = stepStart + k;
+                var v = monitor.check(step.action(), k, t, t + 10000, path.movementProfile(), obstacles);
+                if (v.risk()) return "step " + step.action().kind() + " at tick " + t + ": " + v.reason();
+            }
+        }
+        return null;
     }
 
     /** Client thread: one control tick. Returns true while execution is active. */
@@ -228,7 +349,9 @@ public final class FabricNavigationExecution {
             abort(NavigationExecutionController.State.STALE, "world gone or changed");
             return false;
         }
-        ticks++;
+        // PHASE-27: absolute client tick from the shared clock (advanced once per END_CLIENT_TICK)
+        ticks = (int) io.geopath3d.runtime.TickClock.current();
+        execTicksSinceStart++;
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
         // PHASE-25: observe dynamic entities in the corridor region each tick (client thread);
         // material changes bump the global DynamicRevision so recovery/envelope gates react.
@@ -246,6 +369,7 @@ public final class FabricNavigationExecution {
                 if (materiallyChanged) {
                     lastObservations = obs;
                     lastEntityRevision = DynamicRevision.bump();
+                    acceptedDynamicRevision = Math.max(acceptedDynamicRevision, lastEntityRevision);
                 }
             } catch (RuntimeException ex) {
                 lastObservationStatus = ObservationResult.Status.FAILED;
@@ -396,7 +520,8 @@ public final class FabricNavigationExecution {
             try {
                 release();
                 boolean started = start(player, out.readyPath(), requestId, source,
-                        out.version(), out.coverage(), out.revision());
+                        out.version(), out.coverage(), out.revision(),
+                        out.timedPath(), out.dynamicRevision());
                 if (!started) {
                     recoveryFailureCount++;
         lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
@@ -514,6 +639,9 @@ public final class FabricNavigationExecution {
     public long maxRecoveryTickNanos() { return maxRecoveryFirstTickNanos; }
 
     public void release() {
+        plannedTimedPath = null;
+        plannedDynamicRevision = -1;
+        executionStartTick = -1;
         if (recovery != null) {
             recovery.abort("released");
             lastRecoveryFailure = recovery.failure();

@@ -53,6 +53,15 @@ tasks.register('benchmarkPhase22', JavaExec) {
     jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
 }
 
+tasks.register('benchmarkPhase27', JavaExec) {
+    group = 'verification'
+    description = 'Run PHASE-27 timed-schedule benchmark (timed path, WAIT check, revision, SIPP memory).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Phase27TimedPathBenchmark'
+    args = ['reports/benchmark/phase27']
+    jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
+}
+
 tasks.register('benchmarkPhase26Observation', JavaExec) {
     group = 'verification'
     description = 'Run PHASE-26 observation benchmark (entity counts 0..16, 100 measured ticks).'
@@ -68,6 +77,15 @@ tasks.register('benchmarkPhase26', JavaExec) {
     classpath = sourceSets.benchmark.runtimeClasspath
     mainClass = 'io.geopath3d.benchmark.Phase26DynamicBenchmark'
     args = ['reports/benchmark/phase26']
+    jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
+}
+
+tasks.register('benchmarkPhase32', JavaExec) {
+    group = 'verification'
+    description = 'Run PHASE-32 integration benchmark: reference vs integrated compact A* (WAIT/static/dense/long-window).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Phase32IntegrationBenchmark'
+    args = ['reports/benchmark/phase32']
     jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
 }
 

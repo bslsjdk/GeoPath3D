@@ -63,7 +63,13 @@ public final class TemporalActionPlanner {
         }
     }
 
-    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {}
+    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats,
+                         TimedPath timedPath) {
+        /** Compatibility constructor (no timed schedule). */
+        public Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {
+            this(path, arrivalTick, success, reason, stats, null);
+        }
+    }
 
     /**
      * PHASE-30: state-space diagnostics (audit only; never changes search decisions).
@@ -131,6 +137,8 @@ public final class TemporalActionPlanner {
     private final CollisionWorld world;
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    /** PHASE-27: WAIT actions per plan, per position: one simulation builds all durations. */
+    private final java.util.Map<String, Action[]> waitCache = new java.util.HashMap<>();
     private SupportModel support;
     private String lastDynReason;
 
@@ -145,6 +153,7 @@ public final class TemporalActionPlanner {
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
         audit.reset();
+        waitCache.clear();
         try {
             return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
         } finally {
@@ -247,18 +256,33 @@ public final class TemporalActionPlanner {
                         var wres = waitSafe(cur.key.pos, cur.key.tick, wait, obstacles, predictionWindowEnd);
                         tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
+                        if (wres != null) {
+                            // wait safety is monotone in the wait length: the whole interval
+                            // [T, T+w] is checked, so if it is unsafe at w every longer wait is
+                            // unsafe too (the same bad tick is included). Stop here.
+                            break;
+                        }
                         if (wres == null) {
-                            waitTransitions++;
-                            double ng = cur.g + wait;
-                            Key nk = new Key(cur.key.pos, tAfter);
-                            Double old = best.get(nk);
-                            audit.generated++;
-                            if (old == null || ng < old - 1e-12) {
-                                if (old != null) audit.reopened++;
-                                best.put(nk, ng);
-                                open.add(new Node(nk, ng, cur, null, wait));
-                                audit.pushes++;
-                            } else audit.dominated++;
+                            // PHASE-27: a proven WAIT is a REAL executable action, not an
+                            // invisible time jump: build the grounded rest macro and attach it.
+                            Action[] waits = waitCache.computeIfAbsent(
+                                    cur.key.pos.x() + "," + cur.key.pos.y() + "," + cur.key.pos.z(),
+                                    k -> io.geopath3d.action.WaitAction.buildPrefixes(
+                                            profile, world, cur.key.pos, cfg.maxWaitTicks()));
+                            Action waitAction = waits != null && wait <= waits.length ? waits[wait - 1] : null;
+                            if (waitAction != null) {
+                                waitTransitions++;
+                                double ng = cur.g + wait;
+                                Key nk = new Key(cur.key.pos, tAfter);
+                                Double old = best.get(nk);
+                                audit.generated++;
+                                if (old == null || ng < old - 1e-12) {
+                                    if (old != null) audit.reopened++;
+                                    best.put(nk, ng);
+                                    open.add(new Node(nk, ng, cur, waitAction, wait));
+                                    audit.pushes++;
+                                } else audit.dominated++;
+                            }
                         }
                         wait += cfg.waitGranularity();
                     }
@@ -273,21 +297,8 @@ public final class TemporalActionPlanner {
                             best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
                             tGen, tDyn, tWait, 0, 0));
         }
-        // PHASE-26: goal already at the start position (no action needed): a zero-segment path
-        // at the start position; callers that require movement check waypoints.size() >= 2.
-        if (goalNode.parent == null) {
-            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
-            var vr0 = new PathValidator(world).validate(rest);
-            if (!vr0.valid()) {
-                return new Result(null, -1, false, "start failed static validation",
-                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                                best.keySet().size(), 1));
-            }
-            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
-                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
-                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
-        }
-        // reconstruct
+        // reconstruct (PHASE-27: WAIT nodes carry a real WAIT action, so every proven time
+        // edge — move or wait — becomes an executable path segment)
         List<PathSegment> segs = new ArrayList<>();
         List<Vector3> pts = new ArrayList<>();
         Node n = goalNode;
@@ -299,6 +310,19 @@ public final class TemporalActionPlanner {
             n = n.parent;
         }
         pts.add(0, start);
+        if (segs.isEmpty()) {
+            // zero-length schedule (goal at start)
+            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
+            var vr0 = new PathValidator(world).validate(rest);
+            if (!vr0.valid())
+                return new Result(null, -1, false, "start failed static validation",
+                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                                best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
+            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0),
+                    null);
+        }
         Path p = Path.ofWithSegments(pts, segs, profile, world.snapshot().revision());
         long tr0 = System.nanoTime();
         var vr = new PathValidator(world).validate(p);
@@ -311,10 +335,12 @@ public final class TemporalActionPlanner {
         }
         long totalSearch = System.nanoTime() - searchStart;
         long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);
-        return new Result(p.withValidation(vr), goalNode.key.tick, true, null,
+        Path validated = p.withValidation(vr);
+        TimedPath timed = TimedPath.of(validated, startTick, goalNode.key.tick, DynamicRevision.current());
+        return new Result(validated, goalNode.key.tick, true, null,
                 new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                         best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
-                        tGen, tDyn, tWait, overhead, tRev));
+                        tGen, tDyn, tWait, overhead, tRev), timed);
     }
 
     /** Returns null when the WHOLE wait is proven safe, else a reason string. */
@@ -360,6 +386,12 @@ public final class TemporalActionPlanner {
             if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
         }
         return null;
+    }
+
+    /** PHASE-32: read-only wrapper for differential tests (same check the search uses). */
+    public boolean dynamicSafe(Action action, long startTick, List<DynamicObstacle> obstacles,
+                               long predictionWindowEnd) {
+        return validateDynamic(action, startTick, obstacles, predictionWindowEnd) == null;
     }
 
     /** Per-interval dynamic CCD over an action trajectory; null when fully proven safe. */

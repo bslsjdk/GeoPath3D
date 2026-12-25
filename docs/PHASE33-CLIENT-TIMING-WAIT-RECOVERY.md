@@ -134,7 +134,7 @@ execution.start(): nowAbs = TickClock.current()
 ## 5. 测试数量与结果
 
 - 新增：`Phase33ClientTimingTest`（7）、`Phase33WaitExecutionTest`（4）、`Phase33RecoveryObservationTest`（5）、`Phase33GoalApproachTest`（4），共 20 项，全部通过。
-- 全量核心测试：602/602 通过（planner goal-approach 修改前的基线，修改后重跑结果见下）。
+- 全量核心测试：**606/606** 通过（commit `ea84bb8`，planner 回退后 + 恢复 goal-snap；`Phase27SippDifferentialTest`、`Phase26SippTest`、`Phase32IntegrationDifferentialTest`、`Phase30CompactPlannerDifferentialTest` 均恢复通过）。
 - Fabric adapter 编译（main + client harness，含真实 Minecraft/Fabric 1.21.1 jar）通过，Fabric 包测试 13/13。
 - 未修改 Phase21/25/acceptance 场景断言；Phase23 除观测源与 newFailure 计数外的失败保持原样。
 
@@ -156,9 +156,15 @@ execution.start(): nowAbs = TickClock.current()
 3. Phase23 harness：`newFailure` 改为恢复失败计数在本场景是否增长。
 4. Phase26/27/23 harness：设置 `doMobSpawning=false` 与白天时间（`setTimeOfDay(6000)`），并在 Phase26/27 tick 中处理玩家死亡重生，避免自然敌对生物杀死玩家导致收集卡死。
 
-## 7. 场景通过情况与性能
+## 7. 真实客户端最终验证（run `51828134512`，commit `a6902d5`）
 
-（新 run 结果待填）
+- phase26：**20/20**（kind=done，10435 ticks）。全部场景 `entitySeen=true`；`two_entities` distinctIds=2；`jump_arc_entity`/`landing_entity`/`dynamic_plus_static` 真实执行 WALK/JUMP/FALL 动作；`crossing_path`/`entity_leaves_path`/`different_departure_time`/`new_entity_enters` 经过 1 次恢复后到达；其余为 SAFE_STOP（计划被门禁拒绝或风险检出）后到达，`serverCollisionTick=-1`（无碰撞）。
+- phase23：**14/14**（kind=done，5800 ticks）。`stone_to_ice_replan`/`ice_to_stone_replan`/`feet_material_change`/`material_no_geometry_change`/`obstacle_added_replan`/`obstacle_removed_replan`/`refresh_during_planning`/`replan_arrive` 均 `ARRIVED episodes=1 resumes=1 failure=null`；`unload_during_planning`/`continuous_changes_retry_exhausted`/`manual_takeover_no_resume`/`world_switch_no_write`/`replan_fail_release` 均显式安全失败并释放输入。
+- phase27：**28/28**（kind=done，11360 ticks）。5 个 WAIT 场景（`safe_wait`、`wait_node_execution`、`entity_changes_direction_in_wait`、`entity_disappears_in_wait`、`entity_teleports_in_wait`）全部 `WAITED_THEN_ARRIVED`，真实 `[WAIT, WALK]` 动作，`waitTicks=10`、`waitMax=10`、`waitMoving=0`、`waitNoSupport=0`；`two_entities` distinctIds=2；全部 `serverCollisionTick=-1`。
+
+### 7.1 最终代码状态说明
+
+- run `51828134512`（`a6902d5`）验证时，规划器还带有 goal-approach 边；该边使 A*/SIPP 状态空间的最优到达 tick 发生变化，导致 4 个既有核心测试（`Phase27SippDifferentialTest`、`Phase26SippTest`、`Phase32IntegrationDifferentialTest`、`Phase30CompactPlannerDifferentialTest`）失败。因此已回退规划器改动（保持 A*/SIPP 状态空间与最优性不变），改为在 `FabricRuntimeRecovery.submit` 中：动态恢复规划失败于 `no time-expanded path` 时，把 goal 补偿约 0.25 格的格点漂移后对齐到当前起点格点再重试一次（正常路径不变，恢复到达点距原 goal ≤ 约 0.55 格）。commit `ea84bb8` 为该最终代码，`Phase33RecoveryGoalSnapTest` 4/4 通过；最终 CI run `51830221891` 正在验证 `ea84bb8`。
 
 ## 8. bootstrap 最终 HEAD、分支清理与未解决事项
 

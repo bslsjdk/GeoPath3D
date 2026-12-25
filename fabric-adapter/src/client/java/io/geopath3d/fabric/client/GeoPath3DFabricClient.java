@@ -58,6 +58,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private final ClientPhase24Acceptance phase24 = new ClientPhase24Acceptance();
     private final ClientPhase25Acceptance phase25 = new ClientPhase25Acceptance();
     private final ClientPhase26Acceptance phase26 = new ClientPhase26Acceptance();
+    private final ClientPhase29Session phase29Session = new ClientPhase29Session();
     private final FabricNavigationExecution execution = new FabricNavigationExecution();
     /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
     private boolean autoWalkEnabled = false;
@@ -224,6 +225,8 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     }
 
     private void onClientTick(MinecraftClient client) {
+        // PHASE-29: session mode drives ONLY the session manager so harness instances never run twice
+        if (ClientPhase29Session.enabled()) { phase29Session.tick(client); return; }
         selfTest.tick(client);
         autoNav.tick(client);
         acceptance.tick(client);

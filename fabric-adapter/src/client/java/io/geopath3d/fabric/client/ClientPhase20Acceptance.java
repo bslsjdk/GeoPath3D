@@ -88,6 +88,11 @@ public class ClientPhase20Acceptance {
     };
 
     protected int scenario, phase, ticks, scenarioTicks, stage, execTicks, setupTicks;
+    // PHASE-29 per-scenario phase timing & resource metrics (extra JSON section only; no criteria changes)
+    protected long p29CleanTicks, p29SetupTicks, p29CollectTicks, p29PlanWaitTicks, p29ExecTicks, p29ScenarioStartTick, p29HeapPeak;
+    private long p29GcStart;
+    private int p29LastRecordedScenario = -1;
+    protected final io.geopath3d.runtime.ScenarioPerfMetrics p29Metrics = new io.geopath3d.runtime.ScenarioPerfMetrics();
     private final List<String> results = new ArrayList<>();
     private final List<String> events = new ArrayList<>();
     private int eventCount;
@@ -161,6 +166,7 @@ public class ClientPhase20Acceptance {
         ClientWorld world = client.world;
         ClientPlayerEntity player = client.player;
         try {
+            long p29T0 = ticks;
             switch (phase) {
                 case 0 -> init(client, world, player);
                 case 1 -> settle(client, world, player);
@@ -171,6 +177,7 @@ public class ClientPhase20Acceptance {
                 case 6 -> extra(client, world, player);
                 default -> { }
             }
+            p29AccumulatePhase(p29T0, phase);
         } catch (Throwable t) {
             event("error: " + t);
             failScenario(client, "error:" + t);
@@ -209,6 +216,10 @@ public class ClientPhase20Acceptance {
         slowWindow1 = -1; slowWindow2 = -1; slowTicks = 0; moveAfterRelease = 0;
         collectSlices = 0; floodTicks = 0; floodDone = false;
         pitchMin = Float.MAX_VALUE; pitchMax = -Float.MAX_VALUE;
+        p29CleanTicks = p29SetupTicks = p29CollectTicks = p29PlanWaitTicks = p29ExecTicks = 0;
+        p29ScenarioStartTick = ticks;
+        p29HeapPeak = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        p29GcStart = io.geopath3d.runtime.ScenarioPerfMetrics.currentGcTimeMs();
         event("scenario " + NAMES[scenario] + " start at " + fmt(ps.x(), ps.y(), ps.z()));
         if (!arenaBuilt) {
             buildArena(client, ps);
@@ -289,6 +300,13 @@ public class ClientPhase20Acceptance {
                 if (player.getAbilities().flying) player.getAbilities().flying = false;
                 player.setSneaking(false);
                 clearPlaced(client);
+                teleportCenter(client, player);
+            }
+            // PHASE-29: previously only tick 1 teleported the player back; if the player still had
+            // residual motion or an earlier queued action nudged them off-center, settle() spun
+            // until the 800-tick timeout (40 s per scenario). Re-anchor position every 20 ticks
+            // while far from centre; quietTicks >= 30 (1.5s world silence) is STILL required.
+            if (resetTicks % 20 == 0 && Math.hypot(player.getX() - centerX, player.getZ() - centerZ) >= 0.6) {
                 teleportCenter(client, player);
             }
             boolean stationary = player.getVelocity().horizontalLengthSquared() < 0.0004
@@ -864,7 +882,7 @@ public class ClientPhase20Acceptance {
     protected void clearPlaced(MinecraftClient client) {
         if (client.getServer() == null) return;
         var server = client.getServer();
-        List<BlockPos> copy = new ArrayList<>(placed);
+        List<BlockPos> copy = new ArrayList<>(new java.util.LinkedHashSet<>(placed));
         placed.clear();
         if (copy.isEmpty()) return;
         server.execute(() -> {
@@ -983,6 +1001,7 @@ public class ClientPhase20Acceptance {
     }
 
     protected void recordResult(MinecraftClient client) {
+        p29RecordMetrics(client);
         results.add("{\"scenario\":\"" + NAMES[scenario] + "\",\"passed\":" + scenarioPassed
                 + ",\"detail\":\"" + escape(scenarioDetail) + "\"}");
         event("RESULT " + NAMES[scenario] + " passed=" + scenarioPassed + " " + scenarioDetail);
@@ -1006,8 +1025,74 @@ public class ClientPhase20Acceptance {
         finished = true;
         if (execution != null) execution.release();
         write(kind, client);
-        client.scheduleStop();
+        if (!sessionManaged) client.scheduleStop();
     }
+
+    // PHASE-29 session manager support: a harness can be started by the session manager
+    // (reused within one JVM) and told NOT to schedule client shutdown when it finishes.
+    private boolean sessionManaged;
+    public boolean isSessionManaged() { return sessionManaged; }
+    public void setSessionManaged(boolean v) { this.sessionManaged = v; }
+    /** PHASE-29 session manager support. */
+    public boolean isFinishedRun() { return finished; }
+    /** PHASE-29: invoked by the session manager after this group's run finishes. */
+    public void endSession() {
+        releaseInputIfAny();
+        writeMetricsStandalone();
+    }
+    protected void writeMetricsStandalone() {
+        try {
+            java.nio.file.Path p = java.nio.file.Path.of(outPath() + ".metrics.json");
+            java.nio.file.Files.createDirectories(p.getParent());
+            java.nio.file.Files.writeString(p, p29Metrics.toJsonObject());
+        } catch (Exception ignored) { }
+    }
+    /** Starts a fresh run for a session (resets completion flags and scenario cursor). */
+    public void startSessionRun() {
+        finished = false; scenario = 0; phase = 0; ticks = 0; arenaBuilt = false;
+        cleaning = false; setupTicks = 0; resetTicks = 0;
+        p29CleanTicks = p29SetupTicks = p29CollectTicks = p29PlanWaitTicks = p29ExecTicks = 0;
+        results.clear(); events.clear();
+        p29LastRecordedScenario = -1;
+        p29Metrics.clear();
+        placed.clear();
+        releaseInputIfAny();
+    }
+
+    private void releaseInputIfAny() { if (execution != null) execution.release(); }
+
+    private void p29AccumulatePhase(long beforePhase, int phaseBefore) {
+        long dt = ticks - beforePhase;
+        long used = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory());
+        if (used > p29HeapPeak) p29HeapPeak = used;
+        switch (phaseBefore) {
+            case 1, 6 -> p29CleanTicks += dt;
+            case 2 -> p29SetupTicks += dt;
+            case 3 -> p29CollectTicks += dt;
+            case 4 -> p29PlanWaitTicks += dt;
+            case 5 -> p29ExecTicks += dt;
+            default -> { }
+        }
+    }
+
+    /** PHASE-29: record scenario metrics + isolation check at end of scenario. */
+    protected void p29RecordMetrics(MinecraftClient client) {
+        // If the subclass overrode recordResult without calling super, write() still flushes;
+        // guard against double recording of the same scenario name at the end.
+        if (p29LastRecordedScenario == scenario) return;
+        p29LastRecordedScenario = scenario;
+        boolean execIdle = execution == null || !execution.inputAdapter().isActive();
+        boolean entitiesCleared = spawnedZombieCount() == 0 || scenario == NAMES.length - 1;
+        // Only placed blocks and executor idleness are universal across harness subclasses
+        boolean clean = placed.isEmpty() && execIdle;
+        String detail = "placedLeft=" + placed.size() + " execInputActive=" + !execIdle;
+        p29Metrics.add(new io.geopath3d.runtime.ScenarioPerfMetrics.Entry(
+                NAMES[Math.min(scenario, NAMES.length - 1)], p29CleanTicks, p29SetupTicks, p29CollectTicks,
+                p29PlanWaitTicks, p29ExecTicks, Math.max(0, ticks - p29ScenarioStartTick), p29HeapPeak,
+                io.geopath3d.runtime.ScenarioPerfMetrics.currentGcTimeMs() - p29GcStart, clean, detail));
+    }
+
+    private int spawnedZombieCount() { return 0; }
 
     protected void write(String kind, MinecraftClient client) {
         String out = outPath();
@@ -1024,6 +1109,7 @@ public class ClientPhase20Acceptance {
             for (int i = 0; i < results.size(); i++)
                 w.println("    " + results.get(i) + (i + 1 < results.size() ? "," : ""));
             w.println("  ],");
+            w.println("  \"metrics\": " + p29Metrics.toJsonObject() + ",");
             w.println("  \"events\": [");
             for (int i = 0; i < events.size(); i++)
                 w.println("    \"" + escape(events.get(i)) + "\"" + (i + 1 < events.size() ? "," : ""));

@@ -474,7 +474,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                 + ",\"classification\":\"" + escape(p26Classification) + "\",\"detail\":\""
                 + escape(scenarioDetail) + "\"}");
         try (java.io.PrintWriter w = new java.io.PrintWriter(new java.io.FileWriter(outPath()))) {
-            w.println("{\"kind\":\"partial\",\"completed\":" + p26Results.size()
+            w.println("{\"kind\":\"partial\",\"metrics\":" + p29Metrics.toJsonObject() + ",\"completed\":" + p26Results.size()
                     + ",\"total\":" + NAMES.length + ",\"results\":[");
             for (int i = 0; i < p26Results.size(); i++)
                 w.println("  " + p26Results.get(i) + (i + 1 < p26Results.size() ? "," : ""));

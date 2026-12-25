@@ -106,6 +106,21 @@ loom {
                 property 'geopath3d.phase25', '1'
                 property 'geopath3d.phase25.out', "${projectDir}/build/phase25.json"
             }
+            if (project.findProperty('sessionGroups') != null) {
+                property 'geopath3d.session.groups', project.findProperty('sessionGroups').toString()
+            }
+            if (project.findProperty('sessionTemplateDir') != null) {
+                property 'geopath3d.session.templateDir', project.findProperty('sessionTemplateDir').toString()
+            }
+            if (project.findProperty('sessionOutDir') != null) {
+                def sod = project.findProperty('sessionOutDir').toString()
+                property 'geopath3d.session.outDir', sod
+                // Kept separate from standalone harness outputs so a reused session never
+                // overwrites or inherits a previous group's report file.
+                ['phase20','phase21','phase22','phase23','phase24','phase25','phase26'].each { g ->
+                    property "geopath3d.${g}.out", "${sod}/${g}.json"
+                }
+            }
             if (project.findProperty('phase26') != null) {
                 property 'geopath3d.phase26', '1'
                 property 'geopath3d.phase26.out', "${projectDir}/build/phase26.json"

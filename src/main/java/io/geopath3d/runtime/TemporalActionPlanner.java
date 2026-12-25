@@ -65,6 +65,51 @@ public final class TemporalActionPlanner {
 
     public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {}
 
+    /**
+     * PHASE-30: state-space diagnostics (audit only; never changes search decisions).
+     * Counters distinguish genuinely different navigation states from duplicates that only
+     * differ by floating-point noise in action endpoints.
+     */
+    public record Diagnostics(
+            int expandedStates, int generatedStates, int uniquePositionStates,
+            int duplicateStates, int reopenedStates, int queuePushes, int queuePops,
+            int stalePops, int dominatedStates,
+            int quantizedPositions1e3, int duplicateStates1e3,
+            int quantizedPositions1e2, int duplicateStates1e2,
+            int exactPositionStates, int distinctTicks,
+            double meanEndDeviation, double maxEndDeviation, int bestSize) {
+        public String toJson() {
+            return "{\"expandedStates\":" + expandedStates
+                    + ",\"generatedStates\":" + generatedStates
+                    + ",\"uniquePositionStates\":" + uniquePositionStates
+                    + ",\"duplicateStates\":" + duplicateStates
+                    + ",\"reopenedStates\":" + reopenedStates
+                    + ",\"queuePushes\":" + queuePushes
+                    + ",\"queuePops\":" + queuePops
+                    + ",\"stalePops\":" + stalePops
+                    + ",\"dominatedStates\":" + dominatedStates
+                    + ",\"quantizedPositions1e3\":" + quantizedPositions1e3
+                    + ",\"duplicateStates1e3\":" + duplicateStates1e3
+                    + ",\"quantizedPositions1e2\":" + quantizedPositions1e2
+                    + ",\"duplicateStates1e2\":" + duplicateStates1e2
+                    + ",\"exactPositionStates\":" + exactPositionStates
+                    + ",\"distinctTicks\":" + distinctTicks
+                    + ",\"meanEndDeviation\":" + meanEndDeviation
+                    + ",\"maxEndDeviation\":" + maxEndDeviation
+                    + ",\"bestSize\":" + bestSize + "}";
+        }
+    }
+
+    private volatile Diagnostics lastDiagnostics = new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    /** PHASE-30: diagnostics of the most recent plan() call. */
+    public Diagnostics diagnostics() { return lastDiagnostics; }
+
+    /** PHASE-30 audit helper: state snapshot (position, tick, g) of the most recent plan. */
+    public record StateEntry(Vector3 pos, long tick, double g) {}
+    private volatile List<StateEntry> lastStates = List.of();
+    public List<StateEntry> lastStates() { return lastStates; }
+
     private static final class Key {
         final Vector3 pos; final long tick;
         Key(Vector3 p, long t) { this.pos = p; this.tick = t; }
@@ -99,6 +144,22 @@ public final class TemporalActionPlanner {
 
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        audit.reset();
+        try {
+            return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
+        } finally {
+            lastDiagnostics = audit.finish();
+            if (audit.best != null) {
+                List<StateEntry> snapshot = new ArrayList<>(audit.best.size());
+                for (Map.Entry<Key, Double> e : audit.best.entrySet())
+                    snapshot.add(new StateEntry(e.getKey().pos, e.getKey().tick, e.getValue()));
+                lastStates = snapshot;
+            } else lastStates = List.of();
+        }
+    }
+
+    private Result planInternal(Vector3 start, Vector3 goal, long startTick,
+                                List<DynamicObstacle> obstacles, long predictionWindowEnd) {
         if (start == null || goal == null || obstacles == null) {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
@@ -117,6 +178,7 @@ public final class TemporalActionPlanner {
         best.put(startNode.key, 0.0);
 
         int expanded = 0, generated = 0, waitTransitions = 0, dynamicChecks = 0, unsupported = 0, openPeak = 0;
+        audit.best = best;
         long tGen = 0, tDyn = 0, tWait = 0;
         Node goalNode = null;
         Map<Vector3, Boolean> supportCache = new HashMap<>();
@@ -124,8 +186,10 @@ public final class TemporalActionPlanner {
         while (!open.isEmpty() && expanded < cfg.maxExpansions()) {
             openPeak = Math.max(openPeak, open.size());
             Node cur = open.poll();
-            if (cur.g > best.getOrDefault(cur.key, Double.POSITIVE_INFINITY) + 1e-12) continue;
+            audit.pops++;
+            if (cur.g > best.getOrDefault(cur.key, Double.POSITIVE_INFINITY) + 1e-12) { audit.stalePops++; continue; }
             expanded++;
+            audit.expanded = expanded;
             if (cur.key.pos.distance(goal) <= 0.35 && Math.abs(cur.key.pos.y() - goal.y()) <= 0.35) {
                 goalNode = cur;
                 break; // optimal stop: h admissible (see class doc)
@@ -138,10 +202,13 @@ public final class TemporalActionPlanner {
                         Vector3 target = new Vector3(cur.key.pos.x() + dx, cur.key.pos.y() + dy, cur.key.pos.z() + dz);
                         long tg0 = System.nanoTime();
                         MoveCheck mc = checker.check(cur.key.pos, target);
+                        audit.generated++;
                         tGen += System.nanoTime() - tg0;
                         generated++;
                         if (!mc.allowed() || mc.action() == null) { if (!mc.allowed()) unsupported++; continue; }
                         Action action = mc.action();
+                        double dev = action.end().distance(target);
+                        audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
                         int duration = action.ticks();
                         long tArrive = cur.key.tick + duration;
                         if (tArrive > predictionWindowEnd) { unsupported++; continue; }
@@ -159,10 +226,12 @@ public final class TemporalActionPlanner {
                         Key nk = new Key(action.end(), tArrive);
                         Double old = best.get(nk);
                         if (old == null || ng < old - 1e-12) {
+                            if (old != null) audit.reopened++;
                             best.put(nk, ng);
                             if (System.getProperty("phase25.debug") != null) System.out.println("[p25dbg] ACCEPT edge parentTick=" + cur.key.tick + " to=" + action.end() + " arrive=" + tArrive);
                             open.add(new Node(nk, ng, cur, action, 0));
-                        }
+                            audit.pushes++;
+                        } else audit.dominated++;
                     }
                 }
             }
@@ -183,10 +252,13 @@ public final class TemporalActionPlanner {
                             double ng = cur.g + wait;
                             Key nk = new Key(cur.key.pos, tAfter);
                             Double old = best.get(nk);
+                            audit.generated++;
                             if (old == null || ng < old - 1e-12) {
+                                if (old != null) audit.reopened++;
                                 best.put(nk, ng);
                                 open.add(new Node(nk, ng, cur, null, wait));
-                            }
+                                audit.pushes++;
+                            } else audit.dominated++;
                         }
                         wait += cfg.waitGranularity();
                     }
@@ -361,5 +433,59 @@ public final class TemporalActionPlanner {
         double h = cfg.mode() == Mode.DIJKSTRA ? 0
                 : Math.ceil(n.key.pos.distance(goal) / Math.max(1e-9, cfg.maxDisplacementPerTick()));
         return n.g + h;
+    }
+
+    // ------------------------------------------------------------------------------------
+    // PHASE-30: audit-only accumulator (never consulted by the search).
+    // ------------------------------------------------------------------------------------
+    private final P30Audit audit = new P30Audit();
+
+    private static final class P30Audit {
+        int expanded, generated, pushes, pops, reopened, dominated, stalePops, devCount;
+        double devSum, devMax;
+        Map<Key, Double> best;
+
+        void reset() {
+            expanded = generated = pushes = pops = reopened = dominated = stalePops = devCount = 0;
+            devSum = devMax = 0;
+            best = null;
+        }
+
+        Diagnostics finish() {
+            if (best == null) return new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            Map<Vector3, Integer> exact = new HashMap<>();
+            Map<String, Integer> q3 = new HashMap<>();
+            Map<String, Integer> q2 = new HashMap<>();
+            Map<String, Integer> q3Tick = new HashMap<>();
+            Map<String, Integer> q2Tick = new HashMap<>();
+            java.util.Set<Long> ticks = new java.util.HashSet<>();
+            for (Key k : best.keySet()) {
+                ticks.add(k.tick);
+                exact.merge(k.pos, 1, Integer::sum);
+                String s3 = q3(k.pos), s2 = q2(k.pos);
+                q3.merge(s3, 1, Integer::sum);
+                q2.merge(s2, 1, Integer::sum);
+                q3Tick.merge(s3 + "@" + k.tick, 1, Integer::sum);
+                q2Tick.merge(s2 + "@" + k.tick, 1, Integer::sum);
+            }
+            int dup3 = 0, dup2 = 0;
+            for (int c : q3.values()) dup3 += c - 1;
+            for (int c : q2.values()) dup2 += c - 1;
+            int dupTick3 = 0, dupTick2 = 0;
+            for (int c : q3Tick.values()) dupTick3 += c - 1;
+            for (int c : q2Tick.values()) dupTick2 += c - 1;
+            int exactCount = best.size();
+            return new Diagnostics(expanded, generated, exact.size(), dupTick3, reopened, pushes, pops,
+                    stalePops, dominated, q3.size(), dup3, q2.size(), dup2, exactCount, ticks.size(),
+                    devCount == 0 ? 0 : devSum / devCount, devMax, best.size());
+        }
+
+        private static String q3(Vector3 p) {
+            return Math.round(p.x() * 1000) + "," + Math.round(p.y() * 1000) + "," + Math.round(p.z() * 1000);
+        }
+
+        private static String q2(Vector3 p) {
+            return Math.round(p.x() * 100) + "," + Math.round(p.y() * 100) + "," + Math.round(p.z() * 100);
+        }
     }
 }

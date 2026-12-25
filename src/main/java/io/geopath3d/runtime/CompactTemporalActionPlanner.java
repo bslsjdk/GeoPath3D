@@ -1,0 +1,495 @@
+package io.geopath3d.runtime;
+
+import io.geopath3d.action.Action;
+import io.geopath3d.action.ActionMotionChecker;
+import io.geopath3d.collision.ContactPolicy;
+import io.geopath3d.collision.DynamicCollisionDetector;
+import io.geopath3d.collision.DynamicSweepResult;
+import io.geopath3d.dynamic.DynamicObstacle;
+import io.geopath3d.environment.CollisionWorld;
+import io.geopath3d.environment.EnvironmentSnapshot;
+import io.geopath3d.geometry.AABB;
+import io.geopath3d.math.Transform3D;
+import io.geopath3d.math.Vector3;
+import io.geopath3d.movement.MovementProfile;
+import io.geopath3d.movement.SupportModel;
+import io.geopath3d.path.Path;
+import io.geopath3d.path.PathSegment;
+import io.geopath3d.validation.MoveCheck;
+import io.geopath3d.validation.PathValidator;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+
+/**
+ * PHASE-30: compact time-expanded action planner (optimized variant of
+ * {@link TemporalActionPlanner}, which remains the reference implementation).
+ *
+ * The only semantic difference is the STATE IDENTITY: a state is keyed by the quantized
+ * rest position (1e-9 grid) plus arrival tick instead of exact double coordinates. Audit on
+ * the Phase-25 3997-state scenario showed 1073 distinct exact positions collapse to 189 real
+ * positions, with a maximum spread inside each group of 2.44e-15 (double round-off only);
+ * 806 same-position+same-tick duplicate groups had identical g. Every collision check, action
+ * generation, dynamic validation and path reconstruction still uses the REAL physical
+ * coordinates stored in the node — only the dedup key is normalized.
+ *
+ * PHASE-25 reference: time-expanded action planner.
+ *
+ * State = (action-macro rest position, absolute arrival tick). Every edge is a REAL action
+ * macro (rest-to-rest) whose duration in ticks becomes the time increment:
+ *     t_next = t_current + duration(action).
+ * Each edge must satisfy, in order:
+ *   1. static action generation + validation (ActionMotionChecker);
+ *   2. ground support at the destination;
+ *   3. the WHOLE action time range inside every candidate obstacle's prediction window;
+ *   4. dynamic CCD per adjacent trajectory sample interval (TemporalActionValidator semantics);
+ *   5. macro rest contract at the endpoint (Action generator guarantees; re-checked).
+ *
+ * WAIT: a zero-displacement time edge available only when the player is at a real rest state
+ * (on ground, no dynamic overlap for the whole wait, support holds). Cost = wait ticks.
+ *
+ * Algorithm: A* with h = ceil(|p - goal| / maxDisplacementPerTick) (admissible: no action
+ * moves more than maxPerTick blocks per tick, dynamic obstacles only add cost, time state
+ * never over-estimates). Dijkstra mode (h=0) is provided as the optimality oracle.
+ */
+public final class CompactTemporalActionPlanner {
+    public enum Mode { ASTAR, DIJKSTRA }
+
+    public record Config(Mode mode, int maxExpansions, int maxWaitTicks, int waitGranularity,
+                         double maxDisplacementPerTick, boolean allowWait) {}
+
+    public record Stats(int expanded, int generated, int waitTransitions, int dynamicChecks,
+                        int unsupportedEdges, int openPeak, int positionStates, int timeStates,
+                        long actionGenerationNanos, long dynamicValidationNanos,
+                        long waitValidationNanos, long searchOverheadNanos, long revalidationNanos) {
+        /** Compatibility constructor for callers/tests that only track counters. */
+        public Stats(int expanded, int generated, int waitTransitions, int dynamicChecks,
+                     int unsupportedEdges, int openPeak, int positionStates, int timeStates) {
+            this(expanded, generated, waitTransitions, dynamicChecks, unsupportedEdges, openPeak,
+                    positionStates, timeStates, 0, 0, 0, 0, 0);
+        }
+    }
+
+    public record Result(Path path, long arrivalTick, boolean success, String reason, Stats stats) {}
+
+    /**
+     * PHASE-30: state-space diagnostics (audit only; never changes search decisions).
+     * Counters distinguish genuinely different navigation states from duplicates that only
+     * differ by floating-point noise in action endpoints.
+     */
+    public record Diagnostics(
+            int expandedStates, int generatedStates, int uniquePositionStates,
+            int duplicateStates, int reopenedStates, int queuePushes, int queuePops,
+            int stalePops, int dominatedStates,
+            int quantizedPositions1e3, int duplicateStates1e3,
+            int quantizedPositions1e2, int duplicateStates1e2,
+            int exactPositionStates, int distinctTicks,
+            double meanEndDeviation, double maxEndDeviation, int bestSize) {
+        public String toJson() {
+            return "{\"expandedStates\":" + expandedStates
+                    + ",\"generatedStates\":" + generatedStates
+                    + ",\"uniquePositionStates\":" + uniquePositionStates
+                    + ",\"duplicateStates\":" + duplicateStates
+                    + ",\"reopenedStates\":" + reopenedStates
+                    + ",\"queuePushes\":" + queuePushes
+                    + ",\"queuePops\":" + queuePops
+                    + ",\"stalePops\":" + stalePops
+                    + ",\"dominatedStates\":" + dominatedStates
+                    + ",\"quantizedPositions1e3\":" + quantizedPositions1e3
+                    + ",\"duplicateStates1e3\":" + duplicateStates1e3
+                    + ",\"quantizedPositions1e2\":" + quantizedPositions1e2
+                    + ",\"duplicateStates1e2\":" + duplicateStates1e2
+                    + ",\"exactPositionStates\":" + exactPositionStates
+                    + ",\"distinctTicks\":" + distinctTicks
+                    + ",\"meanEndDeviation\":" + meanEndDeviation
+                    + ",\"maxEndDeviation\":" + maxEndDeviation
+                    + ",\"bestSize\":" + bestSize + "}";
+        }
+    }
+
+    private volatile Diagnostics lastDiagnostics = new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    /** PHASE-30: diagnostics of the most recent plan() call. */
+    public Diagnostics diagnostics() { return lastDiagnostics; }
+
+    /** PHASE-30 audit helper: state snapshot (position, tick, g) of the most recent plan. */
+    public record StateEntry(Vector3 pos, long tick, double g) {}
+    private volatile List<StateEntry> lastStates = List.of();
+    public List<StateEntry> lastStates() { return lastStates; }
+
+    /** Quantization scale for the normalized state identity (1e-9 grid). */
+    private static final double QSCALE = 1e9;
+    private static long q(double v) { return Math.round(v * QSCALE); }
+
+    private static final class Key {
+        final long qx, qy, qz, tick;
+        Key(long x, long y, long z, long t) { qx = x; qy = y; qz = z; tick = t; }
+        @Override public boolean equals(Object o) {
+            return o instanceof Key k && k.tick == tick && k.qx == qx && k.qy == qy && k.qz == qz;
+        }
+        @Override public int hashCode() {
+            long h = qx * 0x9E3779B97F4A7C15L;
+            h = (h ^ qy) * 0xBF58476D1CE4E5B9L;
+            h = (h ^ qz) * 0x94D049BB133111EBL;
+            return Long.hashCode(h ^ tick) * 31 + Long.hashCode(tick);
+        }
+    }
+
+    private static final class Node {
+        final Key key; final double g; final Vector3 pos; final Node parent; final Action via; final int waitTicks;
+        Node(Key k, double g, Vector3 pos, Node parent, Action via, int waitTicks) {
+            this.key = k; this.g = g; this.pos = pos; this.parent = parent; this.via = via; this.waitTicks = waitTicks;
+        }
+    }
+
+    private final ActionMotionChecker checker;
+    private final MovementProfile profile;
+    private final CollisionWorld world;
+    private final Config cfg;
+    private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
+    private SupportModel support;
+    private String lastDynReason;
+
+    public CompactTemporalActionPlanner(ActionMotionChecker checker, MovementProfile profile,
+                                 EnvironmentSnapshot env, Config cfg) {
+        this.checker = checker;
+        this.profile = profile;
+        this.world = new CollisionWorld(env);
+        this.cfg = cfg;
+    }
+
+    public Result plan(Vector3 start, Vector3 goal, long startTick,
+                       List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        audit.reset();
+        try {
+            return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
+        } finally {
+            lastDiagnostics = audit.finish();
+            if (audit.best != null) {
+                List<StateEntry> snapshot = new ArrayList<>(audit.best.size());
+                for (Map.Entry<Key, Double> e : audit.best.entrySet())
+                    snapshot.add(new StateEntry(new Vector3(e.getKey().qx / QSCALE, e.getKey().qy / QSCALE,
+                            e.getKey().qz / QSCALE), e.getKey().tick, e.getValue()));
+                lastStates = snapshot;
+            } else lastStates = List.of();
+        }
+    }
+
+    private Result planInternal(Vector3 start, Vector3 goal, long startTick,
+                                List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        if (start == null || goal == null || obstacles == null) {
+            return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
+        }
+        long searchStart = System.nanoTime();
+        support = new SupportModel(world, world.defaultPolicy());
+        // PHASE-26: a macro rest start requires real ground support; an unsupported start must
+        // never become a WAIT source or a goal-equal shortcut.
+        if (profile.requiresGroundSupport() && !support.isSupported(profile, start)) {
+            return new Result(null, -1, false, "start position lacks ground support",
+                    new Stats(0, 0, 0, 0, 0, 0, 0, 0));
+        }
+        PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(n -> f(n, goal)));
+        Map<Key, Double> best = new HashMap<>();
+        Node startNode = new Node(new Key(q(start.x()), q(start.y()), q(start.z()), startTick), 0, start, null, null, 0);
+        open.add(startNode);
+        best.put(startNode.key, 0.0);
+
+        int expanded = 0, generated = 0, waitTransitions = 0, dynamicChecks = 0, unsupported = 0, openPeak = 0;
+        audit.best = best;
+        long tGen = 0, tDyn = 0, tWait = 0;
+        Node goalNode = null;
+        Map<Vector3, Boolean> supportCache = new HashMap<>();
+
+        while (!open.isEmpty() && expanded < cfg.maxExpansions()) {
+            openPeak = Math.max(openPeak, open.size());
+            Node cur = open.poll();
+            audit.pops++;
+            if (cur.g > best.getOrDefault(cur.key, Double.POSITIVE_INFINITY) + 1e-12) { audit.stalePops++; continue; }
+            expanded++;
+            audit.expanded = expanded;
+            if (cur.pos.distance(goal) <= 0.35 && Math.abs(cur.pos.y() - goal.y()) <= 0.35) {
+                goalNode = cur;
+                break; // optimal stop: h admissible (see class doc)
+            }
+            // --- expansion 1: action edges (8-neighbour grid + step up/down like phase22 planner) ---
+            for (double dx = -1; dx <= 1; dx++) {
+                for (double dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    for (double dy : new double[]{0, 1, -1}) {
+                        Vector3 target = new Vector3(cur.pos.x() + dx, cur.pos.y() + dy, cur.pos.z() + dz);
+                        long tg0 = System.nanoTime();
+                        MoveCheck mc = checker.check(cur.pos, target);
+                        audit.generated++;
+                        tGen += System.nanoTime() - tg0;
+                        generated++;
+                        if (!mc.allowed() || mc.action() == null) { if (!mc.allowed()) unsupported++; continue; }
+                        Action action = mc.action();
+                        double dev = action.end().distance(target);
+                        audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
+                        int duration = action.ticks();
+                        long tArrive = cur.key.tick + duration;
+                        if (tArrive > predictionWindowEnd) { unsupported++; continue; }
+                        // support at endpoint
+                        boolean sup = supportCache.computeIfAbsent(action.end(),
+                                p -> support.isSupported(profile, p));
+                        if (!sup) continue;
+                        // dynamic CCD over the whole action trajectory on the absolute time axis
+                        long td0 = System.nanoTime();
+                        var dyn = validateDynamic(action, cur.key.tick, obstacles, predictionWindowEnd);
+                        tDyn += System.nanoTime() - td0;
+                        dynamicChecks++;
+                        if (dyn != null) { unsupported++; if (lastDynReason == null) lastDynReason = dyn + " tick=" + cur.key.tick + " action=" + action.kind(); continue; }
+                        double ng = cur.g + duration;
+                        Key nk = new Key(q(action.end().x()), q(action.end().y()), q(action.end().z()), tArrive);
+                        Double old = best.get(nk);
+                        if (old == null || ng < old - 1e-12) {
+                            if (old != null) audit.reopened++;
+                            best.put(nk, ng);
+                            if (System.getProperty("phase25.debug") != null) System.out.println("[p25dbg] ACCEPT edge parentTick=" + cur.key.tick + " to=" + action.end() + " arrive=" + tArrive);
+                            open.add(new Node(nk, ng, action.end(), cur, action, 0));
+                            audit.pushes++;
+                        } else audit.dominated++;
+                    }
+                }
+            }
+            // --- expansion 2: WAIT edge (only from real supported rest; bounded; granular) ---
+            if (cfg.allowWait()) {
+                boolean rest = supportCache.computeIfAbsent(cur.pos, p -> support.isSupported(profile, p));
+                if (rest && cfg.maxWaitTicks() > 0) {
+                    int wait = cfg.waitGranularity();
+                    while (wait <= cfg.maxWaitTicks()) {
+                        long tAfter = cur.key.tick + wait;
+                        if (tAfter > predictionWindowEnd) break;
+                        long tw0 = System.nanoTime();
+                        var wres = waitSafe(cur.pos, cur.key.tick, wait, obstacles, predictionWindowEnd);
+                        tWait += System.nanoTime() - tw0;
+                        dynamicChecks++;
+                        if (wres == null) {
+                            waitTransitions++;
+                            double ng = cur.g + wait;
+                            Key nk = new Key(cur.key.qx, cur.key.qy, cur.key.qz, tAfter);
+                            Double old = best.get(nk);
+                            audit.generated++;
+                            if (old == null || ng < old - 1e-12) {
+                                if (old != null) audit.reopened++;
+                                best.put(nk, ng);
+                                open.add(new Node(nk, ng, cur.pos, cur, null, wait));
+                                audit.pushes++;
+                            } else audit.dominated++;
+                        }
+                        wait += cfg.waitGranularity();
+                    }
+                }
+            }
+        }
+        if (goalNode == null) {
+            return new Result(null, -1, false, "no time-expanded path within budget (unsupported=" + unsupported
+                    + " dynamicChecks=" + dynamicChecks + " expanded=" + expanded + " states=" + best.size()
+                    + " firstReason=" + lastDynReason + ")",
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                            tGen, tDyn, tWait, 0, 0));
+        }
+        // PHASE-26: goal already at the start position (no action needed): a zero-segment path
+        // at the start position; callers that require movement check waypoints.size() >= 2.
+        if (goalNode.parent == null) {
+            Path rest = Path.of(List.of(start), profile, world.snapshot().revision());
+            var vr0 = new PathValidator(world).validate(rest);
+            if (!vr0.valid()) {
+                return new Result(null, -1, false, "start failed static validation",
+                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                                best.keySet().size(), 1));
+            }
+            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
+        }
+        // reconstruct
+        List<PathSegment> segs = new ArrayList<>();
+        List<Vector3> pts = new ArrayList<>();
+        Node n = goalNode;
+        while (n.parent != null) {
+            if (n.via != null) {
+                segs.add(0, PathSegment.ofAction(n.via));
+                pts.add(0, n.via.end());
+            }
+            n = n.parent;
+        }
+        pts.add(0, start);
+        Path p = Path.ofWithSegments(pts, segs, profile, world.snapshot().revision());
+        long tr0 = System.nanoTime();
+        var vr = new PathValidator(world).validate(p);
+        long tRev = System.nanoTime() - tr0;
+        if (!vr.valid()) {
+            return new Result(null, -1, false, "reconstructed path failed static validation",
+                    new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                            best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                            tGen, tDyn, tWait, 0, 0));
+        }
+        long totalSearch = System.nanoTime() - searchStart;
+        long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);
+        return new Result(p.withValidation(vr), goalNode.key.tick, true, null,
+                new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                        best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                        tGen, tDyn, tWait, overhead, tRev));
+    }
+
+    /** Returns null when the WHOLE wait is proven safe, else a reason string. */
+    private String waitSafe(Vector3 pos, long fromTick, int waitTicks, List<DynamicObstacle> obstacles,
+                            long predictionWindowEnd) {
+        if (!support.isSupported(profile, pos)) return "no support";
+        var body = profile.collisionShape();
+        var r0 = world.testCollision(body, Transform3D.translation(pos));
+        if (!r0.supported() || world.defaultPolicy().isCollision(r0.state())) return "start blocked";
+        for (DynamicObstacle ob : obstacles) {
+            if (ob.validTo() < fromTick) {
+                // PHASE-26: expired prediction is not "safe"; last-known inflated volume is risk
+                try {
+                    long hi = (long) Math.floor(ob.validTo());
+                    if (hi < (long) Math.ceil(ob.validFrom())) hi = (long) Math.ceil(ob.validFrom());
+                    AABB last = ob.shape().worldBounds(ob.transformAt(hi));
+                    double err = ob.errorAt(hi);
+                    if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
+                    if (last != null && Double.isFinite(err)) {
+                        AABB inflated = new AABB(
+                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
+                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
+                        if (body.worldBounds(Transform3D.translation(pos)).intersects(inflated))
+                            return "obstacle prediction expired at wait position";
+                    }
+                } catch (RuntimeException ex) {
+                    return "obstacle expired and bounds unknown";
+                }
+                continue;
+            }
+            if (ob.validFrom() > fromTick + waitTicks) continue; // irrelevant
+            // check every tick of the wait against the obstacle's swept bounds (conservative):
+            AABB obBounds;
+            try { obBounds = ob.boundsOver(fromTick, fromTick + waitTicks); }
+            catch (RuntimeException e) { return "bounds"; }
+            AABB bodyAt = body.worldBounds(Transform3D.translation(pos));
+            // inflate obstacle bounds by max error over the window (narrow-phase error contract)
+            double err = ob.maxErrorOver(fromTick, fromTick + waitTicks);
+            if (!Double.isFinite(err)) return "error";
+            AABB inflated = new AABB(
+                    new Vector3(obBounds.minX() - err, obBounds.minY() - err, obBounds.minZ() - err),
+                    new Vector3(obBounds.maxX() + err, obBounds.maxY() + err, obBounds.maxZ() + err));
+            if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
+        }
+        return null;
+    }
+
+    /** Per-interval dynamic CCD over an action trajectory; null when fully proven safe. */
+    private String validateDynamic(Action action, long startTick, List<DynamicObstacle> obstacles,
+                                   long predictionWindowEnd) {
+        var samples = action.trajectory().samples();
+        if (samples.size() < 2) return "short trajectory";
+        var body = profile.collisionShape();
+        // broad phase per action: trajectory swept AABB on the absolute time axis
+        AABB trajBounds = null;
+        for (var smp : samples) {
+            AABB b = body.worldBounds(Transform3D.translation(smp.position()));
+            trajBounds = trajBounds == null ? b : trajBounds.union(b);
+        }
+        List<DynamicObstacle> relevant = new ArrayList<>();
+        long actionEnd = startTick + action.ticks();
+        for (DynamicObstacle ob : obstacles) {
+            // PHASE-26: an EXPIRED prediction is never extrapolated into "safe". If the obstacle's
+            // window ended before the action, its last-known volume (inflated by its error bound)
+            // remains a risk region: we cannot prove the entity left. Only obstacles whose
+            // last-known volume does not intersect the trajectory are skipped.
+            if (ob.validTo() < startTick) {
+                try {
+                    // last-known volume = the obstacle's pose at the END of its validity window
+                    // (not the sweep over its whole history, which would wrongly keep a moving
+                    // entity blocking every place it ever visited).
+                    long hi = (long) Math.floor(ob.validTo());
+                    if (hi < (long) Math.ceil(ob.validFrom())) hi = (long) Math.ceil(ob.validFrom());
+                    AABB last = ob.shape().worldBounds(ob.transformAt(hi));
+                    double err = ob.errorAt(hi);
+                    if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
+                    if (last != null && Double.isFinite(err)) {
+                        AABB inflated = new AABB(
+                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
+                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
+                        if (inflated.intersects(trajBounds)) return "obstacle prediction expired before action";
+                    }
+                } catch (RuntimeException ex) {
+                    return "obstacle expired and bounds unknown";
+                }
+                continue;
+            }
+            if (ob.validFrom() > actionEnd) continue; // not yet relevant
+            try {
+                AABB obB = ob.boundsOver(Math.max(ob.validFrom(), startTick),
+                        Math.min(ob.validTo(), actionEnd));
+                if (obB != null && !obB.intersects(trajBounds)) continue; // spatially irrelevant
+            } catch (RuntimeException ignored) { }
+            relevant.add(ob);
+        }
+        for (int i = 0; i + 1 < samples.size(); i++) {
+            long t0 = startTick + samples.get(i).tick();
+            long t1 = startTick + samples.get(i + 1).tick();
+            if (t1 > predictionWindowEnd) return "interval beyond window";
+            Vector3 pa = samples.get(i).position();
+            Vector3 pb = samples.get(i + 1).position();
+            Vector3 v = pb.subtract(pa);
+            for (DynamicObstacle ob : relevant) {
+                // per-obstacle window: only reject when the interval genuinely exceeds it
+                if (t1 > ob.validTo() || t0 < ob.validFrom()) return "obstacle window";
+                DynamicSweepResult r = detector.sweep(body, Transform3D.translation(pa), v, ob, t0, t1,
+                        ContactPolicy.ALLOW_TOUCHING);
+                if (!r.supported()) return "ccd unsupported: " + r.reason();
+                if (r.collides(ContactPolicy.ALLOW_TOUCHING)) { if (System.getProperty("phase25.debug") != null) System.out.println("[p25dbg] REJECT edge parentTick=" + startTick + " from=" + samples.get(0).position() + " to=" + samples.get(samples.size()-1).position()); return "collides"; }
+            }
+        }
+        return null;
+    }
+
+    private double f(Node n, Vector3 goal) {
+        double h = cfg.mode() == Mode.DIJKSTRA ? 0
+                : Math.ceil(n.pos.distance(goal) / Math.max(1e-9, cfg.maxDisplacementPerTick()));
+        return n.g + h;
+    }
+
+    // ------------------------------------------------------------------------------------
+    // PHASE-30: audit-only accumulator (never consulted by the search).
+    // ------------------------------------------------------------------------------------
+    private final P30Audit audit = new P30Audit();
+
+    private static final class P30Audit {
+        int expanded, generated, pushes, pops, reopened, dominated, stalePops, devCount;
+        double devSum, devMax;
+        Map<Key, Double> best;
+
+        void reset() {
+            expanded = generated = pushes = pops = reopened = dominated = stalePops = devCount = 0;
+            devSum = devMax = 0;
+            best = null;
+        }
+
+        Diagnostics finish() {
+            if (best == null) return new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            Map<String, Integer> q3 = new HashMap<>();
+            Map<String, Integer> q2 = new HashMap<>();
+            java.util.Set<Long> ticks = new java.util.HashSet<>();
+            for (Key k : best.keySet()) {
+                ticks.add(k.tick);
+                String s3 = k.qx + "," + k.qy + "," + k.qz;
+                q3.merge(s3, 1, Integer::sum);
+                String s2 = Math.round(k.qx / 1e7) + "," + Math.round(k.qy / 1e7) + "," + Math.round(k.qz / 1e7);
+                q2.merge(s2, 1, Integer::sum);
+            }
+            int dup3 = 0, dup2 = 0;
+            for (int c : q3.values()) dup3 += c - 1;
+            for (int c : q2.values()) dup2 += c - 1;
+            return new Diagnostics(expanded, generated, q3.size(), 0, reopened, pushes, pops,
+                    stalePops, dominated, q3.size(), dup3, q2.size(), dup2, best.size(), ticks.size(),
+                    devCount == 0 ? 0 : devSum / devCount, devMax, best.size());
+        }
+    }
+}

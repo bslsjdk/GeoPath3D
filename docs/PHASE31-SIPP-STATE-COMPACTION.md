@@ -127,7 +127,10 @@ Phase30 的 `CompactTemporalActionPlanner` 使用 `1e-9 量化位置 + 到达 ti
 
 ## 9. 交接核对
 
-- 分支：`phase31`（worktree `/tmp/gp3-phase31`），提交 SHA 在提交后记录。
+- 分支：`phase31`（worktree `/tmp/gp3-phase31`），提交 `52ed883`（`phase31: SIPP state-space audit + CompactSippActionPlanner ...`），已推送 `origin/phase31`。
+- 本地全量核心测试：`537 / 537` 通过（522 个既有 + 15 个 Phase31 差分测试），0 失败、0 跳过（`javac -J-Xmx512m` + JUnit Console 6.1.3）。
+- CI：未触发任何工作流（未运行 Minecraft 客户端回归）；未修改 `bootstrap`、`phase27`、`phase28`、`phase29`、`phase30`。
+- 未完成事项：CI 运行结果待正常流程验证；SIPP 尚未接入运行时规划器选择逻辑（保持原选择逻辑不变，SIPP 仍作为差分参考/可替换实现）。
 - 新增/修改文件：
   - `src/main/java/io/geopath3d/runtime/SippActionPlanner.java`（仅新增诊断 `Diagnostics`/`lastStates()`/`dynamicSafe()` 与 `Result.safeIntervals` 统计修正；搜索逻辑未改）
   - `src/main/java/io/geopath3d/runtime/CompactSippActionPlanner.java`（优化版 SIPP，量化状态身份 + 量化区间缓存）

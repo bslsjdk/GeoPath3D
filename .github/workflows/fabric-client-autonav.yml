@@ -915,13 +915,15 @@ jobs:
           printf 'renderDistance:4\nsimulationDistance:5\nnarrator:0\nsoundCategory_master:0.0\n' > fabric-adapter/run/options.txt
           cp -r fabric-adapter/run/saves/world /tmp/p29-pristine-world
           T0=$(date +%s)
+          SUM_DIR="${GITHUB_WORKSPACE}/fabric-adapter/build/phase29-session"
+          mkdir -p "$SUM_DIR"
           ./gradlew -p fabric-adapter runClient --no-daemon \
             -PsessionGroups="${{ inputs.groups }}" \
             -PsessionTemplateDir=/tmp/p29-pristine-world \
-            -PsessionOutDir=fabric-adapter/build/phase29-session \
+            -PsessionOutDir="${GITHUB_WORKSPACE}/fabric-adapter/build/phase29-session" \
             -PquickPlayWorld=world > /tmp/client-phase29.log 2>&1 &
           GRADLE_PID=$!
-          SUM=fabric-adapter/build/phase29-session/session-summary.json
+          SUM="${GITHUB_WORKSPACE}/fabric-adapter/build/phase29-session/session-summary.json"
           for i in $(seq 1 2400); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             if [ -f "$SUM" ]; then sleep 5; break; fi

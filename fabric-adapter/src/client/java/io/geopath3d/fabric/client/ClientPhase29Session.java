@@ -45,10 +45,13 @@ public final class ClientPhase29Session {
     private String templateDirProp;
     private String sessionOutDir;
     private boolean finished;
+    private int rejoinAttempts;
+    private int heartbeatTicks;
     private final List<String> log = new ArrayList<>();
 
     public void tick(MinecraftClient client) {
         if (finished) return;
+        if (++heartbeatTicks % 600 == 0) log("heartbeat state=" + state + " group=" + currentName + " completed=" + completed.size());
         try {
             switch (state) {
                 case "INIT" -> onInit(client);
@@ -80,13 +83,24 @@ public final class ClientPhase29Session {
             templateDirProp = System.getProperty("geopath3d.session.templateDir", "");
             sessionOutDir = System.getProperty("geopath3d.session.outDir", "build/phase29-session");
             log("session groups=" + groups + " templateDir=" + templateDirProp);
+            try {
+                java.nio.file.Path od = java.nio.file.Path.of(sessionOutDir);
+                java.nio.file.Files.createDirectories(od);
+                java.nio.file.Files.writeString(od.resolve("session-started.json"),
+                        "{\"groups\":"" + String.join(",", groups) + "\",\"startMs\":" + totalStartMs + "}");
+            } catch (Exception ignored) { }
         }
-        if (client.world == null || client.player == null) return;
-        // measure initial Fabric/Minecraft load from session start to world presence
+        if (client.world == null || client.player == null) {
+            if (++stateTicks > 6000) { failSession(client, "init: world never loaded within 6000 ticks"); }
+            return;
+        }
         long now = System.currentTimeMillis();
         // wait until in-game ticks are advancing and player is settled on ground
-        if (!client.player.isOnGround()) return;
-        if (stateTicks++ < 20) return;
+        if (!client.player.isOnGround()) {
+            if (++stateTicks > 1800) { failSession(client, "init: player never landed within 1800 ticks"); }
+            return;
+        }
+        if (++stateTicks < 20) return;
         long initReadyMs = now - totalStartMs;
         log("client ready in world after ~" + initReadyMs + "ms (from harness init, JVM/Minecraft startup measured in workflow)");
         try {
@@ -160,7 +174,6 @@ public final class ClientPhase29Session {
 
     private void onRestoreRejoin(MinecraftClient client) {
         if (client.getServer() != null) {
-            // disconnect first so files are not locked/being written
             if (stateTicks++ == 0) {
                 if (client.world != null) client.world.disconnect();
                 client.disconnect(new net.minecraft.client.gui.screen.TitleScreen());
@@ -169,6 +182,8 @@ public final class ClientPhase29Session {
             }
             if (stateTicks < 10) return;
         }
+        // Wait until integrated server thread has actually stopped before overwriting save files
+        if (client.getServer() != null) return;
         restoreTemplateSync(client);
         // re-enter singleplayer world
         state = "WAIT_WORLD";
@@ -178,6 +193,7 @@ public final class ClientPhase29Session {
             log("rejoining restored singleplayer world '" + sessionWorldName + "'");
         } catch (Throwable t) {
             log("rejoin failed: " + t);
+            if (++rejoinAttempts > 5) { failSession(client, "rejoin failed after 5 attempts: " + t); return; }
             state = "RESTORE_AND_REJOIN";
             stateTicks = 0;
         }
@@ -185,7 +201,7 @@ public final class ClientPhase29Session {
 
     private void onWaitWorld(MinecraftClient client) {
         if (client.world == null || client.player == null) {
-            if (++stateTicks > 2400) { failSession(client, "rejoin world timeout"); }
+            if (++stateTicks > 2400) { failSession(client, "WAIT_WORLD: rejoin world timeout after 2400 ticks (" + sessionWorldName + ")"); }
             return;
         }
         if (++stateTicks < 25) return; // settle spawn

@@ -211,7 +211,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 // PHASE-27: wait scenarios — a zombie crossing the 1-block lane at x=3 at the
                 // time the player would cross; it leaves the lane afterwards, so WAIT is the
                 // only safe plan.
-                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 0.5, 0, -0.02);
+                case 6, 20, 21, 22, 23 -> spawnAt(sw, bx + 3.0, by, bz + 4.3, 0, -0.10);
                 default -> { }
             }
         });

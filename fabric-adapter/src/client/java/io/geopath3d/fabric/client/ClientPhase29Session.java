@@ -150,13 +150,15 @@ public final class ClientPhase29Session {
             if (executionReleased(client)) {
                 var server = client.getServer();
                 Set<String> chunks = new HashSet<>();
-                List<net.minecraft.entity.Entity> toRemove = new ArrayList<>();
-                for (var e : client.world.getEntities()) {
-                    if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) toRemove.add(e);
-                }
                 server.execute(() -> {
                     var w = server.getOverworld();
                     if (w == null) return;
+                    // Remove REAL server-side entities (client.world.getEntities() holds synced copies
+                    // whose discard() does not remove the authoritative server entity).
+                    List<net.minecraft.entity.Entity> toRemove = new ArrayList<>();
+                    for (var e : w.getEntities()) {
+                        if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) toRemove.add(e);
+                    }
                     for (var e : toRemove) e.discard();
                     for (var entry : goldenBlocks.entrySet()) {
                         var bp = new net.minecraft.util.math.BlockPos(entry.getKey().x(), entry.getKey().y(), entry.getKey().z());
@@ -194,6 +196,22 @@ public final class ClientPhase29Session {
         boolean inputReleased = checkInputReleased(client);
         var v = SessionIsolationGate.checkRestoredWorld(
                 new SessionIsolationGate.WorldSnapshotFacts(entities, diff, atSpawn, inputReleased));
+        if (entities > goldenEntityCount && stateTicks < 300 && client.getServer() != null) {
+            // One bounded extra server-side entity sweep (real authoritative removal), then re-check
+            if (stateTicks % 30 == 0) {
+                var server = client.getServer();
+                server.execute(() -> {
+                    var w = server.getOverworld();
+                    if (w == null) return;
+                    List<net.minecraft.entity.Entity> rem = new ArrayList<>();
+                    for (var e : w.getEntities()) {
+                        if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) rem.add(e);
+                    }
+                    for (var e : rem) e.discard();
+                });
+            }
+            return;
+        }
         log("isolation check: " + (v.isolated() ? "OK" : v.reason())
                 + " (blockDiff=" + diff + " entities=" + entities + " atSpawn=" + atSpawn + ")");
         if (!v.isolated()) { failSession(client, v.reason()); return; }

@@ -187,6 +187,12 @@ public final class TemporalActionPlanner {
                         var wres = waitSafe(cur.key.pos, cur.key.tick, wait, obstacles, predictionWindowEnd);
                         tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
+                        if (wres != null) {
+                            // wait safety is monotone in the wait length: the whole interval
+                            // [T, T+w] is checked, so if it is unsafe at w every longer wait is
+                            // unsafe too (the same bad tick is included). Stop here.
+                            break;
+                        }
                         if (wres == null) {
                             // PHASE-27: a proven WAIT is a REAL executable action, not an
                             // invisible time jump: build the grounded rest macro and attach it.

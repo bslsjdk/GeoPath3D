@@ -1,6 +1,7 @@
 package io.geopath3d.runtime;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -64,9 +65,26 @@ public final class ReplanTransaction {
             start = start.subset(keys);
             current = current.subset(keys);
         }
-        if (!start.matches(current))
+        if (!start.matches(current)) {
+            // PHASE-33 diagnostic: name the chunks whose version/lifecycle changed, so a real
+            // client failure can be traced to the world update that invalidated the plan.
+            StringBuilder diff = new StringBuilder();
+            for (Map.Entry<ChunkKey, RegionVersion.ChunkRecord> e : start.chunks().entrySet()) {
+                RegionVersion.ChunkRecord a = e.getValue();
+                RegionVersion.ChunkRecord b = current.chunks().get(e.getKey());
+                if (b == null) {
+                    diff.append(' ').append(e.getKey()).append(":gone");
+                } else if (a.version() != b.version() || a.lifecycle() != b.lifecycle()
+                        || a.state() != b.state()) {
+                    diff.append(' ').append(e.getKey()).append(":[v").append(a.version()).append('>')
+                            .append(b.version()).append(",l").append(a.lifecycle()).append('>')
+                            .append(b.lifecycle()).append(",s").append(a.state()).append('>')
+                            .append(b.state()).append(']');
+                }
+            }
             return PublishResult.reject(ReplanFailureReason.SNAPSHOT_CHANGED_DURING_PLANNING,
-                    "region version changed during planning (R_start != R_publish)");
+                    "region version changed during planning (R_start != R_publish)" + diff);
+        }
         return PublishResult.ok();
     }
 }

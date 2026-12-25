@@ -214,7 +214,7 @@ public final class FabricNavigationExecution {
                     // here we only need the latest positions for the shifted revalidation
                     lastObservations = freshObs;
                     lastObservationStatus = fresh.status();
-                    String why = revalidateShiftedSchedule(gateTimedPath, shift, path);
+                    String why = revalidateShiftedSchedule(gateTimedPath, shift, path, source);
                     if (why != null) {
                         lastStatus = "rejected: shifted schedule unsafe: " + why;
                         lastDynamicRisk = why;
@@ -291,9 +291,9 @@ public final class FabricNavigationExecution {
      * and every relevant obstacle's prediction window must cover the shifted schedule.
      * Returns null when safe, else the reason.
      */
-    private String revalidateShiftedSchedule(io.geopath3d.runtime.TimedPath tp, long shift, Path path) {
-        // the gate runs BEFORE this.world/this.dimension are assigned for the new execution
-        ClientWorld gateWorld = source == null ? null : source.world();
+    private String revalidateShiftedSchedule(io.geopath3d.runtime.TimedPath tp, long shift, Path path, FabricWorldStateSource gateSource) {
+        // the gate runs BEFORE this.source/world/dimension are assigned: use the parameters
+        ClientWorld gateWorld = gateSource == null ? null : gateSource.world();
         if (gateWorld == null) return "no world";
         if (path.movementProfile() == null) return "no profile";
         List<io.geopath3d.dynamic.DynamicObstacle> obstacles =

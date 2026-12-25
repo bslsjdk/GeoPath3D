@@ -132,6 +132,9 @@ public final class TemporalActionPlanner {
         }
     }
 
+    /** PHASE-33: max distance for the direct goal-approach edge (one action). */
+    private static final double GOAL_APPROACH_RADIUS = 1.5;
+
     private final ActionMotionChecker checker;
     private final MovementProfile profile;
     private final CollisionWorld world;
@@ -243,6 +246,48 @@ public final class TemporalActionPlanner {
                         } else audit.dominated++;
                     }
                 }
+            }
+            // PHASE-33: goal approach. The action lattice is start-relative and every action
+            // may stop slightly short/over its 1-block target, so an off-grid start (the real
+            // player's rest position after braking during recovery) can leave the requested
+            // goal outside the 0.35 arrival radius of every lattice node: the search then
+            // exhausts its budget and reports "no time-expanded path" even though the goal is
+            // reachable. From nodes within reach of the goal, try a direct action to the exact
+            // goal; it is statically, support and dynamically checked like every other edge.
+            double goalDist = cur.key.pos.distance(goal);
+            if (goalDist > 0.35 && goalDist <= GOAL_APPROACH_RADIUS) {
+                long tg0 = System.nanoTime();
+                MoveCheck mc = checker.check(cur.key.pos, goal);
+                audit.generated++;
+                tGen += System.nanoTime() - tg0;
+                generated++;
+                if (mc.allowed() && mc.action() != null) {
+                    Action action = mc.action();
+                    int duration = action.ticks();
+                    long tArrive = cur.key.tick + duration;
+                    if (tArrive > predictionWindowEnd) { unsupported++; }
+                    else if (!supportCache.computeIfAbsent(action.end(), p -> support.isSupported(profile, p))) { }
+                    else {
+                        long td0 = System.nanoTime();
+                        var dyn = validateDynamic(action, cur.key.tick, obstacles, predictionWindowEnd);
+                        tDyn += System.nanoTime() - td0;
+                        dynamicChecks++;
+                        if (dyn != null) {
+                            unsupported++;
+                            if (lastDynReason == null) lastDynReason = dyn + " tick=" + cur.key.tick + " action=" + action.kind();
+                        } else {
+                            double ng = cur.g + duration;
+                            Key nk = new Key(action.end(), tArrive);
+                            Double old = best.get(nk);
+                            if (old == null || ng < old - 1e-12) {
+                                if (old != null) audit.reopened++;
+                                best.put(nk, ng);
+                                open.add(new Node(nk, ng, cur, action, 0));
+                                audit.pushes++;
+                            } else audit.dominated++;
+                        }
+                    }
+                } else unsupported++;
             }
             // --- expansion 2: WAIT edge (only from real supported rest; bounded; granular) ---
             if (cfg.allowWait()) {

@@ -67,6 +67,13 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
     private boolean p26SafeStop, p26Injected1, p26Injected2;
     private double p26ZombieVx, p26ZombieVz;
     private boolean p26Waited, p26Detoured;
+    // PHASE-33: deterministic zombie driving (absolute position = origin + velocity*dt, no
+    // friction decay, no gravity) and collect-phase spawn/observation bookkeeping.
+    private final java.util.Map<ZombieEntity, double[]> p26ZombieOrigin = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<ZombieEntity, Long> p26ZombieT0 = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<ZombieEntity, double[]> p26ZombieVel = new java.util.concurrent.ConcurrentHashMap<>();
+    private boolean p26Spawned;
+    private int p26ObsSamples, p26ObsWaitTicks;
     private long p26StartTick;
     private long p26Ticks;
     private String p26Classification = "";
@@ -76,6 +83,28 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         setupTicks++;
         if (setupTicks == 1) {
             resetScenarioCounters();
+            // PHASE-33: clean up the previous scenario's zombies at the scenario boundary. A
+            // start-rejected scenario previously left its zombie alive (failScenario does not
+            // call evaluateScenario), so later scenarios observed stale obstacles with the same
+            // entity ids. Also discard ambient mobs inside the arena so stray sheep/pigs cannot
+            // perturb the deterministic scenario geometry.
+            if (client.getServer() != null) {
+                var server = client.getServer();
+                final List<ZombieEntity> prev = new ArrayList<>(spawned);
+                spawned.clear();
+                p26ZombieOrigin.clear(); p26ZombieT0.clear(); p26ZombieVel.clear();
+                server.execute(() -> {
+                    ServerWorld sw = server.getOverworld();
+                    if (sw == null) return;
+                    for (ZombieEntity z : prev) if (!z.isRemoved()) z.discard();
+                    var box = new net.minecraft.util.math.Box(centerX - 14, centerY - 4, centerZ - 14,
+                            centerX + 14, centerY + 8, centerZ + 14);
+                    for (var e : sw.getOtherEntities(null, box)) {
+                        if (e instanceof net.minecraft.entity.mob.MobEntity
+                                || e instanceof net.minecraft.entity.passive.PassiveEntity) e.discard();
+                    }
+                });
+            }
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
                 // PHASE-33: horizon must cover the planning/publish/start latency plus the
@@ -96,27 +125,20 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         long v = source.environmentVersion();
         if (v != p26LastVersion) { p26LastVersion = v; p26QuietTicks = 0; } else p26QuietTicks++;
         if (setupTicks < 12 || p26QuietTicks < 25) return;
-        // PHASE-26: the scenario entity is spawned on the server thread asynchronously; do not
-        // start planning before the client has actually observed it (otherwise the scenario
-        // would be vacuous). Wait up to 120 ticks, then proceed with whatever is observed.
-        if (setupTicks < 120 && !scenarioEntityObserved(client, world)) return;
+        // PHASE-33: the scenario zombie is spawned after snapshot collection (see collect()),
+        // so it never has to survive the (possibly long) chunk-loading quiet wait here; the
+        // entity-observed wait moved to collect() where the zombie actually exists.
         beginPlan(client, player);
     }
 
-    private boolean scenarioEntityObserved(MinecraftClient client, ClientWorld world) {
-        FabricEntityObservationSource src = execution == null ? null : execution.entityObservationSource();
-        if (src == null) return false;
-        var box = startPlayer == null ? null : startPlayer.box();
-        double x = centerX, y = centerY, z = centerZ;
-        io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(x - 8, y - 6, z - 8, x + 12, y + 8, z + 8);
-        // PHASE-33: absolute client tick (harness ticks is a local counter reset per scenario)
-        var res = src.observeResult(world, io.geopath3d.runtime.TickClock.current(), roi);
-        if (res.usableForPlanning() && !res.observations().isEmpty()) {
-            p26MaxObserved = Math.max(p26MaxObserved, res.observations().size());
-            for (var o : res.observations()) p26DistinctEntityIds.add(o.entityId());
-            return true;
-        }
-        return false;
+    @Override
+    public void tick(MinecraftClient client) {
+        // PHASE-33: drive moving scenario zombies on the server every client tick (also while
+        // planning), so their motion is continuous from observation through execution and the
+        // client-observed velocity matches the real position (no friction decay / stale
+        // velocity that the motion tracker would classify as UNKNOWN).
+        if (isEnabled() && !finished && (p26ZombieVx != 0 || p26ZombieVz != 0)) driveZombies(client);
+        super.tick(client);
     }
 
     private long p26LastVersion = Long.MIN_VALUE;
@@ -136,16 +158,16 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         p26SawRecovery = false; p26SawUnsupported = false;
         p26Classification = "";
         p26LastVersion = Long.MIN_VALUE; p26QuietTicks = 0;
+        p26Spawned = false; p26ObsSamples = 0; p26ObsWaitTicks = 0;
         p26EpBefore = execution == null ? 0 : execution.recoveryEpisodes();
         p26ResBefore = execution == null ? 0 : execution.recoveryResumes();
         p26FailBefore = execution == null ? 0 : execution.recoveryFailureCount();
     }
 
+    /** PHASE-33: setup only builds the static structure; zombies spawn after collection. */
     private void buildScenario(MinecraftClient client, ClientPlayerEntity player) {
         if (client.getServer() == null) return;
         var server = client.getServer();
-        // PHASE-26: spawn positions are relative to the PLAYER's centre (centerX/centerZ), which
-        // is where the route starts. arenaX() is the chunk corner and can be ~14 blocks away.
         final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
         server.execute(() -> {
             ServerWorld sw = server.getOverworld();
@@ -154,17 +176,32 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             // they spawn (Phase 25 harness never noticed because it only counted natural
             // passive mobs). Real zombie scenarios need NORMAL difficulty.
             server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
+            if (scenario == 8 || scenario == 9 || scenario == 18) buildPlatform(client, bx, bz);
+        });
+    }
+
+    /** PHASE-33: spawn the scenario's initial zombies right after the snapshot collection. */
+    private void spawnScenarioZombies(MinecraftClient client) {
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        // PHASE-26: spawn positions are relative to the PLAYER's centre (centerX/centerZ), which
+        // is where the route starts. arenaX() is the chunk corner and can be ~14 blocks away.
+        final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
+        server.execute(() -> {
+            ServerWorld sw = server.getOverworld();
+            if (sw == null) return;
+            server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
             switch (scenario) {
                 case 0, 6, 7, 10, 11, 14, 15, 16, 17, 19 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
                 case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
                 case 4 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0.20);
-                case 8 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
-                case 9 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 4.0, by, bz, 0, 0); }
+                case 8 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
+                case 9 -> spawnAt(sw, bx + 4.0, by, bz, 0, 0);
                 case 12 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 case 13 -> { /* new entity at exec time */ }
-                case 18 -> { buildPlatform(client, bx, bz); spawnAt(sw, bx + 3.0, by, bz, 0, 0); }
+                case 18 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 default -> { }
             }
             if (scenario == 17) {
@@ -187,9 +224,13 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         zombie.refreshPositionAndAngles(x, y, z, 0f, 0f);
         zombie.setPersistent();
         zombie.setAiDisabled(true);
+        zombie.setNoGravity(true);
         sw.spawnEntity(zombie);
         zombie.setVelocity(new Vec3d(vx, 0, vz));
         spawned.add(zombie);
+        p26ZombieOrigin.put(zombie, new double[]{x, z, y});
+        p26ZombieT0.put(zombie, sw.getTime());
+        p26ZombieVel.put(zombie, new double[]{vx, vz});
         FabricServerSampler.track(zombie, 1L);
         p26ZombieVx = vx; p26ZombieVz = vz;
     }
@@ -206,12 +247,37 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         server.execute(() -> {
             for (ZombieEntity z : spawned) {
                 if (z.isRemoved() || !z.isAlive()) continue;
-                if (p26ZombieVx != 0 || p26ZombieVz != 0) {
-                    Vec3d v = z.getVelocity();
-                    z.setVelocity(new Vec3d(p26ZombieVx, v.y, p26ZombieVz));
-                    z.move(net.minecraft.entity.MovementType.SELF, z.getVelocity());
-                    z.velocityModified = true;
+                double[] vel = p26ZombieVel.get(z);
+                double[] origin = p26ZombieOrigin.get(z);
+                Long t0 = p26ZombieT0.get(z);
+                if (vel == null || origin == null || t0 == null) continue;
+                if (vel[0] == 0 && vel[1] == 0) {
+                    z.setVelocity(Vec3d.ZERO);
+                    continue;
                 }
+                long now = z.getWorld().getTime();
+                double dt = now - t0;
+                z.refreshPositionAndAngles(origin[0] + vel[0] * dt, origin[2], origin[1] + vel[1] * dt,
+                        z.getYaw(), 0f);
+                z.setVelocity(new Vec3d(vel[0], 0, vel[1]));
+                z.velocityModified = true;
+            }
+        });
+    }
+
+    /** Applies a new velocity anchored at the current position and server tick (continuous). */
+    private void applyVelocityChange(MinecraftClient client, double vx, double vz) {
+        p26ZombieVx = vx;
+        p26ZombieVz = vz;
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        server.execute(() -> {
+            for (ZombieEntity z : spawned) {
+                if (z.isRemoved() || !z.isAlive()) continue;
+                p26ZombieOrigin.put(z, new double[]{z.getX(), z.getZ(), z.getY()});
+                p26ZombieT0.put(z, z.getWorld().getTime());
+                p26ZombieVel.put(z, new double[]{vx, vz});
+                z.setVelocity(new Vec3d(vx, 0, vz));
             }
         });
     }
@@ -222,6 +288,27 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         if (!done) {
             if (collection.inconsistency() != null) beginPlan(client, player);
             return;
+        }
+        // PHASE-33: spawn the scenario zombies AFTER the snapshot collection (so a long
+        // chunk-loading quiet wait can never burn/despawn them) and wait for >= 4 real
+        // observation samples so the motion tracker has a valid history before planning.
+        if (!p26Spawned && scenario != 13) {
+            p26Spawned = true;
+            spawnScenarioZombies(client);
+        }
+        if (scenario != 13) {
+            io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(
+                    centerX - 8, centerY - 6, centerZ - 8, centerX + 12, centerY + 8, centerZ + 8);
+            FabricEntityObservationSource src = execution == null ? null : execution.entityObservationSource();
+            var res = src == null ? null
+                    : src.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
+            if (res != null && res.usableForPlanning() && !res.observations().isEmpty()) {
+                p26MaxObserved = Math.max(p26MaxObserved, res.observations().size());
+                for (var o : res.observations()) p26DistinctEntityIds.add(o.entityId());
+                p26ObsSamples++;
+            }
+            p26ObsWaitTicks++;
+            if (p26ObsSamples < 4 && p26ObsWaitTicks < 80) return;
         }
         phase = 4;
         submitPlan(client);
@@ -289,18 +376,50 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                             source, live, collection.coverage(), collection.contentRevision(),
                             accepted.timedPath(), accepted.dynamicRevision());
                     event("start=" + ok + " " + execution.status());
-                    if (!ok) { failScenario(client, "start-rejected"); return; }
+                    if (!ok) {
+                        String st = execution.status() == null ? "" : execution.status();
+                        // PHASE-33: a plan computed at planStart is started a few ticks later
+                        // (planning latency); the start gate re-validates the shifted schedule
+                        // against fresh observations and may correctly reject it. Re-plan with
+                        // fresh observations (bounded), exactly like Phase27, instead of failing
+                        // the scenario on a safe rejection.
+                        boolean retryable = p26PlanAttempts < 6
+                                && (st.contains("shifted schedule") || st.contains("plan schedule expired")
+                                    || st.contains("dynamic revision"));
+                        if (retryable) {
+                            event("start-rejected retry " + p26PlanAttempts + ": " + st);
+                            replanDynamicNow(client);
+                            return;
+                        }
+                        failScenario(client, "start-rejected");
+                        return;
+                    }
                     p26ExecTicks = 0;
                     phase = 5;
                 }));
     }
 
+    /** PHASE-33: re-submit the dynamic plan against fresh observations (bounded retries). */
+    private void replanDynamicNow(MinecraftClient client) {
+        if (collection == null || client.player == null) { beginPlan(client, client.player); return; }
+        startPlayer = FabricPlayerStateAdapter.capture(client.player);
+        goal = new Vector3(centerX + 4.5, centerY, centerZ);
+        phase = 4;
+        submitPlan(client);
+    }
+
+    private boolean anySpawnedAlive() {
+        for (ZombieEntity z : spawned) if (!z.isRemoved() && z.isAlive()) return true;
+        return false;
+    }
+
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p26ExecTicks++;
-        if (p26ExecTicks == 1 && p26MaxObserved == 0 && spawned.isEmpty() && scenario != 13) {
+        if (p26ExecTicks == 1 && p26MaxObserved == 0 && !anySpawnedAlive() && scenario != 13) {
             // entity missing (spawn lost/despawned): respawn once at scenario start
-            buildScenario(client, player);
+            p26Spawned = true;
+            spawnScenarioZombies(client);
         }
         if (p26ExecTicks > 700) { failScenario(client, "exec-timeout"); return; }
         p26ObservedNow = execution.lastEntityObservations().size();
@@ -336,17 +455,17 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
 
     private void tickScenarioDynamics(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         switch (scenario) {
-            case 1, 5 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; p26ZombieVz = -0.18; } }
-            case 2 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; p26ZombieVx = 0.06; } }
-            case 3 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; p26ZombieVx = -0.08; } }
-            case 4 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; p26ZombieVz = 0.25; } }
+            case 1, 5 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; applyVelocityChange(client, p26ZombieVx, -0.18); } }
+            case 2 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; applyVelocityChange(client, 0.06, p26ZombieVz); } }
+            case 3 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; applyVelocityChange(client, -0.08, p26ZombieVz); } }
+            case 4 -> { if (!p26Injected1 && p26ExecTicks >= 2) { p26Injected1 = true; applyVelocityChange(client, p26ZombieVx, 0.25); } }
             case 10 -> {
-                if (!p26Injected1 && p26ExecTicks >= 3) { p26Injected1 = true; p26ZombieVx = 0.15; }
-                if (!p26Injected2 && p26ExecTicks >= 30) { p26Injected2 = true; p26ZombieVx = -0.15; p26ZombieVz = 0.1; }
+                if (!p26Injected1 && p26ExecTicks >= 3) { p26Injected1 = true; applyVelocityChange(client, 0.15, p26ZombieVz); }
+                if (!p26Injected2 && p26ExecTicks >= 30) { p26Injected2 = true; applyVelocityChange(client, -0.15, 0.1); }
             }
             case 11 -> {
-                if (!p26Injected1 && p26ExecTicks >= 3) { p26Injected1 = true; p26ZombieVz = -0.05; }
-                if (!p26Injected2 && p26ExecTicks >= 25) { p26Injected2 = true; p26ZombieVz = -0.4; }
+                if (!p26Injected1 && p26ExecTicks >= 3) { p26Injected1 = true; applyVelocityChange(client, p26ZombieVx, -0.05); }
+                if (!p26Injected2 && p26ExecTicks >= 25) { p26Injected2 = true; applyVelocityChange(client, p26ZombieVx, -0.4); }
             }
             case 12 -> {
                 if (!p26Injected1 && p26ExecTicks >= 8) {
@@ -356,6 +475,7 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         for (ZombieEntity z : spawned) if (!z.isRemoved()) z.discard();
                     });
                     spawned.clear();
+                    p26ZombieOrigin.clear(); p26ZombieT0.clear(); p26ZombieVel.clear();
                     p26ZombieVx = 0; p26ZombieVz = 0;
                 }
             }
@@ -369,9 +489,12 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         ZombieEntity z = EntityType.ZOMBIE.create(sw);
                         if (z == null) return;
                         z.refreshPositionAndAngles(arenaBaseX + 4.5, arenaBaseY, arenaBaseZ + 0.5, 0f, 0f);
-                        z.setPersistent(); z.setAiDisabled(true);
+                        z.setPersistent(); z.setAiDisabled(true); z.setNoGravity(true);
                         sw.spawnEntity(z);
                         spawned.add(z);
+                        p26ZombieOrigin.put(z, new double[]{arenaBaseX + 4.5, arenaBaseZ + 0.5, arenaBaseY});
+                        p26ZombieT0.put(z, sw.getTime());
+                        p26ZombieVel.put(z, new double[]{0, 0});
                         FabricServerSampler.track(z, 2L);
                     });
                 }
@@ -384,6 +507,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                         for (ZombieEntity z : spawned) {
                             if (!z.isRemoved()) {
                                 z.refreshPositionAndAngles(arenaBaseX + 2.5, arenaBaseY, arenaBaseZ + 0.5, 0f, 0f);
+                                p26ZombieOrigin.put(z, new double[]{arenaBaseX + 2.5, arenaBaseZ + 0.5, arenaBaseY});
+                                p26ZombieT0.put(z, z.getWorld().getTime());
                                 z.velocityModified = true;
                             }
                         }
@@ -392,7 +517,6 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             }
             default -> { }
         }
-        if (p26ZombieVx != 0 || p26ZombieVz != 0) driveZombies(client);
     }
 
     private void evaluateScenario(MinecraftClient client, String note) {

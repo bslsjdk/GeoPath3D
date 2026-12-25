@@ -68,6 +68,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
     private int recEpisodesAtStart, recResumesAtStart;
     private int planAttempts;
     private ReplanFailureReason failureAtStart;
+    private int failCountAtStart;
     private int execTicks;
     private long quietVersion = -1;
     private int quietTicks;
@@ -104,6 +105,7 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             recEpisodesAtStart = execution == null ? 0 : execution.recoveryEpisodes();
             recResumesAtStart = execution == null ? 0 : execution.recoveryResumes();
             failureAtStart = execution == null ? null : execution.lastRecoveryFailure();
+            failCountAtStart = execution == null ? 0 : execution.recoveryFailureCount();
             execTicks = 0;
             quietVersion = -1; quietTicks = 0;
             eventInjected = false; planningEventInjected = false; manualInjected = false; worldSwitched = false;
@@ -365,7 +367,10 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         int episodes = execution.recoveryEpisodes() - recEpisodesAtStart;
         int resumes = execution.recoveryResumes() - recResumesAtStart;
         ReplanFailureReason failure = execution.lastRecoveryFailure();
-        boolean newFailure = failure != null && failure != failureAtStart;
+        // PHASE-33: a recovery failure is "new" when the failure COUNT grew in this scenario.
+        // Comparing only the last failure enum made a scenario fail when it repeated the
+        // previous scenario's failure reason (e.g. replan_arrive then replan_fail_release).
+        boolean newFailure = failure != null && execution.recoveryFailureCount() > failCountAtStart;
         boolean arrived = st == NavigationExecutionController.State.ARRIVED;
         String metrics = " episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
                 + " detail=" + execution.lastRecoveryFailureDetail()

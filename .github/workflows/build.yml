@@ -79,6 +79,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Setup Gradle
+        if: needs.plan.outputs.scope == 'core-full'
         uses: gradle/actions/setup-gradle@v4
       # PHASE-28: incremental scope bypasses Gradle startup/config overhead (~60 s measured
       # offline for only 2 classes) by compiling straight with javac and running JUnit's own

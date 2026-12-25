@@ -167,7 +167,10 @@ execution.start(): nowAbs = TickClock.current()
 - 修复：Phase26 harness `execTicks > 2500`（仅执行预算，安全分类/断言不变），并每 100 恢复 tick 记录恢复状态。
 - run `51842426845`（commit `eb81aa6`，`only=phase26`）：**20/20**（kind=done，7729 ticks），`new_entity_enters` `ARRIVED_SAFE episodes=1 resumes=1 serverCollisionTick=-1`。
 - 单独验证：phase23 run `51838924633`（`5273cf8`）**14/14**（10432 ticks）；run `51838847646`（`8dd3599`）**14/14**（6993 ticks）。
-- 最终统一验证 run `51844185092`（commit `eb81aa6`，`only=phase23,phase26,phase27`）：进行中，结果见第 8 节。
+- 最终统一验证 run `51844185092`（commit `eb81aa6`，`only=phase23,phase26,phase27`）：
+  - phase26 **20/20**（kind=done，9285 ticks）
+  - phase23 **14/14**（kind=done，8863 ticks）
+  - phase27 **28/28**（kind=done，10637 ticks）
 
 ## 7. 场景通过情况与性能
 
@@ -179,4 +182,13 @@ execution.start(): nowAbs = TickClock.current()
 
 ## 8. bootstrap 最终 HEAD、分支清理与未解决事项
 
-（待最终 run 通过后填写）
+- 最终代码 commit：`eb81aa6`（报告更新在后续 commit，不影响代码）。
+- 最终真实客户端验证：run `51844185092`（`only=phase23,phase26,phase27`）——phase23 14/14、phase26 20/20、phase27 28/28，三个 job 均 success，artifact 均 kind=done。
+- 核心测试：606/606 通过（最终代码，`/tmp/p33-alltests4.log`）；Fabric 包测试 13/13；Phase33 新增测试 20 项（7+4+5+4）全部通过。
+- 合并：phase33 快进合并到 bootstrap 并推送；删除远程 phase33 分支；核实远程仅剩 bootstrap。
+- 未解决/说明：
+  - `PlanScheduleGate` 的 600 tick 门禁未放宽；实体观测/WAIT/安全分类断言未降低。
+  - 恢复的 goal-snap 重试仅在动态恢复规划失败于 `no time-expanded path` 时触发一次；到达点距原 goal ≤ 约 0.55 格（补偿 0.25 格漂移 + 对齐起点格点）。
+  - Phase26 执行预算由 700 提高到 2500 tick（仅 harness 预算，安全分类与断言不变），用于让 blocked-goal 场景的有界恢复重试跑完。
+  - 真实客户端 harness 现在固定 `randomTickSpeed=0`、关闭自然刷怪/火/天气/昼夜循环，并铺平 Phase23 恢复区域，消除自然世界更新导致的 `R_start != R_publish` 抖动；这属于测试环境确定性调整，不影响引擎安全语义。
+  - 未修改 Phase21/25/acceptance 及其他 Phase23 场景断言；A*/SIPP 状态空间未改动。

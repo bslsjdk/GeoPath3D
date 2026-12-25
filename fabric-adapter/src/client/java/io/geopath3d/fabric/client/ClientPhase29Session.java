@@ -49,6 +49,16 @@ public final class ClientPhase29Session {
 
     private record BlockPosKey(int x, int y, int z) {}
 
+    /** Blocks the acceptance harnesses can place (natural foliage/snow decay is not test contamination). */
+    private static boolean isTestMaterial(net.minecraft.block.BlockState st) {
+        var b = st.getBlock();
+        return b == net.minecraft.block.Blocks.STONE || b == net.minecraft.block.Blocks.PACKED_ICE
+                || b == net.minecraft.block.Blocks.ICE || b == net.minecraft.block.Blocks.SNOW_BLOCK
+                || b == net.minecraft.block.Blocks.OAK_PLANKS || b == net.minecraft.block.Blocks.GLASS
+                || b == net.minecraft.block.Blocks.IRON_BLOCK || b == net.minecraft.block.Blocks.OBSIDIAN
+                || b == net.minecraft.block.Blocks.COBBLESTONE || b == net.minecraft.block.Blocks.SAND;
+    }
+
     public void tick(MinecraftClient client) {
         if (finished) return;
         try {
@@ -113,9 +123,9 @@ public final class ClientPhase29Session {
         var w = client.world;
         for (int dx = -8; dx <= 8; dx++) for (int dz = -8; dz <= 8; dz++) for (int dy = 0; dy <= 8; dy++) {
             var st = w.getBlockState(new net.minecraft.util.math.BlockPos(cx + dx, cy + dy, cz + dz));
-            goldenBlocks.put(new BlockPosKey(cx + dx, cy + dy, cz + dz), st);
+            if (isTestMaterial(st)) goldenBlocks.put(new BlockPosKey(cx + dx, cy + dy, cz + dz), st);
         }
-        goldenEntityCount = countNonPlayerEntities(client);
+        goldenEntityCount = countTestEntities(client);
         log("golden baseline captured: arenaBlocks=" + goldenBlocks.size() + " entities=" + goldenEntityCount
                 + " spawn=" + goldenX + "," + goldenY + "," + goldenZ);
     }
@@ -169,7 +179,8 @@ public final class ClientPhase29Session {
             // whose discard() does not remove the authoritative server entity).
             List<net.minecraft.entity.Entity> toRemove = new ArrayList<>();
             for (var e : w.getEntitiesByType(net.minecraft.util.TypeFilter.instanceOf(net.minecraft.entity.Entity.class), e -> true)) {
-                if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) toRemove.add(e);
+                if (e instanceof net.minecraft.entity.mob.HostileEntity
+                        || e instanceof net.minecraft.entity.decoration.ArmorStandEntity) toRemove.add(e);
             }
             for (var e : toRemove) e.discard();
             // Restore the golden arena block states, and a wider band for any blocks placed outside
@@ -205,7 +216,7 @@ public final class ClientPhase29Session {
     private void onWaitSettle(MinecraftClient client) {
         if (++stateTicks < 45) return;
         int diff = goldenBlockDiff(client);
-        long entities = countNonPlayerEntities(client);
+        long entities = countTestEntities(client);
         if (diff > 0 && stateTicks % 30 == 0) log("blockDiff details: " + diffBlockDetails(client));
         boolean atSpawn = Math.hypot(client.player.getX() - goldenX, client.player.getZ() - goldenZ) < 0.6
                 && client.player.isOnGround()
@@ -265,10 +276,12 @@ public final class ClientPhase29Session {
         return sb.toString();
     }
 
-    private static long countNonPlayerEntities(MinecraftClient client) {
+    /** Test-created entities (hostile mobs & armor stands), excluding ambient passive wildlife. */
+    private static long countTestEntities(MinecraftClient client) {
         long n = 0;
         for (var e : client.world.getEntities()) {
-            if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) n++;
+            if (e instanceof net.minecraft.entity.mob.HostileEntity
+                    || e instanceof net.minecraft.entity.decoration.ArmorStandEntity) n++;
         }
         return n;
     }

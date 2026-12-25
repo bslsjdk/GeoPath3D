@@ -259,6 +259,10 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
             changeCount++;
             replaceFloor(client, arenaX(3), arenaZ(0),
                     (changeCount % 2 == 0) ? Blocks.PACKED_ICE.getDefaultState() : Blocks.STONE.getDefaultState());
+            if (execTicks % 100 == 0) {
+                event("scenario9 recovering tick=" + execTicks + " state=" + execution.recoveryState()
+                        + " status=" + execution.status());
+            }
         }
         if (recovering && !manualInjected && scenario == 10 && execTicks >= 3) {
             manualInjected = true;

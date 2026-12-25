@@ -31,7 +31,7 @@ on:
 
 jobs:
   autonav:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'autonav')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'autonav'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -102,7 +102,7 @@ jobs:
           if-no-files-found: ignore
 
   acceptance:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'acceptance')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'acceptance'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -174,7 +174,7 @@ jobs:
           if-no-files-found: ignore
 
   phase20:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase20')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase20'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -246,7 +246,7 @@ jobs:
           if-no-files-found: ignore
 
   phase21:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase21')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase21'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -318,7 +318,7 @@ jobs:
           if-no-files-found: ignore
 
   phase22:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase22')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase22'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -390,7 +390,7 @@ jobs:
           if-no-files-found: ignore
 
   phase22cal:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase22cal')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase22cal'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -462,7 +462,7 @@ jobs:
           if-no-files-found: ignore
 
   phase23:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase23')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase23'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -534,7 +534,7 @@ jobs:
           if-no-files-found: ignore
 
   phase27:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase27')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase27'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -608,7 +608,7 @@ jobs:
           if-no-files-found: ignore
 
   phase26:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase26')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase26'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -686,7 +686,7 @@ jobs:
           if-no-files-found: ignore
 
   phase25:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase25')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase25'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -764,7 +764,7 @@ jobs:
           if-no-files-found: ignore
 
   phase24:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase24')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'phase24'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 110
     steps:
@@ -856,7 +856,7 @@ jobs:
           if-no-files-found: ignore
 
   execperf:
-    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'execperf')) }}
+    if: ${{ inputs.phase29Session == '' && (inputs.only == '' || contains(format(',{0},', inputs.only), format(',{1},', 'execperf'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

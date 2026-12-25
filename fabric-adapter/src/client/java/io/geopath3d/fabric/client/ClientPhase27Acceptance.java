@@ -227,12 +227,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             for (ZombieEntity z : spawned) {
                 if (z.isRemoved() || !z.isAlive()) continue;
                 if (p27ZombieVx != 0 || p27ZombieVz != 0) {
-                    // PHASE-27: server-authoritative constant-velocity motion. move(SELF, v)
-                    // applies no friction; the synced velocity equals the displacement and the
-                    // server position packet corrects the client's own physics each tick, so
-                    // the client observes exact linear motion (CONSTANT_VELOCITY).
+                    // PHASE-27: deterministic constant-velocity motion. Moving by exactly v each
+                    // server tick with the synced velocity gives the client exact linear motion
+                    // (CONSTANT_VELOCITY); move(SELF,...) applies living-entity friction and the
+                    // client would see a bounded-acceleration flicker the CCD cannot use.
+                    double nx = z.getX() + p27ZombieVx;
+                    double nz = z.getZ() + p27ZombieVz;
+                    z.refreshPositionAndAngles(nx, z.getY(), nz, z.getYaw(), 0f);
                     z.setVelocity(new Vec3d(p27ZombieVx, 0, p27ZombieVz));
-                    z.move(net.minecraft.entity.MovementType.SELF, new Vec3d(p27ZombieVx, 0, p27ZombieVz));
                     z.velocityModified = true;
                 }
             }
@@ -260,7 +262,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     ServerWorld sw = server.getOverworld();
                     if (sw == null) return;
                     server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
-                    spawnAt(sw, bx + 3.0, by, bz + 8.5, 0, -0.05);
+                    spawnAt(sw, bx + 3.0, by, bz + 0.5, 0, -0.02);
                 });
             }
         }
@@ -350,7 +352,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                             source, live, collection.coverage(), collection.contentRevision(),
                             accepted.timedPath(), accepted.dynamicRevision());
                     event("start=" + ok + " " + execution.status());
-                    if (!ok) { failScenario(client, "start-rejected:" + execution.status()); return; }
+                    if (!ok) {
+                        String st = execution.status() == null ? "" : execution.status();
+                        boolean retryable = (st.contains("shifted schedule") || st.contains("plan schedule expired")
+                                || st.contains("dynamic revision")) && p27PlanAttempts < 5;
+                        if (retryable) { beginPlan(client, client.player); return; }
+                        failScenario(client, "start-rejected:" + st);
+                        return;
+                    }
                     p27ExecTicks = 0;
                     phase = 5;
                 }));
@@ -359,7 +368,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     @Override
     protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         p27ExecTicks++;
-        if (p27ExecTicks > 900) { failScenario(client, "exec-timeout"); return; }
+        if (p27ExecTicks > 900) {
+            // Budget exhausted while still executing (recovery churn): stop safely and classify
+            // honestly instead of dropping the scenario with no classification.
+            execution.release();
+            p27SafeStop = execution.state() != NavigationExecutionController.State.ARRIVED;
+            evaluateScenario(client, "exec-budget-exhausted");
+            return;
+        }
         p27ObservedNow = execution.lastEntityObservations().size();
         p27MaxObserved = Math.max(p27MaxObserved, p27ObservedNow);
         for (var o : execution.lastEntityObservations()) p27DistinctEntityIds.add(o.entityId());

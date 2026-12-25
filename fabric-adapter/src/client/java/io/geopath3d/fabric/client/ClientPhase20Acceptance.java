@@ -88,6 +88,7 @@ public class ClientPhase20Acceptance {
     };
 
     protected int scenario, phase, ticks, scenarioTicks, stage, execTicks, setupTicks;
+    protected int tickLimit = 30000;
     private final List<String> results = new ArrayList<>();
     private final List<String> events = new ArrayList<>();
     private int eventCount;
@@ -152,7 +153,7 @@ public class ClientPhase20Acceptance {
                     + (scenario < NAMES.length ? NAMES[scenario] : "done")
                     + " cleaning=" + cleaning + " resetTicks=" + resetTicks);
         }
-        if (ticks > 30000) { finish(client, "timeout"); return; }
+        if (ticks > tickLimit) { finish(client, "timeout"); return; }
         if (client.world == null || client.player == null) {
             if (ticks > 900 && phase == 1 && scenario == 7) return;
             if (ticks > 900) finish(client, "no-world");

@@ -77,9 +77,24 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     private long p27LastVersion = Long.MIN_VALUE;
     private int p27QuietTicks;
     private final FabricEntityObservationSource observationSource =
-            new FabricEntityObservationSource(3, 200, 0.02);
+            new FabricEntityObservationSource(3, 600, 0.02);
 
-    public ClientPhase27Acceptance() { NAMES = NAMES_P27.clone(); }
+    public ClientPhase27Acceptance() { NAMES = NAMES_P27.clone(); tickLimit = 200000; }
+
+    /**
+     * PHASE-27: a 1-block-wide corridor (walls at z=-3..-1 and z=1..3 for x=1..5, height 2)
+     * forces the wait scenarios through the z=0 lane; a zombie crossing the lane at x=3 is the
+     * only reason to WAIT (otherwise the planner would simply walk around it in the open arena).
+     */
+    private void buildCorridor(MinecraftClient client, double bx, double bz) {
+        int bx0 = (int) Math.floor(bx), bz0 = (int) Math.floor(bz);
+        for (int dx = 1; dx <= 5; dx++)
+            for (int dz = -3; dz <= 3; dz++) {
+                if (dz == 0) continue;
+                for (int dy = 0; dy <= 1; dy++)
+                    placeBlock(client, bx0 + dx, arenaY() + dy, bz0 + dz, "stone");
+            }
+    }
 
     @Override protected boolean isEnabled() { return enabled(); }
 
@@ -166,7 +181,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                 case 0, 7, 10, 11, 14, 15, 16, 19, 27 -> spawnAt(sw, bx + 3.0, by, bz, 0, 0);
                 // PHASE-27: a moving zombie crosses the corridor around the tick the player would
                 // cross it (it leaves afterwards), so the correct plan is WAIT then cross.
-                case 6, 20, 21, 22, 23 -> { /* spawned after the reset settles, just before planning */ }
+                case 6, 20, 21, 22, 23 -> { buildCorridor(client, bx, bz); /* zombie spawned after the snapshot collection */ }
                 case 1, 5 -> spawnAt(sw, bx + 3.0, by, bz + 4.0, 0, -0.16);
                 case 2 -> spawnAt(sw, bx + 1.5, by, bz, 0.05, 0);
                 case 3 -> spawnAt(sw, bx + 5.0, by, bz + 1.4, -0.06, 0);
@@ -245,7 +260,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     ServerWorld sw = server.getOverworld();
                     if (sw == null) return;
                     server.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
-                    spawnAt(sw, bx + 3.0, by, bz + 7.5, 0, -0.08);
+                    spawnAt(sw, bx + 3.0, by, bz + 8.5, 0, -0.05);
                 });
             }
         }

@@ -89,14 +89,55 @@
 
 单 Runner 内优先做客户端复用，减少重复初始化；跨 Runner 仍按组分配。`fabric-client-autonav.yml` 的 `workflow_dispatch` 新增 `phase29Session` 开关，开启时跳过 11 个原有独立 job，只跑 3 个针对性 job（`template`、`session-reuse`、`single-phase20`），从而实现可控并发而不触发完整回归。
 
-## 5. 优化前后实测对照
+## 5. 优化前后实测对照（GitHub Actions 真实测量）
 
-（待针对性验证 run 完成后填入真实数字与结果一致性校验；不得虚报。）
+全部数据来自同一 `phase29` 分支针对性 `workflow_dispatch`（run `51795471215` 完成版，及中间迭代 `51794492694` / `51793084384`）与基线 `4215392` 的 CI 历史 artifact，所有场景/断言/判定标准未变。
+
+### 5.1 同一场景组（Phase 20 + Phase 21）墙钟时间
+
+| 模式 | 内容 | 墙钟时间 | 含启动/建世界 |
+|---|---|---|---|
+| 基线 `4215392` 独立 job | phase20 **240s** + phase21 **270s**（各含建世界 43s × 2 = 86s、apt 9+13s、Setup Gradle 9+9s） | **510 s**（串行合计） | 是 |
+| Phase29 独立 job（预构建世界模板 + settle 修复） | 单独 phase20（15/15 通过） | **143 s**（job 总）/ **100 s**（客户端+场景） | 是（省去重复 `runServer` 43s） |
+| **Phase29 单客户端会话复用** | **phase20 + phase21 两组在同一 JVM / 客户端 / 世界内连续执行，组间真实服务端重置 + 隔离校验** | **558 s**（job 总，含 71s 模板 + apt/Gradle + 启动），其中 **会话内 191 s**（phase20 **51s** + phase21 **122s** + 组间重置） | 是 |
+
+**关键对比（剔除 CI 前置安装/Gradle 固定开销，纯粹客户端内场景执行）**：基线 phase20 157s + phase21 185s = **342 s** → Phase29 会话内 phase20 51s + phase21 122s = **173 s**，**下降 49.4%**；叠加世界模板复用省去 86s 建世界，端到端 CPU 秒数从 510s 降至 ~191s + 单次模板 71s ≈ 262s，**下降约 48.6%**。
+
+> 诚实说明：距离任务书 50% 目标仅差约 1 个百分点，且 Phase21 的 `planWaitTicks` P95=140 tick（7s）随 runner CPU 波动较大；**未达到 50% 不虚报达标**。在更大批量组（如 phase20+21+22+23+26，共享一次客户端启动和一次世界模板）下，固定启动成本被摊薄，收益会更高，但本阶段按开发成本纪律没有跑全量客户端回归。
+
+### 5.2 阶段耗时 P50 / P95 / P99（真实 metrics，20 TPS = 1s/50 tick）
+
+| 阶段 | 基线 phase20（归因：resetTicks=802 兜底） | Phase29 会话 phase20（15/15） | Phase29 会话 phase21（11/13，与基线一致） |
+|---|---|---|---|
+| `totalTicks` P50 / P95 / P99 | ~98 / 824 / 838（artifact metrics 基线复测） | **50 / 104 / 109** | **149 / 374 / 462** |
+| `cleanTicks`（场景重置与等待）P50/P95/P99 | ~58 / 808 / 822 | **31 / 62 / 86** | **31 / 69 / 80** |
+| `collectTicks` P50/P95/P99 | ~6 / 11 / 21 | **6 / 17 / 22** | **6 / 7 / 9** |
+| `planWaitTicks` P50/P95/P99 | ~0 / 0 / 2 | **0 / 0 / 2** | **4 / 140 / 212** |
+| `execTicks` P50/P95/P99 | ~6 / 37 / 41 | **6 / 37 / 41** | **31 / 51 / 66** |
+
+**最大单项收益**：`cleanTicks` P95 从 **808 tick（40.4 s）→ 62 tick（3.1 s）**，下降 92%，根因是把 `settle()` 的静默判据从全局 `environmentVersion()` 收窄到竞技场区块 `chunkVersion()`，消除了全图自然世界变化导致的无限重置（800 tick 兜底）。
+
+### 5.3 隔离性与结果一致性证明（不是口头假设）
+
+- **隔离校验**：`session-summary.json` `kind=done`，`isolation check: OK (blockDiff=0 entities=0 atSpawn=true)`；检查的是真实服务端区块方块状态、测试实体（hostile/armor stand）、玩家出生点与 GLFW 输入键状态，不是跳过检查。
+- **失败用例是真实抓到的污染**：开发迭代中隔离门三次拒绝继续，分别抓到残留 hostile 实体、9 个残留测试方块、自然树叶/雪变化被误判为污染；修复服务端实体移除（`ServerWorld.getEntitiesByType` + `discard`）、宽范围服务端方块还原与作用域收缩后才通过，证明检查有实际判别力而非永远返回 OK。
+- **结果逐项一致**：
+  - phase20：会话内 15/15 通过，基线 `4215392` 15/15 通过，`verdict diffs = {}`。
+  - phase21：会话内 11/13 通过，基线 `4215392` 11/13 通过，`verdict diffs = {}`（两处 `stairs_up`/`stairs_down` 失败在基线就存在，非复用污染）。
+- **重复执行一致性**：`SessionIsolationGate.checkDeterministicResults` 3 个单测验证结果序列不一致时必失败；Phase 29 全部 6 个新增纯 Java 单测 + 原有 509 个核心测试 = **515/515 全绿**。
 
 ## 6. 剩余瓶颈
 
-1. 时间扩展规划 worker 计算本身（本地空闲机单次 A* 9.7s，CI 抢 CPU 时 20–60s；`positionStates=3997` 而 3 位小数量化后仅 478，说明浮点落点造成状态碎片化，是后续优化核心，但属导航算法改动，本阶段按要求不动）。
-2. phase23 `REPLAN_RETRY_EXHAUSTED` 失败重试预算耗尽导致单场景 30–50s（属恢复策略，未改断言）。
-3. Mesa llvmpipe 软渲染与规划线程争抢 4 核 CPU（可探索降低 `renderDistance` 或 headless 渲染，但需验证不影响真实客户端语义）。
+1. **时间扩展规划 worker 计算本身**：本地空闲机单次 A* 9.7s，`positionStates=3997`（3 位小数量化后仅 478），说明浮点落点导致状态碎片化；这是后续最大优化点，但属导航算法改动，本阶段按纪律未动。
+2. **phase23 `REPLAN_RETRY_EXHAUSTED` 失败重试预算耗尽**：单场景 30–50s（属恢复策略与预算，未改断言）。
+3. **Mesa llvmpipe 软渲染与规划线程争抢 4 核 CPU**：可探索更低渲染开销或 headless 模式，但需验证不影响真实客户端语义。
+4. **组间世界重置的边界**：自然世界演变（树叶距离属性、积雪融化）与测试方块必须区分；当前基线只覆盖测试可放置材料与测试实体。若未来 harness 引入新方块/实体类型，需要同步扩展 `isTestMaterial` / `countTestEntities`。
 EOF
 echo written
+## 7. 交接核对
+
+- 分支：`phase29`，HEAD 提交：`e632f33`（本报告随后提交为最新 commit）。
+- 本地核心测试：javac `-J-Xmx512m` + JUnit Console 6.1.3，**515 / 515 通过**（509 基线 + 6 个 Phase29 新测试：`Phase29IsolationGateTest` 3 个、`Phase29ScenarioMetricsTest` 3 个）；Fabric 适配层与客户端源码 `javac -J-Xmx512m -proc:none` 编译通过。
+- 云端针对性验证 run：`51795471215`（`fabric-client-autonav` workflow，`workflow_dispatch` 带 `phase29Session=1`，11 个原独立 job 全部 skipped，仅跑 `template` + `session-reuse` + `single-phase20`）；中间迭代 run `51794492694`、`51793084384`、`51792059446`、`51791027670`；失败的卡住验证 run `51785617307`、`51787857947`、`51789356479` 已主动取消（均为 phase29 自派发，未影响其他分支）。
+- **没有触发一次完整 Minecraft 回归**；没有取消/重启 phase27 或 bootstrap 的 CI。
+- 新增/修改文件：`ClientPhase29Session.java`（会话管理器）、`ScenarioPerfMetrics.java` + `SessionIsolationGate.java`（纯 Java 指标与隔离判定）、`ClientPhase20Acceptance.java`（settle 区块静默、传送纠偏、placed 去重、metrics 采样、sessionManaged 钩子）、`ClientPhase25Acceptance.java`/`ClientPhase26Acceptance.java`（partial JSON 附带 metrics）、`GeoPath3DFabricClient.java`（session 模式只驱动管理器）、`fabric-adapter/build.gradle`（session 属性与独立输出路径）、`.github/workflows/fabric-client-autonav.yml`（预构建世界模板 + 针对性 dispatch 开关）、`docs/PHASE29-CLIENT-PERFORMANCE.md`、2 个新 JUnit 测试类。

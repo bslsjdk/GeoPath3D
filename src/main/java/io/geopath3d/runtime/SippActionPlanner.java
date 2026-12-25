@@ -50,6 +50,55 @@ public final class SippActionPlanner {
     public record Result(Path path, long arrivalTick, boolean success, String reason, int expanded,
                          int generated, int safeIntervals, int waitTransitions) {}
 
+    /**
+     * PHASE-31: SIPP state-space diagnostics (audit only; never changes search decisions).
+     * Counters separate genuine state differences (position, safe interval, arrival tick) from
+     * floating-point duplicates of the same physical rest position.
+     */
+    public record Diagnostics(
+            int expandedStates, int generatedStates, int uniquePositionStates, int uniqueIntervals,
+            int duplicateStates, int reopenedStates, int queuePushes, int queuePops, int stalePops,
+            int dominatedStates, int dynamicChecks, int waitTransitions, int positionStates,
+            int distinctTicks, int quantizedPositions1e9, int duplicateStates1e9,
+            int quantizedPositions1e3, int duplicateStates1e3,
+            int safeIntervalComputations, long safeIntervalTicks, int intervalPositions,
+            double meanEndDeviation, double maxEndDeviation, int bestSize, int intervalCount) {
+        public String toJson() {
+            return "{\"expandedStates\":" + expandedStates
+                    + ",\"generatedStates\":" + generatedStates
+                    + ",\"uniquePositionStates\":" + uniquePositionStates
+                    + ",\"uniqueIntervals\":" + uniqueIntervals
+                    + ",\"duplicateStates\":" + duplicateStates
+                    + ",\"reopenedStates\":" + reopenedStates
+                    + ",\"queuePushes\":" + queuePushes
+                    + ",\"queuePops\":" + queuePops
+                    + ",\"stalePops\":" + stalePops
+                    + ",\"dominatedStates\":" + dominatedStates
+                    + ",\"dynamicChecks\":" + dynamicChecks
+                    + ",\"waitTransitions\":" + waitTransitions
+                    + ",\"positionStates\":" + positionStates
+                    + ",\"distinctTicks\":" + distinctTicks
+                    + ",\"quantizedPositions1e9\":" + quantizedPositions1e9
+                    + ",\"duplicateStates1e9\":" + duplicateStates1e9
+                    + ",\"quantizedPositions1e3\":" + quantizedPositions1e3
+                    + ",\"duplicateStates1e3\":" + duplicateStates1e3
+                    + ",\"safeIntervalComputations\":" + safeIntervalComputations
+                    + ",\"safeIntervalTicks\":" + safeIntervalTicks
+                    + ",\"intervalPositions\":" + intervalPositions
+                    + ",\"meanEndDeviation\":" + meanEndDeviation
+                    + ",\"maxEndDeviation\":" + maxEndDeviation
+                    + ",\"bestSize\":" + bestSize
+                    + ",\"intervalCount\":" + intervalCount + "}";
+        }
+    }
+
+    public record StateEntry(Vector3 pos, int interval, long tick, double g) {}
+
+    private volatile Diagnostics lastDiagnostics = new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private volatile List<StateEntry> lastStates = List.of();
+    public Diagnostics diagnostics() { return lastDiagnostics; }
+    public List<StateEntry> lastStates() { return lastStates; }
+
     private static final class Key {
         final Vector3 pos; final int interval;
         Key(Vector3 p, int i) { this.pos = p; this.interval = i; }
@@ -83,6 +132,25 @@ public final class SippActionPlanner {
 
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        audit.reset();
+        try {
+            return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
+        } finally {
+            lastDiagnostics = audit.finish();
+            if (audit.best != null && audit.intervals != null) {
+                List<StateEntry> snap = new ArrayList<>(audit.best.size());
+                for (Map.Entry<Key, Double> e : audit.best.entrySet()) {
+                    Node n = audit.nodes.get(e.getKey());
+                    long tick = n == null ? -1 : n.tick;
+                    snap.add(new StateEntry(e.getKey().pos, e.getKey().interval, tick, e.getValue()));
+                }
+                lastStates = snap;
+            } else lastStates = List.of();
+        }
+    }
+
+    private Result planInternal(Vector3 start, Vector3 goal, long startTick,
+                                List<DynamicObstacle> obstacles, long predictionWindowEnd) {
         if (start == null || goal == null || obstacles == null)
             return new Result(null, -1, false, "arguments required", 0, 0, 0, 0);
         support = new SupportModel(world, world.defaultPolicy());
@@ -103,11 +171,14 @@ public final class SippActionPlanner {
         best.put(s0.key, 0.0);
         int expanded = 0, generated = 0, waitTransitions = 0, intervalCount = startIntervals.size();
         Node goalNode = null;
+        audit.best = best; audit.intervals = intervals; audit.nodes = new HashMap<>();
 
         while (!open.isEmpty() && expanded < cfg.maxExpansions()) {
             Node cur = open.poll();
-            if (cur.g > best.getOrDefault(cur.key, Double.POSITIVE_INFINITY) + 1e-12) continue;
+            audit.pops++;
+            if (cur.g > best.getOrDefault(cur.key, Double.POSITIVE_INFINITY) + 1e-12) { audit.stalePops++; continue; }
             expanded++;
+            audit.expanded = expanded;
             if (cur.key.pos.distance(goal) <= 0.35 && Math.abs(cur.key.pos.y() - goal.y()) <= 0.35) {
                 goalNode = cur;
                 break;
@@ -121,10 +192,14 @@ public final class SippActionPlanner {
                     double ng = cur.g + (t - cur.tick);
                     Key nk = new Key(cur.key.pos, cur.key.interval);
                     Node n = new Node(nk, t, ng, cur, null, (int) (t - cur.tick));
+                    audit.generated++;
                     if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
+                        if (best.containsKey(nk)) audit.reopened++;
                         best.put(nk, ng);
+                        audit.nodes.put(nk, n);
                         open.add(n);
-                    }
+                        audit.pushes++;
+                    } else audit.dominated++;
                 }
             }
             // action edges from the current rest position
@@ -136,11 +211,14 @@ public final class SippActionPlanner {
                                 cur.key.pos.z() + dz);
                         MoveCheck mc = checker.check(cur.key.pos, target);
                         generated++;
+                        audit.generated++;
                         if (!mc.allowed() || mc.action() == null) continue;
                         Action action = mc.action();
+                        double dev = action.end().distance(target);
+                        audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
                         if (!support.isSupported(profile, action.end())) continue;
                         List<long[]> tgtIntervals = intervals.computeIfAbsent(action.end(),
-                                p -> safeIntervals(p, startTick, predictionWindowEnd, obstacles));
+                                p -> { audit.intervalComputations++; audit.intervalTicks += Math.max(0, predictionWindowEnd - startTick + 1); return safeIntervals(p, startTick, predictionWindowEnd, obstacles); });
                         intervalCount += 0; // already counted on first creation below
                         // earliest feasible departure inside the current safe interval:
                         long earliest = cur.tick;
@@ -150,6 +228,7 @@ public final class SippActionPlanner {
                             if (dep < cur.tick) continue;
                             // wait at source from cur.tick to dep must be safe (inside the safe interval)
                             if (dep > curInterval[1]) break;
+                            audit.dynChecks++;
                             String dyn = validateDynamic(action, dep, obstacles, predictionWindowEnd);
                             if (dyn != null) continue;
                             long arr = dep + action.ticks();
@@ -159,17 +238,23 @@ public final class SippActionPlanner {
                             double ng = cur.g + (dep - cur.tick) + action.ticks();
                             Key nk = new Key(action.end(), idx);
                             if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
+                                if (best.containsKey(nk)) audit.reopened++;
                                 best.put(nk, ng);
-                                open.add(new Node(nk, arr, ng, cur, action, (int) (dep - cur.tick)));
-                            }
+                                Node nn = new Node(nk, arr, ng, cur, action, (int) (dep - cur.tick));
+                                audit.nodes.put(nk, nn);
+                                open.add(nn);
+                                audit.pushes++;
+                            } else audit.dominated++;
                             break;
                         }
                     }
                 }
         }
+        int actualIntervalCount = 0;
+        for (List<long[]> l : intervals.values()) actualIntervalCount += l.size();
         if (goalNode == null)
             return new Result(null, -1, false, "no SIPP path within budget", expanded, generated,
-                    intervalCount, waitTransitions);
+                    actualIntervalCount, waitTransitions);
         List<PathSegment> segs = new ArrayList<>();
         List<Vector3> pts = new ArrayList<>();
         Node n = goalNode;
@@ -185,9 +270,9 @@ public final class SippActionPlanner {
         var vr = new PathValidator(world).validate(p);
         if (!vr.valid())
             return new Result(null, -1, false, "reconstructed path failed static validation",
-                    expanded, generated, intervalCount, waitTransitions);
+                    expanded, generated, actualIntervalCount, waitTransitions);
         return new Result(p.withValidation(vr), goalNode.tick, true, null, expanded, generated,
-                intervalCount, waitTransitions);
+                actualIntervalCount, waitTransitions);
     }
 
     private static int intervalIndex(List<long[]> intervals, long t) {
@@ -240,6 +325,12 @@ public final class SippActionPlanner {
                 new Vector3(b.maxX() + err, b.maxY() + err, b.maxZ() + err));
     }
 
+    /** PHASE-31: read-only wrapper for differential tests (same check the search uses). */
+    public boolean dynamicSafe(Action action, long startTick, List<DynamicObstacle> obstacles,
+                               long predictionWindowEnd) {
+        return validateDynamic(action, startTick, obstacles, predictionWindowEnd) == null;
+    }
+
     private String validateDynamic(Action action, long startTick, List<DynamicObstacle> obstacles,
                                    long predictionWindowEnd) {
         var samples = action.trajectory().samples();
@@ -288,5 +379,63 @@ public final class SippActionPlanner {
             }
         }
         return null;
+    }
+
+    // ------------------------------------------------------------------------------------
+    // PHASE-31: audit-only accumulator (never consulted by the search).
+    // ------------------------------------------------------------------------------------
+    private final P31Audit audit = new P31Audit();
+
+    private static final class P31Audit {
+        int expanded, generated, pushes, pops, reopened, dominated, stalePops, devCount;
+        int intervalComputations;
+        long intervalTicks;
+        double devSum, devMax;
+        Map<Key, Double> best;
+        Map<Vector3, List<long[]>> intervals;
+        Map<Key, Node> nodes;
+
+        void reset() {
+            expanded = generated = pushes = pops = reopened = dominated = stalePops = devCount = 0;
+            intervalComputations = 0; intervalTicks = 0; devSum = devMax = 0; dynChecks = 0;
+            best = null; intervals = null; nodes = null;
+        }
+
+        Diagnostics finish() {
+            if (best == null || intervals == null)
+                return new Diagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            Map<String, Integer> q9 = new HashMap<>();
+            Map<String, Integer> q3 = new HashMap<>();
+            Map<String, Integer> q9Interval = new HashMap<>();
+            Map<String, Integer> q3Interval = new HashMap<>();
+            java.util.Set<Long> ticks = new java.util.HashSet<>();
+            java.util.Set<Vector3> exactPos = new java.util.HashSet<>();
+            for (Map.Entry<Key, Double> e : best.entrySet()) {
+                Key k = e.getKey();
+                Node n = nodes.get(k);
+                exactPos.add(k.pos);
+                if (n != null) ticks.add(n.tick);
+                String p9 = Math.round(k.pos.x() * 1e9) + "," + Math.round(k.pos.y() * 1e9) + "," + Math.round(k.pos.z() * 1e9);
+                String p3 = Math.round(k.pos.x() * 1e3) + "," + Math.round(k.pos.y() * 1e3) + "," + Math.round(k.pos.z() * 1e3);
+                q9.merge(p9, 1, Integer::sum);
+                q3.merge(p3, 1, Integer::sum);
+                q9Interval.merge(p9 + "#" + k.interval, 1, Integer::sum);
+                q3Interval.merge(p3 + "#" + k.interval, 1, Integer::sum);
+            }
+            int dup9 = 0, dup3 = 0, dup9i = 0, dup3i = 0;
+            for (int c : q9.values()) dup9 += c - 1;
+            for (int c : q3.values()) dup3 += c - 1;
+            for (int c : q9Interval.values()) dup9i += c - 1;
+            for (int c : q3Interval.values()) dup3i += c - 1;
+            int totalIntervals = 0;
+            for (List<long[]> l : intervals.values()) totalIntervals += l.size();
+            return new Diagnostics(expanded, generated, exactPos.size(), totalIntervals, dup9i, reopened, pushes, pops,
+                    stalePops, dominated, dynChecks, 0, best.size(),
+                    ticks.size(), q9.size(), dup9, q3.size(), dup3, intervalComputations, intervalTicks,
+                    intervals.size(), devCount == 0 ? 0 : devSum / devCount, devMax, best.size(), totalIntervals);
+        }
+
+        int dynamicChecks() { return dynChecks; }
+        int dynChecks;
     }
 }

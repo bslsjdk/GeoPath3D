@@ -71,6 +71,15 @@ tasks.register('benchmarkPhase26', JavaExec) {
     jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
 }
 
+tasks.register('benchmarkPhase31', JavaExec) {
+    group = 'verification'
+    description = 'Run PHASE-31 SIPP benchmark: reference vs compact (ordinary/large/dense/long-window).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Phase31SippBenchmark'
+    args = ['reports/benchmark/phase31']
+    jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
+}
+
 tasks.register('benchmarkPhase25', JavaExec) {
     group = 'verification'
     description = 'Run PHASE-25 dynamic planning benchmark (5 warmup + 30 measured per entity count).'

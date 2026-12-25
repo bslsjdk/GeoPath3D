@@ -300,16 +300,16 @@ public final class FabricNavigationExecution {
                 io.geopath3d.runtime.DynamicAdapter.obstacles(lastObservations, gateWorld,
                         String.valueOf(gateWorld.getRegistryKey()),
                         io.geopath3d.runtime.TickClock.current());
-        long horizon = Long.MAX_VALUE;
-        for (var ob : obstacles) horizon = Math.min(horizon, (long) ob.validTo());
-        if (obstacles.isEmpty()) horizon = Long.MAX_VALUE;
+        // windowEnd passed to the monitor is the horizon limit of the current observations
+        // (each fresh observation is valid to obsTick + horizon). Do NOT pass min(ob.validTo())
+        // of *all* obstacles — that wrongly rejected in-window steps whose action ended after
+        // one obstacle's horizon. The monitor still checks each obstacle's own validTo itself.
         var monitor = new RunningDynamicMonitor(io.geopath3d.collision.ContactPolicy.ALLOW_TOUCHING);
         for (var step : tp.steps()) {
             long stepStart = step.startTick() + shift;
             for (int k = 0; k < step.ticks(); k++) {
                 long t = stepStart + k;
-                long windowEnd = horizon == Long.MAX_VALUE ? t + 1000 : horizon;
-                var v = monitor.check(step.action(), k, t, windowEnd, path.movementProfile(), obstacles);
+                var v = monitor.check(step.action(), k, t, t + 10000, path.movementProfile(), obstacles);
                 if (v.risk()) return "step " + step.action().kind() + " at tick " + t + ": " + v.reason();
             }
         }

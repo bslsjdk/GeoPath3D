@@ -59,6 +59,9 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
 
     private final java.util.concurrent.ConcurrentLinkedQueue<ZombieEntity> spawned =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.Map<ZombieEntity, double[]> p27ZombieOrigin = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<ZombieEntity, Long> p27ZombieT0 = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<ZombieEntity, double[]> p27ZombieVel = new java.util.concurrent.ConcurrentHashMap<>();
     private int p27ExecTicks, p27PlanAttempts;
     private int p27EpBefore, p27ResBefore, p27FailBefore;
     private int p27ObservedNow, p27MaxObserved;
@@ -136,7 +139,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
 
     private void resetScenarioCounters() {
         p27ExecTicks = 0; p27PlanAttempts = 0;
-        if (service != null) service.setDynamicMaxExpansions(3500);
+        if (service != null) service.setDynamicMaxExpansions(6000);
         p27ObservedNow = 0; p27MaxObserved = 0;
         p27RevisionStart = DynamicRevision.current();
         p27RevisionNow = p27RevisionStart;
@@ -235,6 +238,9 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         sw.spawnEntity(zombie);
         zombie.setVelocity(new Vec3d(vx, 0, vz));
         spawned.add(zombie);
+        p27ZombieOrigin.put(zombie, new double[]{x, z, y});
+        p27ZombieT0.put(zombie, sw.getTime());
+        p27ZombieVel.put(zombie, new double[]{vx, vz});
         FabricServerSampler.track(zombie, 1L);
         p27ZombieVx = vx; p27ZombieVz = vz;
     }
@@ -245,55 +251,42 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         server.execute(() -> {
             for (ZombieEntity z : spawned) {
                 if (z.isRemoved() || !z.isAlive()) continue;
-                if (p27ZombieVx != 0 || p27ZombieVz != 0) {
-                    // PHASE-27: deterministic constant-velocity motion. Moving by exactly v each
-                    // server tick with the synced velocity gives the client exact linear motion
-                    // (CONSTANT_VELOCITY); move(SELF,...) applies living-entity friction and the
-                    // client would see a bounded-acceleration flicker the CCD cannot use.
-                    double nx = z.getX() + p27ZombieVx;
-                    double nz = z.getZ() + p27ZombieVz;
-                    z.refreshPositionAndAngles(nx, z.getY(), nz, z.getYaw(), 0f);
-                    z.setVelocity(new Vec3d(p27ZombieVx, 0, p27ZombieVz));
-                    z.velocityModified = true;
+                double[] vel = p27ZombieVel.get(z);
+                double[] origin = p27ZombieOrigin.get(z);
+                Long t0 = p27ZombieT0.get(z);
+                if (vel == null || origin == null || t0 == null) continue;
+                if (vel[0] == 0 && vel[1] == 0) {
+                    z.setVelocity(Vec3d.ZERO);
+                    continue;
                 }
+                long now = z.getWorld().getTime();
+                double dt = now - t0;
+                double nx = origin[0] + vel[0] * dt;
+                double nz = origin[1] + vel[1] * dt;
+                z.refreshPositionAndAngles(nx, origin[2], nz, z.getYaw(), 0f);
+                z.setVelocity(new Vec3d(vel[0], 0, vel[1]));
+                z.velocityModified = true;
             }
         });
     }
 
-    @Override
-    protected void collect(MinecraftClient client, ClientPlayerEntity player) {
-        boolean done = collection.collectSlice(512);
-        if (!done) {
-            if (collection.inconsistency() != null) beginPlan(client, player);
-            return;
-        }
-        // PHASE-27: spawn the scenario zombies AFTER the snapshot collection so their motion is
-        // deterministic from the first observed tick; wait for 4 observed samples so the tracker
-        // has real history (CONSTANT_VELOCITY) before planning.
-        if (!p27Spawned) {
-            p27Spawned = true;
-            spawnScenarioZombies(client);
-        }
-        if (scenario != 13) {
-            io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(
-                    centerX - 8, centerY - 6, centerZ - 8, centerX + 12, centerY + 8, centerZ + 8);
-            var res = observationSource.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
-            if (res.usableForPlanning() && !res.observations().isEmpty()) {
-                p27MaxObserved = Math.max(p27MaxObserved, res.observations().size());
-                for (var o : res.observations()) p27DistinctEntityIds.add(o.entityId());
-                p27ObsTickCounter++;
+    /** Applies a new velocity anchored at the current position and server tick (continuous). */
+    private void applyVelocityChange(MinecraftClient client, double vx, double vz) {
+        p27ZombieVx = vx;
+        p27ZombieVz = vz;
+        if (client.getServer() == null) return;
+        var server = client.getServer();
+        server.execute(() -> {
+            for (ZombieEntity z : spawned) {
+                if (z.isRemoved() || !z.isAlive()) continue;
+                p27ZombieOrigin.put(z, new double[]{z.getX(), z.getZ(), z.getY()});
+                p27ZombieT0.put(z, z.getWorld().getTime());
+                p27ZombieVel.put(z, new double[]{vx, vz});
+                z.setVelocity(new Vec3d(vx, 0, vz));
             }
-            if (p27ObsTickCounter < 4) return;
-        }
-        phase = 4;
-        submitPlan(client);
+        });
     }
 
-    /**
-     * PHASE-27: re-plan using the EXISTING static snapshot (re-collecting the whole snapshot
-     * on every retry cost 30-80 ticks of wall time and pushed execution far past planStartTick).
-     * Only dynamic entities are re-observed inside submitDynamic.
-     */
     private void replanDynamicNow(MinecraftClient client) {
         if (collection == null || client.player == null) { beginPlan(client, client.player); return; }
         startPlayer = FabricPlayerStateAdapter.capture(client.player);
@@ -332,6 +325,9 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                             DynamicRevision.current());
                     event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
                     var planObs = service.lastDynamicObservations();
+                    StringBuilder unk = new StringBuilder();
+                    for (var o : planObs) if ("UNKNOWN".equals(o.model())) unk.append(o.entityType()).append(':').append(o.unknownReason()).append(';');
+                    if (unk.length() > 0) event("UNKNOWN obs reasons: " + unk);
                     p27MaxObserved = Math.max(p27MaxObserved, planObs.size());
                     for (var o : planObs) p27DistinctEntityIds.add(o.entityId());
                     if (accepted.status() == io.geopath3d.runtime.NavigationCoordinator.Status.REJECTED
@@ -435,17 +431,17 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
 
     private void tickScenarioDynamics(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         switch (scenario) {
-            case 1, 5 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; p27ZombieVz = -0.18; } }
-            case 2 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; p27ZombieVx = 0.06; } }
-            case 3 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; p27ZombieVx = -0.08; } }
-            case 4 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; p27ZombieVz = 0.25; } }
+            case 1, 5 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; applyVelocityChange(client, p27ZombieVx, -0.18); } }
+            case 2 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; applyVelocityChange(client, 0.06, p27ZombieVz); } }
+            case 3 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; applyVelocityChange(client, -0.08, p27ZombieVz); } }
+            case 4 -> { if (!p27Injected1 && p27ExecTicks >= 2) { p27Injected1 = true; applyVelocityChange(client, p27ZombieVx, 0.25); } }
             case 10 -> {
-                if (!p27Injected1 && p27ExecTicks >= 3) { p27Injected1 = true; p27ZombieVx = 0.15; }
-                if (!p27Injected2 && p27ExecTicks >= 30) { p27Injected2 = true; p27ZombieVx = -0.15; p27ZombieVz = 0.1; }
+                if (!p27Injected1 && p27ExecTicks >= 3) { p27Injected1 = true; applyVelocityChange(client, 0.15, p27ZombieVz); }
+                if (!p27Injected2 && p27ExecTicks >= 30) { p27Injected2 = true; applyVelocityChange(client, -0.15, 0.1); }
             }
             case 11 -> {
-                if (!p27Injected1 && p27ExecTicks >= 3) { p27Injected1 = true; p27ZombieVz = -0.05; }
-                if (!p27Injected2 && p27ExecTicks >= 25) { p27Injected2 = true; p27ZombieVz = -0.4; }
+                if (!p27Injected1 && p27ExecTicks >= 3) { p27Injected1 = true; applyVelocityChange(client, p27ZombieVx, -0.05); }
+                if (!p27Injected2 && p27ExecTicks >= 25) { p27Injected2 = true; applyVelocityChange(client, p27ZombieVx, -0.4); }
             }
             case 12 -> {
                 if (!p27Injected1 && p27ExecTicks >= 8) {
@@ -481,6 +477,8 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                         for (ZombieEntity z : spawned) {
                             if (!z.isRemoved()) {
                                 z.refreshPositionAndAngles(arenaBaseX + 2.5, arenaBaseY, arenaBaseZ + 0.5, 0f, 0f);
+                                p27ZombieOrigin.put(z, new double[]{arenaBaseX + 2.5, arenaBaseZ + 0.5, arenaBaseY});
+                                p27ZombieT0.put(z, z.getWorld().getTime());
                                 z.velocityModified = true;
                             }
                         }
@@ -489,8 +487,8 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             }
             // PHASE-27 new scenarios
             case 21 -> { // direction change during WAIT
-                if (!p27Injected1 && p27Waited && p27ExecTicks >= 4) { p27Injected1 = true; p27ZombieVz = 0.18; }
-                if (!p27Injected2 && p27Injected1 && p27ExecTicks >= 10) { p27Injected2 = true; p27ZombieVx = 0.15; }
+                if (!p27Injected1 && p27Waited && p27ExecTicks >= 4) { p27Injected1 = true; applyVelocityChange(client, p27ZombieVx, 0.18); }
+                if (!p27Injected2 && p27Injected1 && p27ExecTicks >= 10) { p27Injected2 = true; applyVelocityChange(client, 0.15, p27ZombieVz); }
             }
             case 22 -> { // entity disappears during WAIT
                 if (!p27Injected1 && p27Waited) {
@@ -509,6 +507,8 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                         for (ZombieEntity z : spawned) {
                             if (!z.isRemoved()) {
                                 z.refreshPositionAndAngles(arenaBaseX + 2.5, arenaBaseY, arenaBaseZ + 0.5, 0f, 0f);
+                                p27ZombieOrigin.put(z, new double[]{arenaBaseX + 2.5, arenaBaseZ + 0.5, arenaBaseY});
+                                p27ZombieT0.put(z, z.getWorld().getTime());
                                 z.velocityModified = true;
                             }
                         }

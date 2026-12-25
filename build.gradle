@@ -100,6 +100,18 @@ tasks.register('benchmark', JavaExec) {
 
 test {
     useJUnitPlatform()
+    // PHASE-28 incremental test selection: -PselectedTests=FQCN1,FQCN2 runs only the
+    // classes chosen by tools/test_selector.py (standard Gradle test task + JUnit Platform,
+    // no test configuration or assertion changes). Unset -> full suite as before.
+    def sel = findProperty('selectedTests')
+    if (sel != null && sel.toString().trim()) {
+        def cls = sel.toString().split(',').collect { it.trim() }.findAll { it }
+        filter {
+            cls.each { c -> includeTestsMatching("${c}") }
+            // nested classes inside a selected test class are part of that class
+            cls.each { c -> includeTestsMatching("${c}.*") }
+        }
+    }
     testLogging {
         events 'failed', 'skipped'
         exceptionFormat 'full'

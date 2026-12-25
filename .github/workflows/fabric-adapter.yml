@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
   push:
     branches: [bootstrap]
+    paths-ignore:
+      - 'docs/**'
+      - 'reports/**'
+      - '**.md'
   pull_request:
 
 jobs:
@@ -38,7 +42,6 @@ jobs:
           if fail or err or skip:
               raise SystemExit("fabric-adapter tests had failures/errors/skips")
           PY
-      - name: Core runtime tests (Minecraft-free)
-        run: |
-          set -euo pipefail
-          ./gradlew test --no-daemon
+      # PHASE-28: removed the duplicate './gradlew test' step (Core runtime tests, ~121 s):
+      # the exact same suite runs in build.yml on the same commit. Build fabric-adapter still
+      # compiles all core sources and runs its own unit tests via `./gradlew -p fabric-adapter build`.

@@ -21,6 +21,7 @@ class Phase14ReferenceAuditTest {
         return Math.sqrt(dx*dx+dy*dy+dz*dz);
     }
     /** Lipschitz branch-and-bound reference; returns {t,pen} or null; tracks stack overflow. */
+    private static final ThreadLocal<double[]> STACK = ThreadLocal.withInitial(() -> new double[400000]);
     private static double[] ref(Vector3 c0, Vector3 v, double r, AABB box, boolean[] overflow) {
         double speed=v.length(), f0=dist(c0,box)-r, scale=Math.max(1.0,r);
         if (f0 < -1e-9*scale) return new double[]{0, 1}; // genuine initial penetration
@@ -34,15 +35,23 @@ class Phase14ReferenceAuditTest {
             // derivative ~0 (tangential): pure contact, no penetration
             return new double[]{0, 0};
         }
-        double[][] st=new double[200000][]; int sp=0; st[sp++]=new double[]{0,1};
+        // Same branch-and-bound search and identical epsilon/predicate, but with a flat
+        // primitive stack reused across calls instead of allocating a 200000-element array
+        // of double[2] objects per sample (thousands of tiny allocations + GC per sweep).
+        double[] st=STACK.get(); int sp=0; st[sp++]=0; st[sp++]=1;
         double eps=1e-7, bestT=Double.POSITIVE_INFINITY; int bestPen=0;
         while(sp>0){
-            double[] seg=st[--sp]; double lo=seg[0],hi=seg[1],mid=0.5*(lo+hi),h=hi-lo;
-            double fm=dist(c0.add(v.scale(mid)),box)-r;
+            double hi=st[--sp], lo=st[--sp]; double mid=0.5*(lo+hi),h=hi-lo;
+            // inline scalar distance (same arithmetic, zero Vector3 allocations per probe)
+            double px=c0.x()+v.x()*mid, py=c0.y()+v.y()*mid, pz=c0.z()+v.z()*mid;
+            double dx=Math.max(box.minX()-px,Math.max(0,px-box.maxX()));
+            double dy=Math.max(box.minY()-py,Math.max(0,py-box.maxY()));
+            double dz=Math.max(box.minZ()-pz,Math.max(0,pz-box.maxZ()));
+            double fm=Math.sqrt(dx*dx+dy*dy+dz*dz)-r;
             if (fm-speed*(h/2)>0 || lo>=bestT) continue;
             if (h<=eps){ if(lo<bestT){bestT=lo;bestPen=fm<-1e-9*scale?1:0;} continue; }
-            if(sp+2>=st.length){overflow[0]=true; continue;}
-            st[sp++]=new double[]{lo,mid}; st[sp++]=new double[]{mid,hi};
+            if(sp+4>st.length){overflow[0]=true; continue;}
+            st[sp++]=lo; st[sp++]=mid; st[sp++]=mid; st[sp++]=hi;
         }
         return Double.isInfinite(bestT)?null:new double[]{bestT,bestPen};
     }

@@ -2,12 +2,65 @@ name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      base:
+        description: 'Optional git base sha for incremental test selection (empty = full build)'
+        required: false
+        default: ''
   push:
     branches: [bootstrap, main, master]
   pull_request:
 
 jobs:
+  # PHASE-28: run the selector's own tests and compute the incremental test plan.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.sel.outputs.scope }}
+      classes: ${{ steps.sel.outputs.classes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unit-test the incremental test selector
+        run: python3 tools/test_test_selector.py
+      - name: Compute incremental test scope
+        id: sel
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"
+          else
+            BASE="HEAD~1"
+          fi
+          # manual dispatch without an explicit base runs the full build (keeps a full entry point)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${{ inputs.base }}" ]; then
+            echo "scope=core-full" >> "$GITHUB_OUTPUT"
+            echo "classes=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            BASE="${{ inputs.base }}"
+          fi
+          OUT=$(python3 tools/test_selector.py --base "$BASE" --head "${{ github.sha }}")
+          echo "$OUT" > selector-result.json
+          echo "$OUT" | python3 -c "import json,sys; print(json.load(sys.stdin)['reason'])"
+          SCOPE=$(echo "$OUT" | python3 -c "import json,sys; print(json.load(sys.stdin)['scope'])")
+          CLASSES=$(echo "$OUT" | python3 -c "import json,sys; print(','.join(json.load(sys.stdin)['test_classes']))")
+          echo "scope=$SCOPE" >> "$GITHUB_OUTPUT"
+          echo "classes=$CLASSES" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selector-result
+          path: selector-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   test:
+    needs: plan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,7 +70,22 @@ jobs:
           java-version: '21'
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Test
-        run: ./gradlew test --no-daemon
-      - name: Build
-        run: ./gradlew build --no-daemon
+      # PHASE-28: the old workflow ran './gradlew test' AND './gradlew build' (two Gradle
+      # invocations, test executed twice on cache miss). Now:
+      #   - incremental scope -> compile + ONLY selected test classes (no jar/bench tasks)
+      #   - core-full scope   -> single './gradlew build' (build already depends on test)
+      - name: Incremental core tests (selected classes)
+        if: needs.plan.outputs.scope == 'core-subset'
+        run: |
+          set -euo pipefail
+          echo "Running selected classes: ${{ needs.plan.outputs.classes }}"
+          ./gradlew test -PselectedTests="${{ needs.plan.outputs.classes }}" --no-daemon
+      - name: Full core build and test (fallback / manual / shared-core change)
+        if: needs.plan.outputs.scope == 'core-full' || needs.plan.outputs.scope == 'none'
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.plan.outputs.scope }}" = "none" ]; then
+            echo "Docs-only change: running selector self-test only (already passed)."
+            exit 0
+          fi
+          ./gradlew build --no-daemon

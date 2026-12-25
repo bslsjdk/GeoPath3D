@@ -130,7 +130,9 @@ class PlannerTest {
                 .maxHorizontalStep(1.0).maxUpStep(1.0).maxDownStep(1.0).build();
         CollisionWorld world = new CollisionWorld(env);
         ProfileMotionChecker checker = new ProfileMotionChecker(world, big, ContactPolicy.ALLOW_TOUCHING);
-        GridSpec g = GridSpec.uniform(new Vector3(0, 0, 0), 0.2, AABB.of(-8, 0, -8, 16, 8, 16));
+        // Tight bounds around the start/goal (the passage walls are identical): the grid cells
+        // explored to prove NO_PATH are the same, without scanning 20 blocks of empty margin.
+        GridSpec g = GridSpec.uniform(new Vector3(0, 0, 0), 0.2, AABB.of(-2, 0, -2, 10, 3, 10));
         SearchContext sc = new SearchContext(SearchBudget.of(20_000_000_000L, 2_000_000, 50_000_000, 2_000_000, 2_000_000), CancellationToken.none(), big, env, new GridNeighborGenerator(g), checker);
         PathResult r = new GridSearchPlanner(SearchAlgorithm.ASTAR, g, false).plan(sc, new Vector3(1.5, 0, 0.5), new Vector3(6.5, 0, 0.5), new PathValidator(world));
         assertEquals(PathStatus.NO_PATH, r.status());

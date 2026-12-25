@@ -362,8 +362,38 @@ public final class FabricRuntimeRecovery {
         // planning (same safety constraints); it never falls back to static-only planning.
         long submitNowTick = nowTickSupplier != null
                 ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
+        final Vector3 startFeet = start.feet();
         future = service.submitDynamic(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited(),
-                world, submitNowTick);
+                world, submitNowTick)
+                .thenCompose(res -> {
+                    // PHASE-33: the dynamic planner's action lattice is start-relative and each
+                    // action may stop slightly short/over its 1-block target. An off-grid
+                    // recovery start (the real player's rest position after braking) can leave
+                    // the requested goal outside the 0.35 arrival radius of every lattice node,
+                    // so the search exhausts its budget ("no time-expanded path within budget").
+                    // Retry once with the goal snapped to the current start's lattice (at most
+                    // 0.5 blocks from the requested goal); the normal path is unchanged.
+                    if (res == null || res.usable() || res.note() == null
+                            || !res.note().contains("no time-expanded path"))
+                        return CompletableFuture.completedFuture(res);
+                    // The lattice also drifts ~0.07 blocks per move toward the target (actions
+                    // stop a little past their 1-block target), so compensate by 0.25 blocks
+                    // along the direction back toward the start before snapping: the arrival
+                    // then stays within ~0.55 blocks of the requested goal.
+                    Vector3 dir = g.subtract(startFeet);
+                    double len = Math.sqrt(dir.x() * dir.x() + dir.z() * dir.z());
+                    double bx = len > 1e-6 ? g.x() - 0.25 * dir.x() / len : g.x();
+                    double bz = len > 1e-6 ? g.z() - 0.25 * dir.z() / len : g.z();
+                    Vector3 snapped = new Vector3(
+                            startFeet.x() + Math.rint(bx - startFeet.x()),
+                            startFeet.y() + Math.rint(g.y() - startFeet.y()),
+                            startFeet.z() + Math.rint(bz - startFeet.z()));
+                    if (snapped.distance(g) < 1e-6) return CompletableFuture.completedFuture(res);
+                    long now = nowTickSupplier != null
+                            ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
+                    return service.submitDynamic(svc, start, snapped, 0.5,
+                            io.geopath3d.planning.SearchBudget.unlimited(), world, now);
+                });
         future.thenAccept(res -> { if (epoch == GLOBAL_EPOCH.get()) planResult = res; });
         return new RecoverySession.PlanHandle() {
             @Override public boolean done() { return epoch == GLOBAL_EPOCH.get() && planResult != null; }

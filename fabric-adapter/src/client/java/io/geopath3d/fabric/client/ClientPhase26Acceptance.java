@@ -129,7 +129,8 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         }
         long v = source.environmentVersion();
         if (v != p26LastVersion) { p26LastVersion = v; p26QuietTicks = 0; } else p26QuietTicks++;
-        if (setupTicks < 12 || p26QuietTicks < 25) return;
+        // PHASE-33: longer global quiet window for the first scenario (fresh world startup).
+        if (setupTicks < 12 || p26QuietTicks < (scenario == 0 ? 80 : 25)) return;
         // PHASE-33: the scenario zombie is spawned after snapshot collection (see collect()),
         // so it never has to survive the (possibly long) chunk-loading quiet wait here; the
         // entity-observed wait moved to collect() where the zombie actually exists.

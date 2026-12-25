@@ -167,7 +167,8 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
         }
         long v = source.environmentVersion();
         if (v != p27LastVersion) { p27LastVersion = v; p27QuietTicks = 0; } else p27QuietTicks++;
-        if (setupTicks < 12 || p27QuietTicks < 25) return;
+        // PHASE-33: longer global quiet window for the first scenario (fresh world startup).
+        if (setupTicks < 12 || p27QuietTicks < (scenario == 0 ? 80 : 25)) return;
         // PHASE-27: wait-scenario zombies are spawned right before planning so the crossing
         // zombie is still ~4 blocks away at planStart and actually blocks the crossing window
         // (spawning at scenario start made it pass before planning began).

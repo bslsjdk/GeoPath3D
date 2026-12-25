@@ -129,7 +129,12 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
         }
         long v = source.environmentVersion();
         if (v != quietVersion) { quietVersion = v; quietTicks = 0; } else quietTicks++;
-        if (setupTicks < 12 || quietTicks < 25) return;
+        // PHASE-33: the first scenario runs right after joining a freshly generated world; the
+        // initial chunk load/lighting keeps bumping the environment version well after the
+        // arena chunk itself is quiet (observed resetTicks=764 in run 51832159972), which made
+        // the recovery publish check fail with R_start != R_publish. Require a longer global
+        // quiet window for the first scenario only.
+        if (setupTicks < 12 || quietTicks < (scenario == 0 ? 80 : 25)) return;
         beginPlan(client, player);
     }
 

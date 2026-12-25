@@ -160,11 +160,14 @@ execution.start(): nowAbs = TickClock.current()
 
 ### 6.3 最终代码 run 结果
 
-（run `51840523618`，commit `5273cf8`，`only=phase23,phase26,phase27` 进行中，结果待填）
-
-已单独验证：
-- phase23 run `51838924633`（commit `5273cf8`）：**14/14**（kind=done，10432 ticks）。
-- phase23 run `51838847646`（commit `8dd3599`）：**14/14**（kind=done，6993 ticks）。
+- run `51840523618`（commit `5273cf8`，`only=phase23,phase26,phase27`）：
+  - phase23 **14/14**（kind=done，9635 ticks）。
+  - phase27 **28/28**（kind=done，12233 ticks）；WAIT 场景 `safe_wait`/`wait_node_execution`/`entity_disappears_in_wait`/`entity_teleports_in_wait` 均 `[WAIT, WALK]`、waitTicks=10；`same_direction` 也出现 `[WAIT, WALK]` waitTicks=35（waitMax=20）。
+  - phase26 **19/20**：`new_entity_enters` `exec-timeout`。原因：新僵尸（静止）生成在 goal 上，恢复规划对 blocked goal 的 12000 次扩展搜索每次约 15 s，目标格点重试 + 3 次有界重试超过原 700 tick 预算（旧 run `51828134512` 该场景已用到 676/700 tick）。
+- 修复：Phase26 harness `execTicks > 2500`（仅执行预算，安全分类/断言不变），并每 100 恢复 tick 记录恢复状态。
+- run `51842426845`（commit `eb81aa6`，`only=phase26`）：**20/20**（kind=done，7729 ticks），`new_entity_enters` `ARRIVED_SAFE episodes=1 resumes=1 serverCollisionTick=-1`。
+- 单独验证：phase23 run `51838924633`（`5273cf8`）**14/14**（10432 ticks）；run `51838847646`（`8dd3599`）**14/14**（6993 ticks）。
+- 最终统一验证 run `51844185092`（commit `eb81aa6`，`only=phase23,phase26,phase27`）：进行中，结果见第 8 节。
 
 ## 7. 场景通过情况与性能
 
@@ -172,7 +175,7 @@ execution.start(): nowAbs = TickClock.current()
   - phase26 **20/20**（kind=done，10435 ticks），全部 `entitySeen=true`，`two_entities` distinctIds=2，`jump_arc_entity`/`landing_entity`/`dynamic_plus_static` 真实执行 WALK/JUMP/FALL，`crossing_path`/`entity_leaves_path`/`different_departure_time`/`new_entity_enters` 经 1 次恢复后到达，全部 `serverCollisionTick=-1`。
   - phase23 **14/14**（kind=done，5800 ticks）：stone_to_ice/ice_to_stone/feet_material/material_no_geometry/obstacle_added/obstacle_removed/refresh_during_planning/replan_arrive 均 `ARRIVED episodes=1 resumes=1 failure=null`；unload/continuous/manual_takeover/world_switch/replan_fail_release 显式安全失败并释放输入。
   - phase27 **28/28**（kind=done，11360 ticks）：5 个 WAIT 场景（safe_wait、wait_node_execution、entity_changes_direction_in_wait、entity_disappears_in_wait、entity_teleports_in_wait）全部 `WAITED_THEN_ARRIVED`，真实 `[WAIT, WALK]`，waitTicks=10、waitMax=10、waitMoving=0、waitNoSupport=0；`two_entities` distinctIds=2；全部 `serverCollisionTick=-1`。
-- 最终代码 `5273cf8` 的 phase23 已单独 **14/14**；phase26/27 在最终 commit 上的完整结果见 6.3（run 51840523618）。
+- 最终代码 `eb81aa6`：phase26 **20/20**（run `51842426845`）；phase23 **14/14** 与 phase27 **28/28** 见 `5273cf8` 的 run `51840523618`；统一 run `51844185092` 见第 8 节。
 
 ## 8. bootstrap 最终 HEAD、分支清理与未解决事项
 

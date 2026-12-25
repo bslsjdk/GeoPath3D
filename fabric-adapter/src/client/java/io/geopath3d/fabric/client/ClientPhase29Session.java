@@ -147,43 +147,59 @@ public final class ClientPhase29Session {
             if (client.getServer() == null || client.player == null || client.world == null) {
                 failSession(client, "RESET_WORLD: integrated server/world unavailable"); return;
             }
-            if (executionReleased(client)) {
-                var server = client.getServer();
-                Set<String> chunks = new HashSet<>();
-                server.execute(() -> {
-                    var w = server.getOverworld();
-                    if (w == null) return;
-                    // Remove REAL server-side entities (client.world.getEntities() holds synced copies
-                    // whose discard() does not remove the authoritative server entity).
-                    List<net.minecraft.entity.Entity> toRemove = new ArrayList<>();
-                    for (var e : w.getEntitiesByType(net.minecraft.util.TypeFilter.instanceOf(net.minecraft.entity.Entity.class), e -> true)) {
-                        if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) toRemove.add(e);
-                    }
-                    for (var e : toRemove) e.discard();
-                    for (var entry : goldenBlocks.entrySet()) {
-                        var bp = new net.minecraft.util.math.BlockPos(entry.getKey().x(), entry.getKey().y(), entry.getKey().z());
-                        if (!w.getBlockState(bp).equals(entry.getValue())) {
-                            w.setBlockState(bp, entry.getValue());
-                            chunks.add((bp.getX() >> 4) + "," + (bp.getZ() >> 4));
-                        }
-                    }
-                    var sp = server.getPlayerManager().getPlayer(client.player.getUuid());
-                    if (sp != null) {
-                        sp.teleport(server.getOverworld(), goldenX, goldenY, goldenZ, 0f, 0f);
-                        sp.setVelocity(0, 0, 0);
-                    }
-                    for (String ck : chunks) {
-                        String[] p = ck.split(",");
-                        refreshChunk(server, server.getPlayerManager().getPlayer(client.player.getUuid()), Integer.parseInt(p[0]), Integer.parseInt(p[1]));
-                    }
-                });
-            }
+            if (executionReleased(client)) applyServerReset(client);
             resetMs += System.currentTimeMillis() - t0;
             log("in-world reset requested");
         }
         if (stateTicks < 60) return;
         state = "WAIT_SETTLE";
         stateTicks = 0;
+    }
+
+    /** Authoritative server-side restoration to the golden template baseline. */
+    private void applyServerReset(MinecraftClient client) {
+        var server = client.getServer();
+        if (server == null || client.player == null) return;
+        Set<String> chunks = new HashSet<>();
+        java.util.UUID playerUuid = client.player.getUuid();
+        server.execute(() -> {
+            var w = server.getOverworld();
+            if (w == null) return;
+            // Remove REAL server-side entities (client.world.getEntities() holds synced copies
+            // whose discard() does not remove the authoritative server entity).
+            List<net.minecraft.entity.Entity> toRemove = new ArrayList<>();
+            for (var e : w.getEntitiesByType(net.minecraft.util.TypeFilter.instanceOf(net.minecraft.entity.Entity.class), e -> true)) {
+                if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) toRemove.add(e);
+            }
+            for (var e : toRemove) e.discard();
+            // Restore the golden arena block states, and a wider band for any blocks placed outside
+            for (var entry : goldenBlocks.entrySet()) {
+                var bp = new net.minecraft.util.math.BlockPos(entry.getKey().x(), entry.getKey().y(), entry.getKey().z());
+                if (!w.getBlockState(bp).equals(entry.getValue())) {
+                    w.setBlockState(bp, entry.getValue());
+                    chunks.add((bp.getX() >> 4) + "," + (bp.getZ() >> 4));
+                }
+            }
+            // Also scan a wider box around spawn for stray placed blocks (remove non-golden solids)
+            int cx = (int) Math.floor(goldenX), cy = (int) Math.floor(goldenY), cz = (int) Math.floor(goldenZ);
+            for (int dx = -20; dx <= 20; dx++) for (int dz = -20; dz <= 20; dz++) for (int dy = -2; dy <= 12; dy++) {
+                var bp = new net.minecraft.util.math.BlockPos(cx + dx, cy + dy, cz + dz);
+                var key = new BlockPosKey(bp.getX(), bp.getY(), bp.getZ());
+                if (!goldenBlocks.containsKey(key) && !w.getBlockState(bp).isAir()) {
+                    w.setBlockState(bp, net.minecraft.block.Blocks.AIR.getDefaultState());
+                    chunks.add((bp.getX() >> 4) + "," + (bp.getZ() >> 4));
+                }
+            }
+            var sp = server.getPlayerManager().getPlayer(playerUuid);
+            if (sp != null) {
+                sp.teleport(server.getOverworld(), goldenX, goldenY, goldenZ, 0f, 0f);
+                sp.setVelocity(0, 0, 0);
+            }
+            for (String ck : chunks) {
+                String[] p = ck.split(",");
+                refreshChunk(server, server.getPlayerManager().getPlayer(playerUuid), Integer.parseInt(p[0]), Integer.parseInt(p[1]));
+            }
+        });
     }
 
     private void onWaitSettle(MinecraftClient client) {
@@ -196,19 +212,12 @@ public final class ClientPhase29Session {
         boolean inputReleased = checkInputReleased(client);
         var v = SessionIsolationGate.checkRestoredWorld(
                 new SessionIsolationGate.WorldSnapshotFacts(entities, diff, atSpawn, inputReleased));
-        if (entities > goldenEntityCount && stateTicks < 300 && client.getServer() != null) {
-            // One bounded extra server-side entity sweep (real authoritative removal), then re-check
+        if ((entities > goldenEntityCount || diff > 0) && stateTicks < 600 && client.getServer() != null) {
+            // Condition-driven bounded re-application of the authoritative server-side reset
+            // (real setBlockState + discard, never forged client state). Retries up to 20 times.
             if (stateTicks % 30 == 0) {
-                var server = client.getServer();
-                server.execute(() -> {
-                    var w = server.getOverworld();
-                    if (w == null) return;
-                    List<net.minecraft.entity.Entity> rem = new ArrayList<>();
-                    for (var e : w.getEntitiesByType(net.minecraft.util.TypeFilter.instanceOf(net.minecraft.entity.Entity.class), e -> true)) {
-                        if (!(e instanceof net.minecraft.entity.player.PlayerEntity)) rem.add(e);
-                    }
-                    for (var e : rem) e.discard();
-                });
+                applyServerReset(client);
+                log("re-applying server reset (blockDiff=" + diff + " entities=" + entities + ")");
             }
             return;
         }

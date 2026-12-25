@@ -166,7 +166,6 @@ public class ClientPhase20Acceptance {
         ClientWorld world = client.world;
         ClientPlayerEntity player = client.player;
         try {
-            long p29T0 = ticks;
             int p29PhaseBefore = phase;
             switch (phase) {
                 case 0 -> init(client, world, player);
@@ -178,7 +177,7 @@ public class ClientPhase20Acceptance {
                 case 6 -> extra(client, world, player);
                 default -> { }
             }
-            p29AccumulatePhase(p29T0, p29PhaseBefore);
+            p29AccumulatePhase(p29PhaseBefore);
         } catch (Throwable t) {
             event("error: " + t);
             failScenario(client, "error:" + t);
@@ -1062,8 +1061,8 @@ public class ClientPhase20Acceptance {
 
     private void releaseInputIfAny() { if (execution != null) execution.release(); }
 
-    private void p29AccumulatePhase(long beforePhase, int phaseBefore) {
-        long dt = ticks - beforePhase;
+    private void p29AccumulatePhase(int phaseBefore) {
+        long dt = 1; // one client tick
         long used = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory());
         if (used > p29HeapPeak) p29HeapPeak = used;
         switch (phaseBefore) {

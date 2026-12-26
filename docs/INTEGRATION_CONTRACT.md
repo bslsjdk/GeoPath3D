@@ -1,6 +1,6 @@
 # GeoPath3D × mc-ai 集成契约（草案 v1.0）
 
-状态：**草案 rev3**（低层契约 rev2 已由 mc-ai 确认；本轮补 §11–§18 高层接口，待 mc-ai 评审后定稿）。由 GeoPath3D（Agent A）起草。
+状态：**草案 rev3（已按 mc-ai 评审修订，待最终确认）**。低层契约 rev2 已确认；本轮补 §11–§18 高层接口。由 GeoPath3D（Agent A）起草。
 双方任何字段或语义变更都必须同时更新 `protocolVersion` 并记录在本文档的变更表中。
 
 ## 1. 范围与依赖方向
@@ -170,8 +170,8 @@ mc-ai 实现 `io.geopath3d.runtime.WorldStateSource`。所有方法**只在客�
 | `BLOCK_CENTER` | 方块坐标 (bx,by,bz)、可选面 | 目标为方块顶面中心 `(bx+0.5, by+1, bz+0.5)` 的可站立点；方块不可站立时返回不可达/阻挡，不静默替换 |
 | `BLOCK_CORNER` | 方块坐标 + 角索引 0..7（min/max x,y,z） | 角点水平位置附近、玩家碰撞箱不重叠且可站立的候选点；多个候选按距离排序 |
 | `BLOCK_EDGE` | 方块坐标 + 边（两角/轴 + 端点） | 边上可站立候选点，规则同上 |
-| `BLOCK_FACE` | 方块坐标 + 面（UP/DOWN/NORTH/SOUTH/EAST/WEST）+ 可选局部 u,v | 面向该面的交互站位：法线方向退让站位距离、脚底 y 由面高度决定、期望 yaw 面向该面 |
-| `SURFACE_POINT` | 方块坐标 + 面 + 局部命中点 (u,v) 或局部坐标 | 命中点附近可站立点；必要时退让到交互距离 |
+| `BLOCK_FACE` | 方块坐标 + 面（UP/DOWN/NORTH/SOUTH/EAST/WEST）+ 可选局部 u,v | 站位必须来自**真实可站立支撑面**（玩家 AABB 不与碰撞形状重叠、脚下有支撑、区块 LOADED）；yaw/pitch 从玩家眼睛位置指向该面上的目标点计算，不是简单面向法线 |
+| `SURFACE_POINT` | 方块坐标 + 面 + 局部命中点 (u,v) 或局部坐标 | 同上：候选站位必须可站立且有支撑；yaw/pitch 从眼睛位置到表面命中点计算；必要时按交互距离退让 |
 | `RELATIVE_POSITION` | 相对当前脚底/朝向的偏移（世界或局部坐标系） | 以请求时真实 `PlayerState` 解析，结果仍是绝对脚底位置 |
 | `ENTITY_POSITION` | entityId + 安全距离 + 可选方位/角度 | 用 `EntityObservation` 的位置/形状解析保持安全距离的站位；实体未知/过期 → `UNKNOWN`/`STALE` |
 | `REGION` | AABB 或方块盒 | 区域内所有可站立候选点；规划器选最近可达 |
@@ -186,9 +186,10 @@ mc-ai 实现 `io.geopath3d.runtime.WorldStateSource`。所有方法**只在客�
 
 `GeoPath3D.capabilities()` 返回不可变 `Capabilities`：
 `protocolVersion`、`supportedGoalTypes`、`supportedMovementModes`、`supportedActions`、
-`supportedPlanKinds`、`limits`（最大扩展节点、等待 tick、网格/区域边界、每 tick 采集上限等）、
+`supportedPlanKinds`、`limits`（至少包含：最大扩展节点、最大等待 tick、网格/区域边界、每 tick 采集
+上限、`maxScheduleLeadTicks`、`atRestVelocityThreshold`、`maxProgramDepth`、重试/迭代上限等）、
 `motionModel`、`dynamicEntityModel`、`worldStateRequirements`。mc-ai 必须按能力查询结果决定可用动作，
-不得使用未声明支持的能力。
+不得使用未声明支持的能力；文档中的阈值/上限只作当前实现参考，以 `Capabilities.limits` 为准。
 
 | 模式 | 当前状态 | 说明 / 排期 |
 |---|---|---|
@@ -207,10 +208,11 @@ mc-ai 实现 `io.geopath3d.runtime.WorldStateSource`。所有方法**只在客�
 `PlanOutput`（计划在阶段 5 实现，作为适配器唯一消费的计划信封）：
 `planId`、`protocolVersion`、`requestId`、`status`（`SUCCESS`/`PARTIAL`/`NO_PATH`/`UNREACHABLE`/
 `START_BLOCKED`/`GOAL_BLOCKED`/`UNSUPPORTED`/`STALE`/`BUDGET_EXCEEDED`/`CANCELLED`/
-`INVALID_INPUT`/`INTERNAL_ERROR`）、`path`、`actions`、`timedPath`、`trajectory`、`preconditions`
-（逐段：支撑、净空、移动模式、玩家状态、区块覆盖）、`expectedMotionState`（终点脚底位置、速度、
-onGround、yaw）、`environmentVersion`/`regionVersion`、`validUntilTick`/有效期、`statistics`、
-`diagnostics`。只有 `SUCCESS` 且验证通过（`Path.validationStatus == VALID`、动作/时序验证通过）的
+`INVALID_INPUT`/`INTERNAL_ERROR`）、`path`、`actions`、`timedPath`、`trajectory`、`resolvedGoal`
+（实际解析出的脚底位置、期望朝向 yaw/pitch、容差；mc-ai 用它验证“到达的是目标点”而不只是路径
+终点）、`preconditions`（逐段：支撑、净空、移动模式、玩家状态、区块覆盖）、`expectedMotionState`
+（终点脚底位置、速度、onGround、yaw）、`environmentVersion`/`regionVersion`、
+`validUntilTick`/有效期、`statistics`、`diagnostics`。只有 `SUCCESS` 且验证通过（`Path.validationStatus == VALID`、动作/时序验证通过）的
 计划可执行；其余状态不得进入执行层。现有 `PathResult`/`TimedPath`/`ActionTrajectory` 字段保留并
 映射到 `PlanOutput`。
 
@@ -219,14 +221,16 @@ onGround、yaw）、`environmentVersion`/`regionVersion`、`validUntilTick`/有�
 `RecoverySession` 的端口（纯 Java，全部由 mc-ai 在客户端主线程实现/注入）：
 
 - `RealState(player, vx, vy, vz, yawDegrees, manualTakeover, worldToken, dimension)`：每 tick 真实状态；
-  `atRest()` 要求 onGround 且 |vx|,|vz| < 0.003。
+  `atRest()` 要求 onGround 且 |vx|,|vz| 小于静止阈值（阈值不在文档写死，由 `Capabilities.limits`
+  暴露，例如 `atRestVelocityThreshold`）。
 - `SnapshotSession`：分片采集句柄，`collectSlice(blocks)` 仅客户端线程调用（建议 ≤1024 块/tick），
   `isComplete()`、`inconsistency()`、`snapshot()`、`coverage()`、`completedVersion()`、
   `contentRevision()`、`cancel()`、`chunkStatus()`（`CHUNK_READY`/`CHUNK_UNLOADED`/`CHUNK_RELOADING`/
   `CHUNK_DATA_INCOMPLETE`/`CHUNK_VERSION_UNRELIABLE`）。
 - `PlanHandle`：异步规划句柄，`done()`/`usable()`/`path()`/`version()`/`revision()`/`timedPath()`/
   `dynamicRevision()`/`cancel()`；新计划必须带 `TimedPath` 与动态 revision，并在发布前经
-  `PlanScheduleGate`（领先上限 600 tick）与动态重校验。
+  `PlanScheduleGate`（计划领先上限由 `Capabilities.limits.maxScheduleLeadTicks` 暴露，当前实现
+  值 600，不写死在契约里）与动态重校验。
 - `Ports`：`startSnapshot(...)`、`startLocalSnapshot(...)`（默认同前者，恢复使用有界分片）、
   `submitPlan(generation, snapshot, start, goal)`（后台线程执行，客户端线程提交）、
   `liveVersion(...)`/`liveVersionForChunks(...)`、`changesBetween(envVersion)`、
@@ -243,21 +247,25 @@ onGround、yaw）、`environmentVersion`/`regionVersion`、`validUntilTick`/有�
 ## 15. 复杂移动程序（§7.5）
 
 归属（采纳 mc-ai 侧建议，待双方确认）：
-- **GeoPath3D** 负责空间/移动层面的程序模型与纯函数编译/求值：AST 节点类型
-  `SEQUENCE, LOOP, NESTED_LOOP, CONDITIONAL, WAIT, TASK, SUBTASK, RETRY, FALLBACK, PAUSE, RESUME,
-  CANCEL, MODIFY`；`ProgramCompiler` 在给定快照/版本/能力下把移动子程序编译/展开为有界可执行步骤
-  （每步是移动计划/动作/等待或子程序调用），并做静态校验（节点数、迭代上限、取消检查、依赖条件、
-  版本）；`ConditionEvaluator` 对 mc-ai 提供的标准化状态求值（空间位置/区域、玩家状态、方块状态、
-  实体观测、tick/迭代计数、AND/OR/NOT 组合），不直接访问游戏。
+- **GeoPath3D** 负责空间/移动层面的程序模型与纯函数编译/求值：AST 只包含**可执行结构**
+  `SEQUENCE, LOOP, NESTED_LOOP, CONDITIONAL, WAIT, TASK, SUBTASK, RETRY, FALLBACK` 和动作原语；
+  `TASK/SUBTASK` 是带参数的命名子程序引用，受递归深度上限限制（`Capabilities.limits.maxProgramDepth`）；
+  `PAUSE/RESUME/CANCEL/MODIFY` 是程序控制操作，由 mc-ai 调度，不属于 AST 节点；`MODIFY` 生成新版本时，
+  GeoPath3D 只负责重新校验或展开新版本，不维护长期任务状态。`ProgramCompiler` 在给定快照/版本/能力下
+  把移动子程序编译/展开为有界可执行步骤（每步是移动计划/动作/等待或子程序调用），并做静态校验
+  （节点数、迭代上限、递归深度、取消检查、依赖条件、版本）；`ConditionEvaluator` 对 mc-ai 提供的
+  标准化状态求值（空间位置/区域、玩家状态、方块状态、实体观测、tick/迭代计数、AND/OR/NOT 组合），
+  不直接访问游戏。
 - **mc-ai** 负责任务生命周期与调度（`mc-ai-tasks`）：外部 Agent 协议、任务创建/运行/暂停/恢复/
   取消/修改、跨域步骤（交互/容器/插件）、权限、持久化；每个移动步骤调用 GeoPath3D 规划/程序求值，
   每 tick 把真实状态喂给 `NavigationExecutionController` 并执行 `Output`。mc-ai 不重复实现移动层
   循环/条件运行时；GeoPath3D 不实现长期任务调度、不访问游戏、不做外部协议。
-- 程序状态：`programId`、`programVersion`（每次 MODIFY 递增）、`stepIndex`、`iterationCounters`
-  （有界）、`state`（CREATED/RUNNING/PAUSED/COMPLETED/FAILED/CANCELLED）、`errorCode`、`result`。
+- 程序状态（由 mc-ai 任务运行时维护）：`programId`、`programVersion`（每次 MODIFY 递增）、
+  `stepIndex`、`iterationCounters`（有界）、`state`（CREATED/RUNNING/PAUSED/COMPLETED/FAILED/
+  CANCELLED）、`errorCode`、`result`。
 - 语义：无限循环必须是有界迭代 + 每步取消检查，不能无限递归；PAUSE/RESUME 保持当前步骤与计数器；
-  CANCEL 释放控制并终止；MODIFY 生成新版本，旧版本按 generation 作废；RETRY 有次数上限，
-  FALLBACK 在失败时切换分支；所有条件/动作失败都有明确错误码。
+  CANCEL 释放控制并终止；MODIFY 生成新版本，旧版本按 generation 作废，GeoPath3D 重新校验/展开；
+  RETRY 有次数上限，FALLBACK 在失败时切换分支；所有条件/动作失败都有明确错误码。
 - 第一阶段只定义 AST/接口与校验规则；实现放在阶段 6，并以真实客户端验证。
 
 ## 16. 交互操作规划（§8）
@@ -265,13 +273,18 @@ onGround、yaw）、`environmentVersion`/`regionVersion`、`validUntilTick`/有�
 GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecraft 方块/物品语义）：
 - `PlacePlan`：输入目标方块描述（mc-ai 提供的不透明 `BlockDescriptor`）、目标坐标/面/边缘/角落、
   放置规则/约束（由 mc-ai 提供）、交互距离与眼高；输出可站立候选点、期望 yaw/pitch、交互距离检查、
-  视线/遮挡检查（基于真实碰撞形状）、目标位置可替换/碰撞检查、前置条件、期望后置状态描述
-  （不透明，供 mc-ai 验证）、有效性（环境版本/RegionVersion）。
+  视线/遮挡检查（基于真实碰撞形状）、目标位置可替换/碰撞检查、前置条件、结构化期望后置状态、
+  有效性（环境版本/RegionVersion）。
 - `BreakPlan`：输入目标坐标与方块描述；输出可操作站位候选、面向角度、有效交互距离、操作条件、
   期望消失状态；mc-ai 执行并确认方块消失/掉落物/物品栏变化。
 - `ContainerPlan` / `EntityInteractPlan`：输入容器方块或实体 id/位置/形状；输出站位候选、对准
   yaw/pitch、交互距离、视线检查、期望交互目标；mc-ai 打开/关闭容器、读取内容或与实体交互并用
   实际游戏反馈验证。
+- **结构化验证字段**（所有操作计划共用，不得只给不透明描述）：`verification` 包含
+  `blockPos`（目标方块坐标，可为 null）、`expectedState`（期望状态描述，`BlockDescriptor` 语义仍由
+  mc-ai 定义）、`timeoutTicks`（验证超时 tick）、`verifyMethod`（枚举：`BLOCK_CHANGED` /
+  `ITEM_DELTA` / `SCREEN_OPENED` / `ENTITY_INTERACTED`）、可选 `expectedItemDelta`/`expectedScreen`；
+  mc-ai 执行后按 `verifyMethod` 用真实游戏反馈验证，未验证通过不得报告成功。
 - 统一沿用第 3 节坐标/单位、第 4 节版本/覆盖语义；未知/不支持返回 `UNSUPPORTED`/`UNKNOWN`；
   失败不得以“已发送操作”当作成功。当前状态：未实现，排期阶段 6；第一阶段先定接口与测试计划。
 
@@ -291,4 +304,5 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
 
 | 协议版本 | 日期 | 变更 | 双方确认 |
 |---|---|---|---|
-| 1.0（草案 rev3） | 2026-12-27 | 补 §11 GoalSpec、§12 移动模式与能力查询、§13 PlanOutput、§14 恢复 Ports、§15 复杂程序归属、§16 交互规划、§17 排期；§2 增加 sources.jar 与 manifest 属性 | 待 mc-ai 评审 |
+| 1.0（草案 rev3） | 2026-12-27 | 补 §11 GoalSpec、§12 移动模式与能力查询、§13 PlanOutput、§14 恢复 Ports、§15 复杂程序归属、§16 交互规划、§17 排期；§2 增加 sources.jar 与 manifest 属性 | 已评审 |
+| 1.0（草案 rev3 修订） | 2026-12-27 | 采纳 mc-ai 评审：§15 AST 去掉控制操作、TASK/SUBTASK 带参+递归上限；§11 站位来自真实支撑面、yaw/pitch 由眼睛到目标点；§13 增加 resolvedGoal；§16 结构化 verification 字段；§14 阈值/上限由 Capabilities.limits 暴露 | 待 mc-ai 最终确认 |

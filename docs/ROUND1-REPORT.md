@@ -5,7 +5,7 @@
 - Agent：A（GeoPath3D）
 - 基线：`bootstrap` @ `60aebf10fb`（Phase37 收尾）
 - 工作分支：`joint/interface-v1`（含契约草案 rev3、审计文档、旧适配子工程归档移除提交）
-- 关联契约：`docs/INTEGRATION_CONTRACT.md`（rev3）
+- 关联契约：`docs/INTEGRATION_CONTRACT.md`（rev3 修订版，已采纳 mc-ai 5 条评审意见）
 - 旧适配归档分支：`archive/mc-fabric-adapters-20261227` @ `60aebf10fb`
 
 ## 1. 仓库实际状态（阶段 0）

@@ -347,6 +347,10 @@ public final class FabricRuntimeRecovery {
         @Override public FabricWorldSnapshotService service() { return svc; }
     }
 
+    /** PHASE-34: hard bounds for the goal-snap recovery retry (blocks). */
+    public static final double MAX_SNAP_GOAL_DISTANCE = 0.75;
+    public static final double MAX_SNAP_ARRIVAL_DISTANCE = 0.75;
+
     private RecoverySession.PlanHandle submit(long generation, RecoverySession.SnapshotSession snap,
                                               PlayerState start, Vector3 g) {
         planGeneration = generation;
@@ -396,7 +400,11 @@ public final class FabricRuntimeRecovery {
                             startFeet.x() + Math.rint(bx - startFeet.x()),
                             startFeet.y() + Math.rint(g.y() - startFeet.y()),
                             startFeet.z() + Math.rint(bz - startFeet.z()));
-                    if (snapped.distance(g) >= 1e-6) {
+                    // PHASE-34: the snap is bounded (compensation 0.25 + half-cell snap 0.5 = at
+                    // most 0.75 blocks from the requested goal); never retry with a goal that
+                    // moved further than that.
+                    if (snapped.distance(g) >= 1e-6
+                            && snapped.distance(g) <= MAX_SNAP_GOAL_DISTANCE + 1e-9) {
                         planResult = null;
                         long now = nowTickSupplier != null
                                 ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
@@ -404,10 +412,26 @@ public final class FabricRuntimeRecovery {
                                 io.geopath3d.planning.SearchBudget.unlimited(), world, now);
                         future.whenComplete((res, ex) -> {
                             if (epoch != GLOBAL_EPOCH.get()) return;
-                            planResult = res != null ? res : new FabricNavigationService.Result(0,
+                            FabricNavigationService.Result r = res != null ? res : new FabricNavigationService.Result(0,
                                     NavigationCoordinator.Status.REJECTED, null,
                                     "recovery plan failed: " + (ex == null ? "no result" : ex.toString()),
                                     0, 0, 0, false, false, null);
+                            // PHASE-34: never report a snapped-goal plan as usable when its real
+                            // arrival point is further than MAX_SNAP_ARRIVAL_DISTANCE from the
+                            // requested goal: the controller arrives relative to the path goal,
+                            // so an unbounded snap would silently turn a distant position into
+                            // ARRIVED. The plan is rejected explicitly instead (safe stop).
+                            if (r.usable() && r.path() != null
+                                    && r.path().goal().distance(g) > MAX_SNAP_ARRIVAL_DISTANCE + 1e-9) {
+                                r = new FabricNavigationService.Result(r.requestId(),
+                                        NavigationCoordinator.Status.REJECTED, null,
+                                        "snapped goal arrival " + r.path().goal().distance(g)
+                                                + " beyond " + MAX_SNAP_ARRIVAL_DISTANCE + " from requested goal",
+                                        r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),
+                                        false, false, r.regionVersion(), r.dynamicRevision(),
+                                        r.planStartTick(), r.predictionWindowEnd(), r.timedPath());
+                            }
+                            planResult = r;
                         });
                         return false;
                     }

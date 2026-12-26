@@ -1,3 +1,4 @@
 rootProject.name = 'GeoPath3D'
-// mc-adapter is intentionally NOT included here: the core build must stay Minecraft-free.
-// It is a separate Gradle project run with -p mc-adapter and real Minecraft jars.
+// Core-only build: GeoPath3D is pure Java and must stay free of Minecraft/Fabric/loader code.
+// The historical mc-adapter/fabric-adapter subprojects were archived on branch
+// archive/mc-fabric-adapters-20261227 and removed from this branch (see docs/ADAPTER_AUDIT.md).

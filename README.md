@@ -18,14 +18,19 @@
 手机/Termux 低内存环境可用 javac + junit-console 直接跑（见 docs/BENCHMARK.md），
 避免 Gradle daemon 占满内存。
 
-## 当前状态（第十七阶段）
+## 当前状态（联合集成）
 
-- 主类 90+ 个，测试 17 个，**234/234 核心测试通过**（另有 `mc-adapter/` 真实 Minecraft 1.21.1 API 测试 43 个，CI 独立 workflow 执行）（javac + junit console 实测，低内存）。
+- 核心为纯 Java 21，`src/main/java` 无任何 Minecraft / Fabric / Mojang 引用；根 `settings.gradle`
+  只包含核心工程，`./gradlew build` 只编译/测试核心。
 - 已完成：math/geometry/collision(含 CCD)/configspace/spatial/environment/movement/
   validation/planning(DirectPath,A*,Dijkstra,Theta*,Lazy Theta*)/path/optimization/
-  view/dynamic/api/debug 全部模块 + 第三阶段 SupportModel/PathReplanner。
-- 阶段二、三、四基准已跑（云端 x86 + 手机 aarch64），详见 docs/BENCHMARK.md、docs/PHASE2-*.md、docs/PHASE3-*.md。
-- Minecraft 最小适配原型已实现（核心之外的 adapter 包）。
+  view/dynamic/api/debug/runtime/action/replan/support 等模块；核心测试与基准记录见 docs/。
+- **已移除**原仓库内的 `mc-adapter/` 与 `fabric-adapter/` 两个含 Minecraft/Fabric 依赖的独立
+  子工程及对应 CI workflow；完整快照归档在分支 `archive/mc-fabric-adapters-20261227`。
+  审计记录见 `docs/ADAPTER_AUDIT.md`。
+- 与 mc-ai 的标准化接口契约见 `docs/INTEGRATION_CONTRACT.md`（草案 v1.0 rev2，待 mc-ai 评审）。
+  mc-ai 直接依赖 GeoPath3D 发布的固定版本 jar，GeoPath3D 不反向依赖 mc-ai 或游戏代码。
+- Minecraft 相关的方块/碰撞/玩家/实体采集与输入执行全部由 mc-ai 侧适配层实现。
 
 ## 文档
 

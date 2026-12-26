@@ -1,6 +1,6 @@
 # GeoPath3D × mc-ai 集成契约（草案 v1.0）
 
-状态：**草案**，由 GeoPath3D（Agent A）起草，待 mc-ai（Agent B）逐条评审后定稿。
+状态：**草案 rev3**（低层契约 rev2 已由 mc-ai 确认；本轮补 §11–§18 高层接口，待 mc-ai 评审后定稿）。由 GeoPath3D（Agent A）起草。
 双方任何字段或语义变更都必须同时更新 `protocolVersion` 并记录在本文档的变更表中。
 
 ## 1. 范围与依赖方向
@@ -16,14 +16,16 @@
 
 ## 2. 制品与版本
 
-- GeoPath3D 在 GitHub Releases 发布带版本号的 jar（`geopath3d-<version>.jar`）并附
-  `SHA-256`。mc-ai 按固定版本号升级，不跟随分支漂移。
+- GeoPath3D 在 GitHub Releases 发布带版本号的制品：`geopath3d-<version>.jar`、
+  `geopath3d-<version>-sources.jar`、`SHA256SUMS`。mc-ai 按固定版本号升级并校验 SHA-256，
+  不跟随分支漂移。
 - 制品版本节奏（双方已确认）：首个联调制品从 `0.1.0` 起步；接口定稿时协议版本锁定 `1.0`；
   mc-ai 适配模块实现完、第一轮端到端联调通过后再发布制品 `1.0.0`。
 - jar 内携带协议版本常量 `io.geopath3d.api.ProtocolVersion`：
   - `MAJOR`：不兼容变更（字段语义、拒绝规则、坐标/单位、接口签名）。
   - `MINOR`：向后兼容的新增（新方法、新可选字段、新能力）。
-  - `VERSION = "MAJOR.MINOR"`，同时写入 `META-INF/MANIFEST.MF` 与 `docs/INTEGRATION_CONTRACT.md`。
+  - `VERSION = "MAJOR.MINOR"`，同时写入 `META-INF/MANIFEST.MF`（`GeoPath3D-Protocol-Version`、
+    `Implementation-Version`）与 `docs/INTEGRATION_CONTRACT.md`。
 - mc-ai 启动集成模块时校验 `ProtocolVersion.MAJOR` 与自身期望一致；不一致时拒绝加载并给出明确错误，
   不得静默降级。
 - 第一版只提供同 JVM 的 Java 接口，不提供 JSON/线协议；对外 Agent 的 JSON/MCP 属于 mc-ai 自己的层，
@@ -148,4 +150,145 @@ mc-ai 实现 `io.geopath3d.runtime.WorldStateSource`。所有方法**只在客�
 | 协议版本 | 日期 | 变更 | 双方确认 |
 |---|---|---|---|
 | 1.0（草案） | 2026-12-27 | 初稿：坐标/单位、WorldStateSource、PlayerState、实体观测、线程模型、拒绝语义 | 待 mc-ai 评审 |
-| 1.0（草案 rev2） | 2026-12-27 | 采纳 mc-ai 评审：制品 0.1.0 起步、tick 基准写死、空碰撞返回 null、helper 归属与调用方式、chunkState 语义、reliableChunkVersions 按路线能力、仅 Java 接口 | 待 mc-ai 确认 rev2 |
+| 1.0（草案 rev2） | 2026-12-27 | 采纳 mc-ai 评审：制品 0.1.0 起步、tick 基准写死、空碰撞返回 null、helper 归属与调用方式、chunkState 语义、reliableChunkVersions 按路线能力、仅 Java 接口 | 已确认 |
+
+
+---
+
+## 11. 目标规格（GoalSpec，§7.2 精确空间定位）
+
+`io.geopath3d.api.goal`（纯 Java，计划在阶段 6 实现；接口形状先在此定稿）定义 `GoalSpec` 与
+`GoalResolver`，把几何目标解析为玩家可站立的脚底位置候选。解析必须考虑玩家碰撞箱
+（`PlayerState` 的 width/height）、站立空间、脚下支撑、真实碰撞形状、区块 LOADED 与交互距离；
+**不能把坐标抵达等同于动作成功**。
+
+`GoalType` 与参数：
+
+| 类型 | 参数 | 解析规则 |
+|---|---|---|
+| `WORLD_POSITION` | x,y,z（脚底）+ 可选 yaw/pitch、容差 | 直接目标；必须存在站立空间/支撑，否则 `GOAL_BLOCKED` |
+| `BLOCK_CENTER` | 方块坐标 (bx,by,bz)、可选面 | 目标为方块顶面中心 `(bx+0.5, by+1, bz+0.5)` 的可站立点；方块不可站立时返回不可达/阻挡，不静默替换 |
+| `BLOCK_CORNER` | 方块坐标 + 角索引 0..7（min/max x,y,z） | 角点水平位置附近、玩家碰撞箱不重叠且可站立的候选点；多个候选按距离排序 |
+| `BLOCK_EDGE` | 方块坐标 + 边（两角/轴 + 端点） | 边上可站立候选点，规则同上 |
+| `BLOCK_FACE` | 方块坐标 + 面（UP/DOWN/NORTH/SOUTH/EAST/WEST）+ 可选局部 u,v | 面向该面的交互站位：法线方向退让站位距离、脚底 y 由面高度决定、期望 yaw 面向该面 |
+| `SURFACE_POINT` | 方块坐标 + 面 + 局部命中点 (u,v) 或局部坐标 | 命中点附近可站立点；必要时退让到交互距离 |
+| `RELATIVE_POSITION` | 相对当前脚底/朝向的偏移（世界或局部坐标系） | 以请求时真实 `PlayerState` 解析，结果仍是绝对脚底位置 |
+| `ENTITY_POSITION` | entityId + 安全距离 + 可选方位/角度 | 用 `EntityObservation` 的位置/形状解析保持安全距离的站位；实体未知/过期 → `UNKNOWN`/`STALE` |
+| `REGION` | AABB 或方块盒 | 区域内所有可站立候选点；规划器选最近可达 |
+| `CUSTOM_GEOMETRY` | 纯几何（点/线段/XZ 多边形/AABB） | 几何上最近的可站立候选点 |
+
+`GoalResolution` 返回：`status`（`RESOLVED` / `UNREACHABLE` / `GOAL_BLOCKED` / `UNLOADED` /
+`UNSUPPORTED` / `UNKNOWN_ENTITY`）、`candidates`（脚底位置 + 期望 yaw，按距离排序，最多 N 个）、
+`requiredModes`、`tolerance`、`diagnostics`。只有 `RESOLVED` 的候选进入规划；目标坐标/容差/朝向
+统一沿用第 3 节约定（yaw 0=+Z 顺时针，pitch 为俯仰）。
+
+## 12. 移动模式与能力查询（§7.3）
+
+`GeoPath3D.capabilities()` 返回不可变 `Capabilities`：
+`protocolVersion`、`supportedGoalTypes`、`supportedMovementModes`、`supportedActions`、
+`supportedPlanKinds`、`limits`（最大扩展节点、等待 tick、网格/区域边界、每 tick 采集上限等）、
+`motionModel`、`dynamicEntityModel`、`worldStateRequirements`。mc-ai 必须按能力查询结果决定可用动作，
+不得使用未声明支持的能力。
+
+| 模式 | 当前状态 | 说明 / 排期 |
+|---|---|---|
+| `WALK` / `STEP_UP` / `STEP_DOWN` / `JUMP` / `FALL` / `LAND` / `WAIT` | 已支持（`ActionKind`） | 地面 profile，真实子盒碰撞与逐 tick 物理 |
+| `STOP` | 执行层原语（已有零输入制动 `BrakePlanner`） | 不是路径步骤；由执行/恢复层保证停稳 |
+| `LOOK_AT` | 执行层原语（期望 yaw/pitch） | 只改朝向不改位置；由 `Output.yawDegrees`/交互计划给出 |
+| `SPRINT` | 未支持（阶段 6 评估） | 需要 `MotionParameters` 疾跑速度/摩擦/跳跃参数与 `Control` 扩展；未支持前返回 `UNSUPPORTED` |
+| `SNEAK` | 未支持（阶段 6 评估） | 需要 1.5 高度碰撞箱、防跌落边缘规则；未支持前返回 `UNSUPPORTED` |
+| `SWIM` / `CLIMB` | 明确 `UNSUPPORTED` | 当前 `groundNavigationEligible()` 排除水/熔岩/飞行/游泳/骑乘；不得假装可行 |
+
+规划结果必须写明预期运动状态与必要条件（支撑、站立空间、移动模式、交互距离、朝向等）；
+条件不满足时返回对应失败状态，不返回“大概能走”的路径。
+
+## 13. 统一计划输出（§7.5 / 适配器面）
+
+`PlanOutput`（计划在阶段 5 实现，作为适配器唯一消费的计划信封）：
+`planId`、`protocolVersion`、`requestId`、`status`（`SUCCESS`/`PARTIAL`/`NO_PATH`/`UNREACHABLE`/
+`START_BLOCKED`/`GOAL_BLOCKED`/`UNSUPPORTED`/`STALE`/`BUDGET_EXCEEDED`/`CANCELLED`/
+`INVALID_INPUT`/`INTERNAL_ERROR`）、`path`、`actions`、`timedPath`、`trajectory`、`preconditions`
+（逐段：支撑、净空、移动模式、玩家状态、区块覆盖）、`expectedMotionState`（终点脚底位置、速度、
+onGround、yaw）、`environmentVersion`/`regionVersion`、`validUntilTick`/有效期、`statistics`、
+`diagnostics`。只有 `SUCCESS` 且验证通过（`Path.validationStatus == VALID`、动作/时序验证通过）的
+计划可执行；其余状态不得进入执行层。现有 `PathResult`/`TimedPath`/`ActionTrajectory` 字段保留并
+映射到 `PlanOutput`。
+
+## 14. 动态环境与恢复的端口细节（§7.4）
+
+`RecoverySession` 的端口（纯 Java，全部由 mc-ai 在客户端主线程实现/注入）：
+
+- `RealState(player, vx, vy, vz, yawDegrees, manualTakeover, worldToken, dimension)`：每 tick 真实状态；
+  `atRest()` 要求 onGround 且 |vx|,|vz| < 0.003。
+- `SnapshotSession`：分片采集句柄，`collectSlice(blocks)` 仅客户端线程调用（建议 ≤1024 块/tick），
+  `isComplete()`、`inconsistency()`、`snapshot()`、`coverage()`、`completedVersion()`、
+  `contentRevision()`、`cancel()`、`chunkStatus()`（`CHUNK_READY`/`CHUNK_UNLOADED`/`CHUNK_RELOADING`/
+  `CHUNK_DATA_INCOMPLETE`/`CHUNK_VERSION_UNRELIABLE`）。
+- `PlanHandle`：异步规划句柄，`done()`/`usable()`/`path()`/`version()`/`revision()`/`timedPath()`/
+  `dynamicRevision()`/`cancel()`；新计划必须带 `TimedPath` 与动态 revision，并在发布前经
+  `PlanScheduleGate`（领先上限 600 tick）与动态重校验。
+- `Ports`：`startSnapshot(...)`、`startLocalSnapshot(...)`（默认同前者，恢复使用有界分片）、
+  `submitPlan(generation, snapshot, start, goal)`（后台线程执行，客户端线程提交）、
+  `liveVersion(...)`/`liveVersionForChunks(...)`、`changesBetween(envVersion)`、
+  `supportsChangeTracking()`、`currentDynamicRevision()`、`dynamicRiskInEnvelope(nowTick, remainingVolumes)`
+  （必须使用误差膨胀；UNKNOWN 视为风险返回 true）、可选 `localSnapshot(player)`。
+- `Output(state, forward, sideways, yawDegrees, jump, releaseInput, readyPath, generation, version,
+  coverage, revision, requestId, failure, detail, timedPath, dynamicRevision)`：mc-ai 按
+  `state/releaseInput` 执行或释放输入；`readyPath` 仅在版本门禁通过后由 mc-ai 发布为新执行路径。
+- 失败交接：`isTerminalFailure()` 时 mc-ai 立即释放输入，把 `failure()`（`ReplanFailureReason`）
+  与 `failureDetail()` 上报任务层；手动接管（`manualTakeover`）立即释放控制并终止恢复。
+- 失败原因枚举必须区分：版本不可靠/区块卸载/重载/数据不完整、规划失败、重试耗尽、玩家状态不稳定、
+  手动接管等；不得用笼统失败掩盖原因。
+
+## 15. 复杂移动程序（§7.5）
+
+归属（采纳 mc-ai 侧建议，待双方确认）：
+- **GeoPath3D** 负责空间/移动层面的程序模型与纯函数编译/求值：AST 节点类型
+  `SEQUENCE, LOOP, NESTED_LOOP, CONDITIONAL, WAIT, TASK, SUBTASK, RETRY, FALLBACK, PAUSE, RESUME,
+  CANCEL, MODIFY`；`ProgramCompiler` 在给定快照/版本/能力下把移动子程序编译/展开为有界可执行步骤
+  （每步是移动计划/动作/等待或子程序调用），并做静态校验（节点数、迭代上限、取消检查、依赖条件、
+  版本）；`ConditionEvaluator` 对 mc-ai 提供的标准化状态求值（空间位置/区域、玩家状态、方块状态、
+  实体观测、tick/迭代计数、AND/OR/NOT 组合），不直接访问游戏。
+- **mc-ai** 负责任务生命周期与调度（`mc-ai-tasks`）：外部 Agent 协议、任务创建/运行/暂停/恢复/
+  取消/修改、跨域步骤（交互/容器/插件）、权限、持久化；每个移动步骤调用 GeoPath3D 规划/程序求值，
+  每 tick 把真实状态喂给 `NavigationExecutionController` 并执行 `Output`。mc-ai 不重复实现移动层
+  循环/条件运行时；GeoPath3D 不实现长期任务调度、不访问游戏、不做外部协议。
+- 程序状态：`programId`、`programVersion`（每次 MODIFY 递增）、`stepIndex`、`iterationCounters`
+  （有界）、`state`（CREATED/RUNNING/PAUSED/COMPLETED/FAILED/CANCELLED）、`errorCode`、`result`。
+- 语义：无限循环必须是有界迭代 + 每步取消检查，不能无限递归；PAUSE/RESUME 保持当前步骤与计数器；
+  CANCEL 释放控制并终止；MODIFY 生成新版本，旧版本按 generation 作废；RETRY 有次数上限，
+  FALLBACK 在失败时切换分支；所有条件/动作失败都有明确错误码。
+- 第一阶段只定义 AST/接口与校验规则；实现放在阶段 6，并以真实客户端验证。
+
+## 16. 交互操作规划（§8）
+
+GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecraft 方块/物品语义）：
+- `PlacePlan`：输入目标方块描述（mc-ai 提供的不透明 `BlockDescriptor`）、目标坐标/面/边缘/角落、
+  放置规则/约束（由 mc-ai 提供）、交互距离与眼高；输出可站立候选点、期望 yaw/pitch、交互距离检查、
+  视线/遮挡检查（基于真实碰撞形状）、目标位置可替换/碰撞检查、前置条件、期望后置状态描述
+  （不透明，供 mc-ai 验证）、有效性（环境版本/RegionVersion）。
+- `BreakPlan`：输入目标坐标与方块描述；输出可操作站位候选、面向角度、有效交互距离、操作条件、
+  期望消失状态；mc-ai 执行并确认方块消失/掉落物/物品栏变化。
+- `ContainerPlan` / `EntityInteractPlan`：输入容器方块或实体 id/位置/形状；输出站位候选、对准
+  yaw/pitch、交互距离、视线检查、期望交互目标；mc-ai 打开/关闭容器、读取内容或与实体交互并用
+  实际游戏反馈验证。
+- 统一沿用第 3 节坐标/单位、第 4 节版本/覆盖语义；未知/不支持返回 `UNSUPPORTED`/`UNKNOWN`；
+  失败不得以“已发送操作”当作成功。当前状态：未实现，排期阶段 6；第一阶段先定接口与测试计划。
+
+## 17. 第一轮范围与实现排期
+
+- 第一轮（当前）：阶段 0 审计报告 + 阶段 1 接口契约（本文件 rev3）+ 能力/测试证据；**不做大规模
+  重构**；完成 `ProtocolVersion` 常量、GitHub Release 打包（0.1.0 制品 + SHA-256）与契约互审。
+- 阶段 5（集成）：`Capabilities`、`PlanOutput`、版本/能力校验、与 mc-ai 适配器联调；首轮端到端
+  通过后发 1.0.0。
+- 阶段 6（复杂动作/任务程序/交互）：`GoalSpec`/`GoalResolver`、`SPRINT`/`SNEAK` 评估、
+  `ProgramCompiler`/`ConditionEvaluator`、`InteractionPlanner` 及对应测试；`SWIM`/`CLIMB` 保持
+  `UNSUPPORTED` 直到有真实能力与验证。
+- 阶段 7：GeoPath3D 只提供可扩展的规划能力接口（插件/能力扩展点），不参与 mc-ai 插件运行时。
+- 阶段 8：与 mc-ai 联合做内存/CPU/GC/长稳优化；GeoPath3D 侧继续保证有界缓存、有界搜索与可取消。
+
+## 18. 变更记录（补充）
+
+| 协议版本 | 日期 | 变更 | 双方确认 |
+|---|---|---|---|
+| 1.0（草案 rev3） | 2026-12-27 | 补 §11 GoalSpec、§12 移动模式与能力查询、§13 PlanOutput、§14 恢复 Ports、§15 复杂程序归属、§16 交互规划、§17 排期；§2 增加 sources.jar 与 manifest 属性 | 待 mc-ai 评审 |

@@ -1,7 +1,0 @@
-{
-  "required": true,
-  "package": "io.geopath3d.fabric.client.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["ClientPlayNetworkHandlerMixin", "ClientConnectionMixin"],
-  "injectors": { "defaultRequire": 1 }
-}

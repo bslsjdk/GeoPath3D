@@ -67,10 +67,8 @@ public final class FabricEntityObservationSource {
     private final EntityMotionTracker tracker;
     private final int horizonTicks;
     private final Set<UUID> selfIds = new HashSet<>();
-    private final Set<UUID> presentIds = new HashSet<>();
     private final Set<Long> presentLongIds = new HashSet<>();
     private final java.util.Map<Long, Long> lastSeenTick = new java.util.HashMap<>();
-    private final Set<UUID> dimensionIds = new HashSet<>();
     private String lastDimension;
 
     private ObservationResult lastResult = ObservationResult.notInitialized();
@@ -122,12 +120,9 @@ public final class FabricEntityObservationSource {
             if (lastDimension != null && !lastDimension.equals(dim)) {
                 // dimension change: old history is meaningless in the new dimension
                 tracker.clear();
-                presentIds.clear();
-                dimensionIds.clear();
             }
             lastDimension = dim;
             List<EntityObservation> out = new ArrayList<>();
-            presentIds.clear();
             presentLongIds.clear();
             for (Entity e : world.getEntities()) {
                 if (!isNavigationRelevant(e)) continue;
@@ -135,9 +130,7 @@ public final class FabricEntityObservationSource {
                 var box = e.getBoundingBox();
                 // ROI filter BEFORE any history/prediction work
                 if (!roiIntersects(regionOfInterest, box)) continue;
-                presentIds.add(e.getUuid());
                 presentLongIds.add(entityId(e));
-                dimensionIds.add(e.getUuid());
                 var vel = e.getVelocity();
                 Vector3 centre = new Vector3(box.getCenter().x, box.minY, box.getCenter().z);
                 Vector3 v = new Vector3(vel.x, vel.y, vel.z);
@@ -157,9 +150,7 @@ public final class FabricEntityObservationSource {
             // are aged out after horizonTicks) or that have not been seen for horizonTicks.
             for (long pid : presentLongIds) lastSeenTick.put(pid, nowTick);
             lastSeenTick.entrySet().removeIf(e -> nowTick - e.getValue() > horizonTicks);
-            java.util.Set<Long> keep = new java.util.HashSet<>(presentLongIds);
-            keep.addAll(lastSeenTick.keySet());
-            tracker.retainOnly(keep);
+            tracker.retainOnly(lastSeenTick.keySet());
             if (out.isEmpty()) {
                 lastResult = ObservationResult.noEntities(nowTick, lastRevision());
                 return lastResult;

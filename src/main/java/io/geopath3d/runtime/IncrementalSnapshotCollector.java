@@ -52,6 +52,7 @@ public final class IncrementalSnapshotCollector {
     private RegionVersion baselineVersion;
     private int restarts;
     private RegionVersion completedVersion;
+    private SnapshotResult cachedBuild;
 
     public IncrementalSnapshotCollector(WorldStateSource source, Object worldToken, String dimension,
                                         int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
@@ -81,7 +82,7 @@ public final class IncrementalSnapshotCollector {
         this.baselineVersion = this.startVersion;
     }
 
-    public void cancel() { cancelled.set(true); }
+    public void cancel() { cancelled.set(true); cachedBuild = null; }
     public boolean isCancelled() { return cancelled.get(); }
     /** PHASE-36: a cancelled collection is never complete and can never be published. */
     public boolean isComplete() { return complete && !cancelled.get(); }
@@ -253,6 +254,7 @@ public final class IncrementalSnapshotCollector {
 
     private void restart(RegionVersion current) {
         restarts++;
+        cachedBuild = null;
         chunkShapes.clear();
         surfaceByPos.clear();
         states.clear();
@@ -270,9 +272,14 @@ public final class IncrementalSnapshotCollector {
 
     /** Builds the immutable snapshot. Only valid when complete. */
     public SnapshotResult build() {
+        if (cancelled.get()) throw new IllegalStateException("snapshot collection was cancelled");
+        if (cachedBuild != null) return cachedBuild;
         long __t0 = PerfTrace.begin(); long __a0 = PerfTrace.allocNow(); long __c0 = PerfTrace.cpuNow();
-        try { return buildInternal(); }
-        finally { PerfTrace.record("snapshot_build", __t0, __a0, __c0); }
+        try {
+            SnapshotResult r = buildInternal();
+            cachedBuild = r;
+            return r;
+        } finally { PerfTrace.record("snapshot_build", __t0, __a0, __c0); }
     }
 
     private SnapshotResult buildInternal() {

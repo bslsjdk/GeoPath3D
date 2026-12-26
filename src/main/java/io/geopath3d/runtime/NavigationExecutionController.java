@@ -286,16 +286,24 @@ public final class NavigationExecutionController {
                 changes = range.changes();
                 complete = true;
             }
-            var decision = PathVersionGate.evaluate(handle.regionVersion(), in.regionVersion(),
-                    changes, complete,
-                    corridorPoints(handle.path()), corridorMargin, verticalMargin);
-            if (decision.stale()) {
-                fail(State.STALE, decision.reason());
-                return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+            boolean noChange = complete && changes.isEmpty()
+                    && range != null && range.complete()
+                    && range.fromVersion() == handle.regionVersion().environmentVersion()
+                    && range.toVersion() == in.regionVersion().environmentVersion()
+                    && handle.regionVersion().matches(in.regionVersion());
+            if (!noChange) {
+                var decision = PathVersionGate.evaluate(handle.regionVersion(), in.regionVersion(),
+                        changes, complete,
+                        corridorPointsCached(handle.path()), corridorMargin, verticalMargin);
+                if (decision.stale()) {
+                    fail(State.STALE, decision.reason());
+                    return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
+                }
+                // Unrelated change: adopt the new baseline so we do not re-evaluate it every tick.
+                if (!handle.regionVersion().equals(in.regionVersion()))
+                    handle = new ExecutionHandle(handle.requestId(), handle.path(), handle.worldToken(),
+                            handle.dimension(), in.regionVersion(), handle.coverage());
             }
-            // Unrelated change: adopt the new baseline so we do not re-evaluate it every tick.
-            handle = new ExecutionHandle(handle.requestId(), handle.path(), handle.worldToken(),
-                    handle.dimension(), in.regionVersion(), handle.coverage());
         }
         if (!in.coverageValid()) {
             fail(State.STALE, "coverage invalid");
@@ -420,8 +428,11 @@ public final class NavigationExecutionController {
 
     private boolean hasActions() {
         if (handle == null) return false;
-        for (PathSegment s : handle.path().segments()) if (s.hasAction()) return true;
-        return false;
+        if (handle.path() == cachedCorridorPath && cachedHasActions != null) return cachedHasActions;
+        boolean any = false;
+        for (PathSegment s : handle.path().segments()) if (s.hasAction()) { any = true; break; }
+        cachedHasActions = any;
+        return any;
     }
 
     /**
@@ -654,6 +665,17 @@ public final class NavigationExecutionController {
      * endpoints; a block placed under a jump arc must stale the execution before old input is
      * applied again.
      */
+    private Path cachedCorridorPath;
+    private List<Vector3> cachedCorridor;
+    private Boolean cachedHasActions;
+
+    private List<Vector3> corridorPointsCached(Path path) {
+        if (path == cachedCorridorPath && cachedCorridor != null) return cachedCorridor;
+        cachedCorridor = corridorPoints(path);
+        cachedCorridorPath = path;
+        return cachedCorridor;
+    }
+
     private static List<Vector3> corridorPoints(Path path) {
         List<Vector3> pts = new ArrayList<>(path.waypoints());
         for (PathSegment seg : path.segments()) {
@@ -663,8 +685,21 @@ public final class NavigationExecutionController {
     }
 
     private static double distanceToAction(io.geopath3d.action.Action action, double x, double y, double z) {
-        List<Vector3> pts = action.trajectory().positions();
-        return distanceToPolyline(pts, x, y, z);
+        List<io.geopath3d.action.ActionTrajectory.Sample> smp = action.trajectory().samples();
+        double best = Double.MAX_VALUE;
+        for (int i = 0; i + 1 < smp.size(); i++) {
+            Vector3 a = smp.get(i).position(), b = smp.get(i + 1).position();
+            double abx = b.x() - a.x(), abz = b.z() - a.z();
+            double len2 = abx * abx + abz * abz;
+            double t = len2 == 0 ? 0 : ((x - a.x()) * abx + (z - a.z()) * abz) / len2;
+            t = Math.max(0, Math.min(1, t));
+            double px = a.x() + abx * t, pz = a.z() + abz * t;
+            double py = a.y() + (b.y() - a.y()) * t;
+            double dx = x - px, dy = y - py, dz = z - pz;
+            double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < best) best = d;
+        }
+        return best;
     }
 
     private static float approachAngle(float current, float target, float maxStep) {

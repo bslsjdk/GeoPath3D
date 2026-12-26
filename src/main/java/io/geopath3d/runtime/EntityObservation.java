@@ -37,6 +37,7 @@ public final class EntityObservation {
     private final double accelBound;          // per-tick acceleration upper bound (model B; 0 for A)
     private final String model;
     private String unknownReason = ""; // diagnostic reason when model is UNKNOWN
+    private volatile EntityPrediction cachedPrediction; // PHASE-37: immutable prediction reused across ticks
 
     public EntityObservation(long entityId, String entityType, Shape3D shape, Vector3 position,
                              Vector3 velocity, long observedTick, Object worldToken, String dimension,
@@ -165,7 +166,12 @@ public final class EntityObservation {
             throw new IllegalStateException("observation expired at tick " + nowTick
                     + " (validTo " + validToTick + "); re-observe required");
         }
-        return new EntityPrediction(this);
+        EntityPrediction p = cachedPrediction;
+        if (p == null) {
+            p = new EntityPrediction(this);
+            cachedPrediction = p;
+        }
+        return p;
     }
 
     public EntityPrediction predict() { return predict(observedTick); }

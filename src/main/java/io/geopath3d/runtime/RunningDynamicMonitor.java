@@ -38,6 +38,9 @@ public final class RunningDynamicMonitor {
 
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
     private final ContactPolicy policy;
+    private io.geopath3d.action.Action cachedBoundsAction;
+    private io.geopath3d.movement.MovementProfile cachedBoundsProfile;
+    private AABB[] cachedSuffixBounds;
 
     public RunningDynamicMonitor(ContactPolicy policy) {
         if (policy == null) throw new IllegalArgumentException("policy required");
@@ -168,12 +171,10 @@ public final class RunningDynamicMonitor {
             return Verdict.risk("remaining action ends at " + endTick + " beyond prediction horizon " + windowEndTick);
         }
         var body = profile.collisionShape();
-        // broad phase over the remaining trajectory volume
-        AABB remainingBounds = null;
-        for (int i = startIndex; i < samples.size(); i++) {
-            AABB b = body.worldBounds(Transform3D.translation(samples.get(i).position()));
-            remainingBounds = remainingBounds == null ? b : remainingBounds.union(b);
-        }
+        // PHASE-37: broad phase over the remaining trajectory volume. Action trajectories are
+        // immutable, so the suffix bounds are computed once per (action, profile) and reused
+        // every tick; the broad phase remains exact (same boxes, same startIndex slice).
+        AABB remainingBounds = suffixBounds(action, profile, samples)[startIndex];
         int intervals = 0;
         for (DynamicObstacle ob : obstacles) {
             // window gate: an obstacle relevant to the remaining time range whose window does not
@@ -249,6 +250,25 @@ public final class RunningDynamicMonitor {
             }
         }
         return Verdict.safe(intervals, obstacles.size());
+    }
+
+    private AABB[] suffixBounds(io.geopath3d.action.Action action,
+                                io.geopath3d.movement.MovementProfile profile,
+                                List<ActionTrajectory.Sample> samples) {
+        if (action == cachedBoundsAction && profile == cachedBoundsProfile && cachedSuffixBounds != null)
+            return cachedSuffixBounds;
+        var body = profile.collisionShape();
+        AABB[] out = new AABB[samples.size()];
+        AABB acc = null;
+        for (int i = samples.size() - 1; i >= 0; i--) {
+            AABB b = body.worldBounds(Transform3D.translation(samples.get(i).position()));
+            acc = acc == null ? b : acc.union(b);
+            out[i] = acc;
+        }
+        cachedBoundsAction = action;
+        cachedBoundsProfile = profile;
+        cachedSuffixBounds = out;
+        return out;
     }
 
     /**

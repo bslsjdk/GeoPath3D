@@ -296,7 +296,7 @@ public final class ClientPhase37PerfHarness {
                 quietTicks++;
                 if (!stationary || !atCenter || quietTicks < 25) return;
                 startPlayer = FabricPlayerStateAdapter.capture(player);
-                int maxDx = (scenario == 3) ? 16 : 8;
+                int maxDx = (scenario == 3) ? 12 : 8;
                 collection = service.startCollection(source, arenaX - 8, arenaY - 3, arenaZ - 8,
                         arenaX + maxDx, arenaY + 4, arenaZ + 8, 0.5, 1024, player);
                 phase = 2;
@@ -376,7 +376,7 @@ public final class ClientPhase37PerfHarness {
             submitWaitPlan(client);
             return;
         }
-        goal = new Vector3(arenaX + (scenario == 3 ? 10.5 : 4.5), arenaY, arenaZ + 0.5);
+        goal = new Vector3(arenaX + (scenario == 3 ? 7.5 : 4.5), arenaY, arenaZ + 0.5);
         long nowTick = TickClock.current();
         long t0 = System.nanoTime();
         scenarioPlanStartNanos = t0;

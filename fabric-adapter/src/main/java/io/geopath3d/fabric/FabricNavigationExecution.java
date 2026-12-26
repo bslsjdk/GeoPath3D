@@ -86,6 +86,7 @@ public final class FabricNavigationExecution {
     private FabricEntityObservationSource entitySource;
     private long lastEntityRevision = DynamicRevision.current();
     private ObservationResult.Status lastObservationStatus = ObservationResult.Status.NOT_INITIALIZED;
+    private ObservationResult lastObservationResult = ObservationResult.notInitialized();
     private volatile List<EntityObservation> lastObservations = List.of();
     public void setEntityObservationSource(FabricEntityObservationSource src) { this.entitySource = src; }
     public FabricEntityObservationSource entityObservationSource() { return entitySource; }
@@ -227,6 +228,8 @@ public final class FabricNavigationExecution {
         acceptedDynamicRevision = gateDynamicRevision >= 0 ? gateDynamicRevision : lastEntityRevision;
         epochDisconnected = false;
         this.source = source;
+        cachedLiveVersion = null;
+        cachedLiveEnv = Long.MIN_VALUE;
         this.world = source.world();
         this.dimension = String.valueOf(world.getRegistryKey());
         this.coverage = coverage;
@@ -402,6 +405,7 @@ public final class FabricNavigationExecution {
                 var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
                         box.maxX() + 10, box.maxY() + 6, box.maxZ() + 10);
                 ObservationResult res = entitySource.observeResult(currentWorld, ticks, roi);
+                lastObservationResult = res;
                 var obs = res.observations();
                 // PHASE-26: observation outcome is explicit — a failure/expired/missing result is
                 // NOT "no entities"; it is recorded and gates RUNNING execution below.
@@ -414,6 +418,7 @@ public final class FabricNavigationExecution {
                 }
             } catch (RuntimeException ex) {
                 lastObservationStatus = ObservationResult.Status.FAILED;
+                lastObservationResult = ObservationResult.failed("entity observation failed");
             } finally {
                 io.geopath3d.runtime.PerfTrace.record("entity_observe", __e0, __ea, __ec);
             }
@@ -430,12 +435,11 @@ public final class FabricNavigationExecution {
             var profile = controller.handle() == null ? null : controller.handle().path().movementProfile();
             var action = controller.currentAction();
             String riskReason = null;
-            if (RunningDynamicMonitor.observationBlocked(
-                    new ObservationResult(lastObservationStatus == null ? ObservationResult.Status.NOT_INITIALIZED
-                            : lastObservationStatus, lastObservations, ticks, lastEntityRevision, ""))) {
+            if (RunningDynamicMonitor.observationBlocked(lastObservationResult)) {
                 riskReason = "dynamic observation " + lastObservationStatus;
             } else if (profile != null) {
-                var obstacles = DynamicAdapter.obstacles(lastObservations, currentWorld, dimension, ticks);
+                var obstacles = lastObservations.isEmpty() ? java.util.List.<io.geopath3d.dynamic.DynamicObstacle>of()
+                        : DynamicAdapter.obstacles(lastObservations, currentWorld, dimension, ticks);
                 var verdict = dynamicMonitor.check(action, controller.actionTick(), ticks,
                         ticks + 60, profile, obstacles);
                 if (verdict.risk()) riskReason = verdict.reason();
@@ -726,6 +730,8 @@ public final class FabricNavigationExecution {
     /** Must be called on world change / disconnect / death: releases input immediately. */
     /** PHASE-24: real client disconnect/disconnect-request: release input, abort recovery and bump epoch. */
     public void onDisconnect(String reason) {
+        cachedLiveVersion = null;
+        cachedLiveEnv = Long.MIN_VALUE;
         SESSION_EPOCH.incrementAndGet();
         epochDisconnected = true;
         if (recovery != null) { recovery.onDisconnect(reason); recovery = null; }
@@ -742,6 +748,8 @@ public final class FabricNavigationExecution {
     public long maxRecoveryTickNanos() { return maxRecoveryFirstTickNanos; }
 
     public void release() {
+        cachedLiveVersion = null;
+        cachedLiveEnv = Long.MIN_VALUE;
         plannedTimedPath = null;
         plannedDynamicRevision = -1;
         executionStartTick = -1;
@@ -765,8 +773,18 @@ public final class FabricNavigationExecution {
      * Version token scoped to the chunks the path actually touches (not the whole request).
      * Captured from the LIVE source (chunk load state + current chunk version) at this tick.
      */
+    private long cachedLiveEnv = Long.MIN_VALUE;
+    private RegionVersion cachedLiveVersion;
+
     private RegionVersion livePathVersion() {
-        return RegionVersion.captureForChunks(source, world, dimension, pathChunks);
+        long env = source.environmentVersion();
+        RegionVersion cached = cachedLiveVersion;
+        if (cached != null && cachedLiveEnv == env && cached.worldToken() == world
+                && dimension.equals(cached.dimension())) return cached;
+        RegionVersion live = RegionVersion.captureForChunks(source, world, dimension, pathChunks);
+        cachedLiveEnv = env;
+        cachedLiveVersion = live;
+        return live;
     }
 
     /**

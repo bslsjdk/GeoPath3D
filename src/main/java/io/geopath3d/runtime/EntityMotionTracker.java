@@ -118,10 +118,14 @@ public final class EntityMotionTracker {
                 }
                 return classify(h);
             }
-            Vector3 deltaPos = position.subtract(prev.pos);
-            Vector3 deltaVel = velocity.subtract(prev.vel);
-            double jump = deltaPos.length();
-            double accel = deltaVel.length() / dt;
+            double dpx = position.x() - prev.pos.x();
+            double dpy = position.y() - prev.pos.y();
+            double dpz = position.z() - prev.pos.z();
+            double dvx = velocity.x() - prev.vel.x();
+            double dvy = velocity.y() - prev.vel.y();
+            double dvz = velocity.z() - prev.vel.z();
+            double jump = Math.sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
+            double accel = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz) / dt;
             // teleport / unexplained position jump: beyond any velocity-driven displacement
             if (jump > cfg.teleportDistance()
                     || jump > cfg.maxSpeed() * dt + cfg.positionTolerance()) {
@@ -139,8 +143,10 @@ public final class EntityMotionTracker {
             // position/velocity consistency: r = (p_i - p_{i-1}) - v_prev * dt. Under the proven
             // acceleration bound the maximum true residual is 0.5*a_max*dt^2; anything larger
             // means the velocity model does not explain the motion -> UNKNOWN.
-            Vector3 expected = prev.vel.scale(dt);
-            double residual = deltaPos.subtract(expected).length();
+            double rx = dpx - prev.vel.x() * dt;
+            double ry = dpy - prev.vel.y() * dt;
+            double rz = dpz - prev.vel.z() * dt;
+            double residual = Math.sqrt(rx * rx + ry * ry + rz * rz);
             double residualBound = 0.5 * cfg.maxAccelerationBound() * dt * dt + cfg.positionTolerance() + 1e-9;
             if (residual > residualBound) {
                 h.samples.clear();
@@ -165,7 +171,10 @@ public final class EntityMotionTracker {
             if (prev != null) {
                 long dt = s.tick - prev.tick;
                 if (dt <= 0) continue;
-                double accel = s.vel.subtract(prev.vel).length() / dt;
+                double ax = s.vel.x() - prev.vel.x();
+                double ay = s.vel.y() - prev.vel.y();
+                double az = s.vel.z() - prev.vel.z();
+                double accel = Math.sqrt(ax * ax + ay * ay + az * az) / dt;
                 maxAccel = Math.max(maxAccel, accel);
             }
             prev = s;
@@ -194,8 +203,7 @@ public final class EntityMotionTracker {
 
     /** Forgets every entity not present in the current observation (removal/unload/dimension). */
     public void retainOnly(Set<Long> present) {
-        Set<Long> keep = present == null ? Set.of() : new HashSet<>(present);
-        history.keySet().retainAll(keep);
+        history.keySet().retainAll(present == null ? Set.of() : present);
     }
 
     public void reset(long entityId) {

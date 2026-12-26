@@ -112,6 +112,13 @@ Phase33 的恢复重试在 `FabricRuntimeRecovery.PlanHandle.done()`（客户端
     - phase25 **20/20**；phase26 **20/20**；phase27 **28/28**
     - phase23 **12/14**：`stone_to_ice_replan` `PLAYER_STATE_UNSTABLE player moved during planning`、`ice_to_stone_replan` `REPLAN_RETRY_EXHAUSTED ... firstReason=collides tick=3369 action=WALK expanded=2`。根因：Phase23 的恢复观测源会看到自然生成的被动生物/蝙蝠——路上的生物让动态恢复规划碰撞失败，碰到静止玩家的生物把玩家推开导致规划期 `player moved`。修复：Phase23 每个场景边界清除竞技场附近的环境生物（`MobEntity`/`PassiveEntity`，Phase23 自己不生成实体）。验证 run `51907244216`（commit `de49664`）。
   - run `51902828651`（commit `961f70e`，`only=acceptance,phase21,phase25`）：acceptance **13/13**、phase21 **13/13**、phase25 **20/20**。
+  - Phase26/27 僵尸平滑驱动修复：见 commit `7887f97` 与下方验证 run。
+  - phase23 环境生物修复后单跑：run `51907244216`（commit `de49664`）**14/14**（kind=done，5147 ticks）。
+  - 统一回归 run `51908435037`（commit `04555ec`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`）：
+    - acceptance **13/13**、phase21 **13/13**、phase23 **14/14**、phase25 **20/20**、phase26 **20/20**；
+    - phase27 **27/28**：`safe_wait` 首计划 `WAIT:10@3718` 启动时平移后某步超出当次门禁新观测的 validTo 窗口（窗口 [3734,3754] 不覆盖 [3744,3763]），被门禁正确拒绝；重规划时观测到 UNKNOWN（`motion model not provable (UNKNOWN)`）又拒绝一次，第 3 次已无 WAIT 计划并安全到达（`ARRIVED_SAFE`，严格 `WAITED_THEN_ARRIVED` 断言判失败）。
+    - 根因：Phase26/27 的僵尸驱动每 tick 在服务端 `refreshPositionAndAngles(origin+v*dt)` 瞬移位置，客户端收到的包时序不一致导致单 tick 位置残差 0.2–0.4，motion tracker 正确判为 UNKNOWN（安全门禁工作正常，是测试实体运动不平滑）。
+    - 修复（commit `7887f97`）：Phase26/27 改为平滑服务端物理驱动（每 tick `setVelocity` + `velocityModified`，`noGravity`，不再逐 tick 瞬移坐标），僵尸仍以恒速移动但运动连续。验证 run `51910494550`（`only=phase26,phase27`）。
 - 未修改 Phase21/25/acceptance 既有断言（stairs/绕障/转向/偏离/实体证据阈值保持原样）；新增断言仅更严格（如 noPath 必须 REJECTED）。
 
 ## 4. 性能变化

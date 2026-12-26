@@ -92,29 +92,29 @@ FabricNavigationService.submitDynamic
 
 | 场景 | 指标 | 基线 A* | 优化 A* | 变化 |
 |---|---|---|---|---|
-| no_entity | P50 ms | 738 | 356 | −52% |
-| | alloc MB/plan | 303 | 75 | −75% |
+| no_entity | P50 ms | 738 | 571 | −23% |
+| | alloc MB/plan | 303 | 77 | −75% |
 | | expanded / generated | 200 / 4776 | 200 / 4776 | 相同 |
-| static_clear（误差增长静态实体） | P50 ms | 524 | 280 | −47% |
-| | alloc MB/plan | 232 | 64 | −72% |
-| static_blocked（无解，预算耗尽） | P50 ms | 13021 | 3417 | −74% |
-| | P95 ms | 14351 | 3747 | −74% |
-| | alloc MB/plan | 6525 | 1459 | −78% |
+| static_clear（误差增长静态实体） | P50 ms | 524 | 276 | −47% |
+| | alloc MB/plan | 232 | 59 | −75% |
+| static_blocked（无解，预算耗尽） | P50 ms | 13021 | 2646 | −80% |
+| | P95 ms | 14351 | 2700 | −81% |
+| | alloc MB/plan | 6525 | 1178 | −82% |
 | | expanded / generated | 6000 / 144000 | 6000 / 144000 | 相同 |
-| crossing | P50 ms | 1542 | 909 | −41% |
-| | alloc MB/plan | 851 | 187 | −78% |
+| crossing | P50 ms | 1542 | 609 | −60% |
+| | alloc MB/plan | 851 | 182 | −79% |
 | | arrival | 98 | 98 | 相同 |
-| same_direction | P50 ms | 620 | 333 | −46% |
-| | alloc MB/plan | 339 | 78 | −77% |
+| same_direction | P50 ms | 620 | 336 | −46% |
+| | alloc MB/plan | 339 | 84 | −75% |
 | | arrival | 76 | 76 | 相同 |
-| two_entities | P50 ms | 2561 | 1201 | −53% |
-| | alloc MB/plan | 1617 | 372 | −77% |
+| two_entities | P50 ms | 2561 | 1047 | −59% |
+| | alloc MB/plan | 1617 | 328 | −80% |
 | | arrival | 114 | 114 | 相同 |
-| wait_needed（Phase27 阻塞） | P50 ms | 1148 | 590 | −49% |
+| wait_needed（Phase27 阻塞） | P50 ms | 1148 | 514 | −55% |
 | | alloc MB/plan | 678 | 156 | −77% |
 | | arrival / WAIT | 92 / true | 92 / true | 相同 |
-| long_window（3000 tick 窗口） | P50 ms | 525 | 296 | −44% |
-| | alloc MB/plan | 294 | 80 | −73% |
+| long_window（3000 tick 窗口） | P50 ms | 525 | 464 | −12% |
+| | alloc MB/plan | 294 | 70 | −76% |
 | | arrival | 82 | 82 | 相同 |
 
 冷 JVM 单次对比（静态堵住终点）：checker candidate 10.7 s → 6.7 s（模拟 2.1 s → 1.9 s，验证 5.3 s → 2.1 s）；单次分配 11.1 GB → 2.3 GB。
@@ -127,27 +127,31 @@ FabricNavigationService.submitDynamic
 
 ### 5.1 发现的两个 SIPP 缺陷（已修复）
 
-**缺陷：预测误差被重复膨胀。** `DynamicObstacle.boundsOver(t0,t1)` 的契约与两个真实实现（`ConstantVelocityObstacle`、`DynamicAdapter`→`EntityPrediction.conservativeBoundsOver`）都已在返回体积中包含 `maxErrorOver` 误差包络；但 `SippActionPlanner`/`CompactSippActionPlanner.safeIntervals` 与 `TemporalActionPlanner`/`CompactTemporalActionPlanner.waitSafe` 又按 `maxErrorOver` 再 `inflate` 一次。后果：
+**缺陷：SIPP 安全区间把预测误差重复膨胀。** `DynamicObstacle.boundsOver(t0,t1)` 的两个真实实现（`ConstantVelocityObstacle`、`DynamicAdapter`→`EntityPrediction.conservativeBoundsOver`）都已在返回体积中包含 `maxErrorOver` 误差包络；但 `SippActionPlanner`/`CompactSippActionPlanner.safeIntervals` 又按 `maxErrorOver` 再 `inflate` 一次。后果：
 - SIPP 安全区间被显著缩短：`static_clear`（静态实体在 (2.5,64,2.5)，误差 0.02/tick，窗口 900）起点安全区间被算成 `[0,33]` 而不是约 `[0,69]`，6000 预算内无解（基线 6.9 s/plan、5.0 GB/plan）；
 - 横穿/同向/双实体场景 SIPP 不必要地等待或绕行：到达 tick 109/93/145，而 A* 为 98/76/114；
-- `waitSafe` 同样偏保守，拒绝本可证明安全的 WAIT。
+- `long_window`（3000 tick）SIPP 失败：54.9 s/plan、41 GB/plan、6000 展开耗尽。
 
-**修复**：4 个规划器都改为直接使用 `boundsOver`（仍要求 `maxErrorOver` 有限，未知误差仍拒绝）；在 `DynamicObstacle.boundsOver` 上写明"已包含误差包络、调用方不得二次膨胀"的契约。修复后：
+**修复**：`SippActionPlanner` 与 `CompactSippActionPlanner.safeIntervals` 改为直接使用 `boundsOver`（仍要求 `maxErrorOver` 有限，未知误差仍拒绝）；在 `DynamicObstacle.boundsOver` 注释中说明该体积已含误差包络。
+
+**A* 的 `waitSafe` 同样重复膨胀，但本次保留（保守）。** 去掉 A* `waitSafe` 的二次膨胀后，A* 会生成更长的初始 WAIT；真实客户端 Phase-26 的 start gate 在新观测为 UNKNOWN（20 tick 有效期）时正确地拒绝这种平移后的时间表：`crossing_path`、`entity_leaves_path` 报 `start-rejected`，phase26 18/20（其余五套通过）。因此 `TemporalActionPlanner`/`CompactTemporalActionPlanner.waitSafe` 保持原样，只修 SIPP；这是"保守但正确"与"更优但会改变计划形状"之间的取舍，已在此记录。
+
+修复后：
 
 | 场景 | 基线 SIPP | 优化 SIPP | 优化 A* |
 |---|---|---|---|
-| static_clear | 失败（6.9 s，5.0 GB） | ok，arrival 76，P50 410 ms | ok，76，280 ms |
-| crossing | ok，arrival 109（有 WAIT） | ok，arrival 98，P50 812 ms | ok，98，909 ms |
-| same_direction | ok，arrival 93（有 WAIT） | ok，arrival 76，P50 402 ms | ok，76，333 ms |
-| two_entities | ok，arrival 145（有 WAIT） | ok，arrival 114，P50 1928 ms | ok，114，1201 ms |
-| wait_needed | ok，92，WAIT | ok，92，WAIT | ok，92，WAIT |
-| long_window | 失败（54.9 s，41 GB） | ok，arrival 82，P50 533 ms，341 MB | ok，82，296 ms，80 MB |
-| static_blocked（无解） | 失败（10.5 s，7.7 GB，1837 展开） | 失败（19.7 s，10.4 GB，6000 展开） | 失败（3.4 s，1.5 GB，6000 展开） |
+| static_clear | 失败（6.9 s，5.0 GB） | ok，arrival 76，P50 348 ms，124 MB | ok，76，276 ms，59 MB |
+| crossing | ok，arrival 109（有 WAIT） | ok，arrival 98，P50 756 ms，289 MB | ok，98，609 ms，182 MB |
+| same_direction | ok，arrival 93（有 WAIT） | ok，arrival 76，P50 456 ms，145 MB | ok，76，336 ms，84 MB |
+| two_entities | ok，arrival 145（有 WAIT） | ok，arrival 114，P50 1387 ms，747 MB | ok，114，1047 ms，328 MB |
+| wait_needed | ok，92，WAIT | ok，92，WAIT，823 ms | ok，92，WAIT，514 ms |
+| long_window | 失败（54.9 s，41 GB） | ok，arrival 82，620 ms，341 MB | ok，82，464 ms，70 MB |
+| static_blocked（无解） | 失败（10.5 s，7.7 GB，1837 展开） | 失败（21.0 s，10.4 GB，6000 展开） | 失败（2.6 s，1.2 GB，6000 展开） |
 
 ### 5.2 策略结论（P1）
 
 - 修复后 SIPP 与 A* 在全部 8 个场景的 success 与 arrival tick 完全一致（无解场景均失败），路径均通过 `PathValidator`，`wait_needed` 两者都包含真实 WAIT 段。
-- SIPP 的展开数显著更少（例如 two_entities 220 vs 1162、crossing 124 vs 536），在有解场景的 P50 与 A* 接近（crossing 812 vs 909 ms、wait_needed 460 vs 590 ms），但在 two_entities 更慢（1928 vs 1201 ms），因为每个位置的 safe-interval 计算需要扫描整个窗口；在无解/预算耗尽场景 SIPP 需要 6000 次展开且每位置算安全区间，耗时 19.7 s、10.4 GB，远高于 A* 的 3.4 s、1.5 GB。
+- SIPP 的展开数显著更少（例如 two_entities 220 vs 1180、crossing 124 vs 555），但每个位置的 safe-interval 计算需要扫描整个窗口，P50 在有解场景与 A* 接近或略慢（crossing 756 vs 609 ms、same_direction 456 vs 336 ms、two_entities 1387 vs 1047 ms、wait_needed 823 vs 514 ms）；在无解/预算耗尽场景 SIPP 需要 6000 次展开且每位置算安全区间，耗时 21.0 s、10.4 GB，远高于 A* 的 2.6 s、1.2 GB。
 - 结论：**运行时保持 A* 默认，不启用 AUTO**。SIPP 适合"有解且窗口较短"的对照/后续候选；当前没有可靠的先验判断是否有解，切换到 SIPP 会让恢复/阻塞场景明显变慢。未改动 `Mode`/运行时选择逻辑。
 
 ## 6. 恢复规划优化（P1）
@@ -181,7 +185,7 @@ FabricNavigationService.submitDynamic
 
 - 第 4 节数据：手机本地 aarch64，JDK 21.0.13.1，`-Xmx512m`，1 次预热 + 5 次测量，P50/P95/max、`ThreadMXBean` 线程分配、`Runtime` live heap。
 - 第 11 节云端数据：GitHub Actions x86_64，JDK 21，仅用于相对对照，**不是手机数据**。
-- 每 plan 分配下降约 72–78%；live heap 同步下降（如 static_blocked 198→104 MB、crossing 69→73 MB 波动）。分配下降主要来自 Long 装箱、候选列表/集合与每 tick 碰撞体列表的消除。
+- 每 plan 分配下降约 75–82%；live heap 同步下降（如 static_blocked 198→149 MB）。分配下降主要来自 Long 装箱、候选列表/集合与每 tick 碰撞体列表的消除。
 - 未改变 GC/堆参数；未在本地运行 `gradlew` 重活（遵守低内存约束）。
 
 ## 11. 云端 benchmark

@@ -151,14 +151,31 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
             client.player.requestRespawn();
         }
         if (isEnabled() && !finished && (p26ZombieVx != 0 || p26ZombieVz != 0)) driveZombies(client);
+        // PHASE-35: after a start-gate rejection, feed a few real observation samples so the
+        // motion tracker can rebuild history after a packet-timing UNKNOWN before replanning.
+        // The safety gate and the scenario assertions are unchanged.
+        if (isEnabled() && !finished && p26RetryWait > 0 && client.world != null && client.player != null) {
+            var src = execution == null ? null : execution.entityObservationSource();
+            if (src != null) {
+                var box = FabricPlayerStateAdapter.capture(client.player).box();
+                var roi = io.geopath3d.geometry.AABB.of(
+                        box.minX() - 8, box.minY() - 6, box.minZ() - 8,
+                        box.maxX() + 12, box.maxY() + 8, box.maxZ() + 8);
+                src.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
+            }
+            if (--p26RetryWait == 0 && !finished) replanDynamicNow(client);
+            return;
+        }
         super.tick(client);
     }
 
     private long p26LastVersion = Long.MIN_VALUE;
     private int p26QuietTicks;
+    /** PHASE-35: bounded wait before replanning after a start-gate rejection. */
+    private int p26RetryWait;
 
     private void resetScenarioCounters() {
-        p26ExecTicks = 0; p26PlanAttempts = 0;
+        p26ExecTicks = 0; p26PlanAttempts = 0; p26RetryWait = 0;
         p26ObservedNow = 0; p26MaxObserved = 0;
         p26RevisionStart = DynamicRevision.current();
         p26RevisionNow = p26RevisionStart;
@@ -401,7 +418,12 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                                     || st.contains("dynamic revision"));
                         if (retryable) {
                             event("start-rejected retry " + p26PlanAttempts + ": " + st);
-                            replanDynamicNow(client);
+                            // PHASE-35: a fresh observation can be UNKNOWN for a tick or two
+                            // (packet-timing velocity/position residual); its 20-tick horizon
+                            // then rejects a shifted WAIT schedule. Wait for a few observation
+                            // samples before the next bounded attempt instead of replanning
+                            // every ~2 ticks until the retry budget is gone.
+                            p26RetryWait = 8;
                             return;
                         }
                         failScenario(client, "start-rejected");

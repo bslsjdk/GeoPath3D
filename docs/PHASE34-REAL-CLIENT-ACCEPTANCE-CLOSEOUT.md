@@ -149,7 +149,7 @@ benchmark-phase2：run `51904941299`（phase34 `5dbea86`）对比基线 run `518
 
 ## 6. 最终 commit、workflow run ID 与 bootstrap
 
-- 最终代码 HEAD（合入 bootstrap）：见本节末尾 git 提交哈希。
+- 最终代码 HEAD（合入 `bootstrap`）：`7fade9e2c7d8c773db538484b37d118e2e8e2cdd`（本报告该哈希之后的文档补写不改任何代码）。
 - 覆盖全部六套真实客户端验收的最终代码验证（所有 job 均通过 `tools/check_acceptance_json.py` 严格校验）：
   - 在最终代码 `7887f97`（本报告最终 commit 的代码父提交，仅报告文档不同）上验证 phase26/27：run **`51910494550`** → phase26 **20/20**、phase27 **28/28**。
   - 在代码等价提交 `04555ec`（与 `7887f97` 仅差 Phase26/27 harness 两文件，而这四套 harness 未改动）上验证其余四套：run **`51908435037`** → acceptance **13/13**、phase21 **13/13**、phase23 **14/14**、phase25 **20/20**（同 run phase26 亦 20/20）。

@@ -79,6 +79,8 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     private String p27Classification = "";
     private long p27LastVersion = Long.MIN_VALUE;
     private int p27QuietTicks;
+    /** PHASE-35: bounded wait before replanning after a start-gate rejection. */
+    private int p27RetryWait;
     private final FabricEntityObservationSource observationSource =
             new FabricEntityObservationSource(3, 900, 0.02,
                     new EntityMotionTrackerConfigCustom(0.02, 0.08).config());
@@ -119,6 +121,21 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
             client.player.requestRespawn();
         }
         if (isEnabled() && !finished && (p27ZombieVx != 0 || p27ZombieVz != 0)) driveZombies(client);
+        // PHASE-35: keep the observation source fed while waiting for a plan / a retry. The
+        // start gate revalidates the shifted schedule against a FRESH observation; multi-tick
+        // gaps between the plan-time sample and the gate let a moving zombie be classified
+        // UNKNOWN (20-tick horizon), so a plan starting with WAIT was correctly rejected.
+        // Gate, planner, retry bound and assertions are unchanged.
+        if (isEnabled() && !finished && client.world != null && client.player != null
+                && phase != 2 && phase != 3 && phase != 5) {
+            io.geopath3d.geometry.AABB roi = io.geopath3d.geometry.AABB.of(
+                    centerX - 8, centerY - 6, centerZ - 8, centerX + 12, centerY + 8, centerZ + 8);
+            observationSource.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
+        }
+        if (isEnabled() && !finished && p27RetryWait > 0 && client.world != null && client.player != null) {
+            if (--p27RetryWait == 0 && !finished) replanDynamicNow(client);
+            return;
+        }
         super.tick(client);
     }
     @Override protected String outPath() { return System.getProperty("geopath3d.phase27.out", "phase27.json"); }
@@ -181,7 +198,7 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
     }
 
     private void resetScenarioCounters() {
-        p27ExecTicks = 0; p27PlanAttempts = 0;
+        p27ExecTicks = 0; p27PlanAttempts = 0; p27RetryWait = 0;
         if (service != null) service.setDynamicMaxExpansions(6000);
         p27ObservedNow = 0; p27MaxObserved = 0;
         p27RevisionStart = DynamicRevision.current();
@@ -474,7 +491,20 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                         String st = execution.status() == null ? "" : execution.status();
                         boolean retryable = (st.contains("shifted schedule") || st.contains("plan schedule expired")
                                 || st.contains("dynamic revision")) && p27PlanAttempts < 5;
-                        if (retryable) { replanDynamicNow(client); return; }
+                        if (retryable) {
+                            event("start-rejected retry " + p27PlanAttempts + ": " + st);
+                            var src = execution == null ? null : execution.entityObservationSource();
+                            if (src != null && src.lastResult() != null) {
+                                for (var o : src.lastResult().observations())
+                                    event("gate obs id=" + o.entityId() + " model=" + o.model()
+                                            + " reason=" + o.unknownReason() + " obsTick=" + o.observedTick()
+                                            + " validTo=" + o.validToTick());
+                            }
+                            // PHASE-35: wait a few real observation ticks so the tracker can
+                            // rebuild history after a transient UNKNOWN before the next attempt.
+                            p27RetryWait = 8;
+                            return;
+                        }
                         failScenario(client, "start-rejected:" + st);
                         return;
                     }

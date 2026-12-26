@@ -141,13 +141,13 @@ FabricNavigationService.submitDynamic
 根因链：Phase35 让规划显著变快，计划可能在同一客户端 tick 内完成；`submitDynamic` 的观测与 start gate 的 fresh 观测因此可能落在同一个 `TickClock` tick。若集成服务端在这两次调用之间推进了一 tick，观测源会读到不同的实体位置；`EntityMotionTracker` 对同一 tick 的两次矛盾样本正确地判 UNKNOWN 并清空历史（有效期只有 20 tick）。计划开头的 WAIT 让首个 WALK 超过这 20 tick，start gate 按安全契约正确拒绝；原重试循环每 ~2 tick 重规划一次，6 次在历史重建前耗尽。
 
 修复（均为 harness/观测源层，start gate、规划器、UNKNOWN 语义、重试上限、场景断言均未改）：
-- `FabricEntityObservationSource` 对相同 `(tick, dimension, ROI)` 的重复调用返回该 tick 已采集的观测（`4f6b8fd`），使 tracker 看到与 tick 索引一致的观测流；
+- `FabricEntityObservationSource` 改为每个客户端 tick 对**所有相关实体**只记录一次（每个实体一个 tracker 样本），各调用方按自己的 ROI 过滤该 tick 的快照（`4f6b8fd` 先做同 `(tick,dimension,ROI)` 去重，`05b508b` 进一步改为 per-tick 全量快照，因为 Phase27 的 collect/plan/gate ROI 略有差异，仅按 ROI 去重仍会重复观测）；
 - Phase26 harness 在等待规划/重试期间每 tick 向观测源喂样本，避免多 tick 间隔（`8090f6b`）；
 - Phase26 僵尸改为在服务端 `START_WORLD_TICK` 固定相位驱动（`c7f2ff8`），消除 client tick `server.execute` 与服务端实体 tick 的竞态；
 - start-rejected 后等待 8 tick 再继续有界重试（`2dffef2`）；
 - AutoNav acceptance 的 STALE 重试在 `beginCollect` 重新捕获当前 `startPlayer`（`c7f2ff8`）；此前重试仍用旧起点，会反复触发同一 `player moved during planning` 门禁（run 51924852003 detour_wall 12/13）。
 
-证据：run 51927255717（`8090f6b`）phase26 **20/20**；诊断事件在个别 tick 仍记录到一次同 tick 矛盾，但重试可恢复；最终 `4f6b8fd` 加入 per-tick 去重后重新跑六套，结果见第 9 节。
+证据：run 51927255717（`8090f6b`）phase26 **20/20**；`4f6b8fd`（run 51928129040）acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase26 20/20，但 phase27 24/28（4 个 WAIT 场景 start-rejected，ROI 不同导致同 tick 重复观测）；`05b508b` 改为 per-tick 全量实体快照后重跑 phase27，结果见第 9 节。
 
 修复后：
 
@@ -251,7 +251,8 @@ FabricNavigationService.submitDynamic
 | build（phase35，`2dffef2`，全量核心 + 校验工具） | 51924849094 | success |
 | build（`a4744f3`，全量核心） | 51923566326 | success |
 | build（`2b79573`，全量核心） | 51921596813 | success |
-| fabric-client-autonav（六套，`4f6b8fd`） | 51928129040 | 见第 9 节 |
+| fabric-client-autonav（六套，`4f6b8fd`） | 51928129040 | failure（phase27 24/28；其余五套通过） |
+| fabric-client-autonav（phase27 only，`05b508b`） | 51929454369 | 见第 9 节 |
 | fabric-client-autonav（phase26 only，`8090f6b`） | 51927255717 | success（phase26 20/20） |
 | fabric-client-autonav（acceptance+phase26，`c7f2ff8`） | 51925963481 | acceptance 13/13；phase26 17/20 |
 | fabric-client-autonav（acceptance+phase26，`2dffef2`） | 51924852003 | acceptance 12/13；phase26 17/20 |

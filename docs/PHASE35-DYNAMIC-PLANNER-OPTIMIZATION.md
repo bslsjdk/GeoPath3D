@@ -147,7 +147,7 @@ FabricNavigationService.submitDynamic
 - start-rejected 后等待 8 tick 再继续有界重试（`2dffef2`）；
 - AutoNav acceptance 的 STALE 重试在 `beginCollect` 重新捕获当前 `startPlayer`（`c7f2ff8`）；此前重试仍用旧起点，会反复触发同一 `player moved during planning` 门禁（run 51924852003 detour_wall 12/13）。
 
-证据：run 51927255717（`8090f6b`）phase26 **20/20**；`4f6b8fd`（run 51928129040）acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase26 20/20，但 phase27 24/28（4 个 WAIT 场景 start-rejected，ROI 不同导致同 tick 重复观测）；`05b508b` 改为 per-tick 全量实体快照后 phase27 25/28（仍为 start-rejected：safe_wait/wait_node_execution 的 gate 观测 UNKNOWN，different_departure_time 平移后真实碰撞）。随后给 Phase27 加上与 Phase26 相同的"等待期间每 tick 喂观测 + start-rejected 后等 8 tick 再有界重试"（`e455314`），重跑结果见第 9 节。
+证据：run 51927255717（`8090f6b`）phase26 **20/20**；`4f6b8fd`（run 51928129040）acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase26 20/20，但 phase27 24/28（4 个 WAIT 场景 start-rejected，ROI 不同导致同 tick 重复观测）；`05b508b` 改为 per-tick 全量实体快照后 phase27 25/28（仍为 start-rejected：safe_wait/wait_node_execution 的 gate 观测 UNKNOWN，different_departure_time 平移后真实碰撞）。随后给 Phase27 加上与 Phase26 相同的"等待期间每 tick 喂观测 + start-rejected 后等 8 tick 再有界重试"（`e455314`），run 51930500648 仍为 21/28；gate 诊断给出真实原因：`position residual 0.196 > bound 0.14 (position inconsistent with velocity)`。Phase27 的僵尸仍由客户端 tick 的 `server.execute` 驱动，与服务端实体 tick 竞态，客户端看到的速度包与位置增量不一致 → tracker 持续 UNKNOWN。改为与 Phase26 相同的服务端 `START_WORLD_TICK` 固定相位驱动（`ec18638`）。
 
 修复后：
 
@@ -253,7 +253,8 @@ FabricNavigationService.submitDynamic
 | build（`2b79573`，全量核心） | 51921596813 | success |
 | fabric-client-autonav（六套，`4f6b8fd`） | 51928129040 | failure（phase27 24/28；其余五套通过） |
 | fabric-client-autonav（phase27 only，`05b508b`） | 51929454369 | failure（phase27 25/28） |
-| fabric-client-autonav（phase27 only，`e455314`） | 51930500648 | 见第 9 节 |
+| fabric-client-autonav（phase27 only，`e455314`） | 51930500648 | failure（phase27 21/28） |
+| fabric-client-autonav（phase27 only，`ec18638`） | 51931913285 | 见第 9 节 |
 | fabric-client-autonav（phase26 only，`8090f6b`） | 51927255717 | success（phase26 20/20） |
 | fabric-client-autonav（acceptance+phase26，`c7f2ff8`） | 51925963481 | acceptance 13/13；phase26 17/20 |
 | fabric-client-autonav（acceptance+phase26，`2dffef2`） | 51924852003 | acceptance 12/13；phase26 17/20 |

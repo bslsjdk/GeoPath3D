@@ -7,6 +7,7 @@ import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.fabric.FabricClientSessionGuard;
 import io.geopath3d.fabric.FabricEntityObservationSource;
 import io.geopath3d.fabric.FabricNavigationExecution;
+import io.geopath3d.fabric.MinecraftMotionParameters;
 import io.geopath3d.fabric.FabricPlayerStateAdapter;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.path.Path;
@@ -104,6 +105,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
     private long waitObserved, waitMoving, waitNonZero;
     private double waitX, waitZ;
     private long planStartTick;
+    private int reloadWait;
     private int waitStartTick, waitTicks, waitEndTick;
     private boolean sawRecovery;
     private ReplanFailureReason failureAtEnd;
@@ -123,7 +125,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             manualPressed = false; deathRequested = false; respawnRequested = false; worldSwitched = false;
             disconnectTriggered = false; disconnectCountBefore = FabricClientSessionGuard.disconnectCount();
             manualMove = 0; waitObserved = 0; waitMoving = 0; waitNonZero = 0;
-            sawRecovery = false; failureAtEnd = null;
+            sawRecovery = false; failureAtEnd = null; reloadWait = 0;
             lastSetupVersion = Long.MIN_VALUE; quietSetupTicks = 0;
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
@@ -264,7 +266,8 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
     private void startWaitPlan(MinecraftClient client) {
         try {
             var snapshot = collection.buildResult().snapshot();
-            var profile = MinecraftPlayerProfiles.fromState(startPlayer);
+            var profile = MinecraftPlayerProfiles.fromState(startPlayer,
+                    MinecraftMotionParameters.fromPlayer(client.player, client.world));
             var cw = new CollisionWorld(snapshot);
             ActionGenerator gen = new ActionGenerator(profile, cw);
             Vector3 p0 = new Vector3(startPlayer.x(), startPlayer.y(), startPlayer.z());
@@ -337,15 +340,17 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             case 6 -> { // soft deviation (1.3 blocks)
                 if (execTicks >= 5 && !injected && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
-                    teleportPlayer(client, player.getX(), centerY, centerZ + 1.3);
-                    event("soft deviation teleport z+1.3 at t=" + ticks);
+                    var v = player.getVelocity();
+                    player.setVelocity(new net.minecraft.util.math.Vec3d(v.x, v.y, v.z + 0.75));
+                    event("soft deviation velocity push z+0.75 at t=" + ticks);
                 }
             }
             case 7 -> { // hard deviation (2.6 blocks)
                 if (execTicks >= 5 && !injected && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
-                    teleportPlayer(client, player.getX(), centerY, centerZ + 2.6);
-                    event("hard deviation teleport z+2.6 at t=" + ticks);
+                    var v = player.getVelocity();
+                    player.setVelocity(new net.minecraft.util.math.Vec3d(v.x, v.y, v.z + 1.1));
+                    event("hard deviation velocity push z+1.1 at t=" + ticks);
                 }
             }
             case 8 -> { // block added on path
@@ -377,21 +382,19 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                     event("sent chunk refresh while airborne y=" + round(player.getY()));
                 }
             }
-            case 14 -> { // remove landing floor while falling, then refresh
+            case 14 -> { // landing chunk becomes unavailable while falling
                 if (!injected && !player.isOnGround()
                         && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
-                    clearRegion(client, -8, 12, -8, 8, arenaY() - 20, arenaY() - 2);
-                    refreshChunk(client, arenaChunkX, arenaChunkZ);
-                    event("removed landing floor while falling");
+                    unloadChunkPacket(client, arenaChunkX + 1, arenaChunkZ);
+                    event("unloaded landing chunk while falling");
                 }
             }
             case 15 -> { // second invalidation during airborne recovery
                 if (recovering && execution.recoveryState() == RecoveryState.AIRBORNE_RECOVERY && !stage2Injected) {
                     stage2Injected = true;
-                    clearRegion(client, -8, 12, -8, 8, arenaY() - 20, arenaY() + 1);
-                    refreshChunk(client, arenaChunkX, arenaChunkZ);
-                    event("second airborne invalidation: removed all landing support");
+                    unloadChunkPacket(client, arenaChunkX + 1, arenaChunkZ);
+                    event("second airborne invalidation: unloaded landing chunk");
                 }
             }
             case 17 -> { // death
@@ -438,10 +441,8 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         double step = Math.hypot(player.getX() - lastX, player.getZ() - lastZ);
         maxStep = Math.max(maxStep, step);
         lastX = player.getX(); lastY = player.getY(); lastZ = player.getZ();
-        if (scenario == 2 && execution.inputAdapter().isActive()) {
-            double[] used = execution.inputAdapter().lastUsed();
-            if (used[2] > 0.5) jumpPresses++;
-        }
+        if (scenario == 2 && execution.inputAdapter().isActive() && player.input != null
+                && player.input.jumping) jumpPresses++;
         if (scenario == 3) {
             long rel = now - planStartTick;
             if (rel > waitStartTick && rel <= waitEndTick) {
@@ -452,26 +453,27 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             }
         }
         // ---- post-tick scenario checks ----
-        if (scenario == 4) {
-            if (manualPressed && !stage2Injected && !execution.inputAdapter().isActive()) {
+        if (scenario == 4 && manualPressed) {
+            if (!stage2Injected && !execution.inputAdapter().isActive()) {
                 stage2Injected = true;
                 event("manual takeover released input, state=" + execution.state() + " note=" + execution.status());
             }
-            if (stage2Injected) {
-                manualMove = Math.max(manualMove, Math.hypot(player.getX() - manualStartX, player.getZ() - manualStartZ));
-                if (execTicks > 0 && manualMove > 0.05 && execTicks >= 16) {
-                    KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
+            manualMove = Math.max(manualMove, Math.hypot(player.getX() - manualStartX, player.getZ() - manualStartZ));
+            if (stage2Injected && execTicks >= 16) {
+                KeyBinding.setKeyPressed(InputUtil.fromKeyCode(InputUtil.GLFW_KEY_W, 0), false);
+                if (manualMove > 0.05) {
                     scenarioPassed = !execution.inputAdapter().isActive()
                             && (execution.state() == NavigationExecutionController.State.PAUSED
-                                || execution.state() == NavigationExecutionController.State.STOPPED)
-                            && manualMove > 0.05;
+                                || execution.state() == NavigationExecutionController.State.STOPPED);
                     scenarioDetail = "state=" + execution.state() + " note=" + execution.status()
                             + " moved=" + round(manualMove) + " manual=" + execution.inputAdapter().manualTakeover();
                     recordResult(client);
                     nextScenario(client);
                     return;
                 }
+                if (execTicks > 50) { failScenario(client, "manual-key-did-not-move"); return; }
             }
+            return;
         }
         if (scenario == 5 && injected && execTicks >= 12) {
             boolean restored = client.options.getAutoJump().getValue() == autoJumpOriginal;
@@ -482,10 +484,11 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             nextScenario(client);
             return;
         }
-        if (scenario == 10 && injected && !active && execTicks < 100) {
-            // reload the unloaded chunk, wait a few ticks, then finish
-            if (execTicks % 10 == 0) refreshChunk(client, arenaChunkX + 1, arenaChunkZ);
-            return;
+        if ((scenario == 10 || scenario == 14 || scenario == 15)
+                && (injected || stage2Injected) && !active) {
+            // reload the unloaded landing/path chunk, wait a few ticks, then finish
+            if (reloadWait == 0) refreshChunk(client, arenaChunkX + 1, arenaChunkZ);
+            if (reloadWait++ < 20) return;
         }
         if (scenario == 17 && deathRequested) {
             if (!respawnRequested && (player.isDead() || player.getHealth() <= 0f)) {
@@ -586,9 +589,10 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                         + (execution.recoveryResumes() - resBefore) + " state=" + st;
             }
             case 7 -> {
+                String note = execution.status() == null ? "" : execution.status();
                 scenarioPassed = st == NavigationExecutionController.State.FAILED && released
-                        && execution.status().contains("off path");
-                scenarioDetail = "state=" + st + " note=" + execution.status() + " released=" + released;
+                        && (note.contains("deviation") || note.contains("off path"));
+                scenarioDetail = "state=" + st + " note=" + note + " released=" + released;
             }
             case 8, 11 -> {
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && released && rec;

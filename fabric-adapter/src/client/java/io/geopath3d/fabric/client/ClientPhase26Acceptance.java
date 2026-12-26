@@ -150,22 +150,31 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         if (client.player != null && (client.player.isDead() || client.player.getHealth() <= 0f)) {
             client.player.requestRespawn();
         }
-        // PHASE-35: after a start-gate rejection, feed a few real observation samples so the
-        // motion tracker can rebuild history after a packet-timing UNKNOWN before replanning.
-        // The safety gate and the scenario assertions are unchanged.
+        // PHASE-35: keep the observation source fed while planning/waiting, like a real client
+        // does while an execution is active. Without this, the tracker saw multi-tick gaps
+        // between the plan-time observation and the start gate, and a moving zombie could be
+        // classified UNKNOWN at the gate (20-tick horizon) so the shifted WAIT schedule was
+        // correctly rejected. The safety gate and the scenario assertions are unchanged.
+        if (isEnabled() && !finished && client.world != null && client.player != null
+                && phase != 2 && phase != 3 && phase != 5) {
+            observeForTracker(client.world, client.player);
+        }
         if (isEnabled() && !finished && p26RetryWait > 0 && client.world != null && client.player != null) {
-            var src = execution == null ? null : execution.entityObservationSource();
-            if (src != null) {
-                var box = FabricPlayerStateAdapter.capture(client.player).box();
-                var roi = io.geopath3d.geometry.AABB.of(
-                        box.minX() - 8, box.minY() - 6, box.minZ() - 8,
-                        box.maxX() + 12, box.maxY() + 8, box.maxZ() + 8);
-                src.observeResult(client.world, io.geopath3d.runtime.TickClock.current(), roi);
-            }
             if (--p26RetryWait == 0 && !finished) replanDynamicNow(client);
             return;
         }
         super.tick(client);
+    }
+
+    /** PHASE-35: one real observation sample for the motion tracker (same ROI as planning). */
+    private void observeForTracker(ClientWorld world, ClientPlayerEntity player) {
+        var src = execution == null ? null : execution.entityObservationSource();
+        if (src == null) return;
+        var box = FabricPlayerStateAdapter.capture(player).box();
+        var roi = io.geopath3d.geometry.AABB.of(
+                box.minX() - 8, box.minY() - 6, box.minZ() - 8,
+                box.maxX() + 12, box.maxY() + 8, box.maxZ() + 8);
+        src.observeResult(world, io.geopath3d.runtime.TickClock.current(), roi);
     }
 
     private long p26LastVersion = Long.MIN_VALUE;
@@ -426,6 +435,14 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                                     || st.contains("dynamic revision"));
                         if (retryable) {
                             event("start-rejected retry " + p26PlanAttempts + ": " + st);
+                            // PHASE-35: log why the fresh observation could not prove the plan.
+                            var src = execution == null ? null : execution.entityObservationSource();
+                            if (src != null && src.lastResult() != null) {
+                                for (var o : src.lastResult().observations())
+                                    event("gate obs id=" + o.entityId() + " model=" + o.model()
+                                            + " reason=" + o.unknownReason() + " obsTick=" + o.observedTick()
+                                            + " validTo=" + o.validToTick());
+                            }
                             // PHASE-35: a fresh observation can be UNKNOWN for a tick or two
                             // (packet-timing velocity/position residual); its 20-tick horizon
                             // then rejects a shifted WAIT schedule. Wait for a few observation

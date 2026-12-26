@@ -369,6 +369,8 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
      * observed entities (id/position/observedTick/capability), the ROI, DynamicRevision and the
      * recovery state.
      */
+    private static String f(double v) { return String.format("%.2f", v); }
+
     private void p25LogDiagnostics(MinecraftClient client, int atTick) {
         FabricEntityObservationSource src = execution == null ? null : execution.entityObservationSource();
         var obs = execution == null ? java.util.List.<io.geopath3d.runtime.EntityObservation>of()
@@ -389,20 +391,20 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
           .append(" execState=").append(execution.state());
         if (client.player != null) {
             var box = FabricPlayerStateAdapter.capture(client.player).box();
-            sb.append(" roi=[").append(fmt(box.minX() - 6)).append(',').append(fmt(box.minY() - 4)).append(',')
-              .append(fmt(box.minZ() - 6)).append(" .. ").append(fmt(box.maxX() + 10)).append(',')
-              .append(fmt(box.maxY() + 6)).append(',').append(fmt(box.maxZ() + 10)).append(']');
+            sb.append(" roi=[").append(f(box.minX() - 6)).append(',').append(f(box.minY() - 4)).append(',')
+              .append(f(box.minZ() - 6)).append(" .. ").append(f(box.maxX() + 10)).append(',')
+              .append(f(box.maxY() + 6)).append(',').append(f(box.maxZ() + 10)).append(']');
         }
         for (var o : obs) {
             sb.append(" {id=").append(o.entityId())
               .append(" type=").append(o.entityType())
-              .append(" pos=").append(fmt(o.position().x())).append(',').append(fmt(o.position().y()))
-              .append(',').append(fmt(o.position().z()))
+              .append(" pos=").append(f(o.position().x())).append(',').append(f(o.position().y()))
+              .append(',').append(f(o.position().z()))
               .append(" obsTick=").append(o.observedTick())
               .append(" validTo=").append(o.validToTick())
               .append(" cap=").append(o.motionCapability())
-              .append(" v=").append(fmt(o.velocity().x())).append(',').append(fmt(o.velocity().y()))
-              .append(',').append(fmt(o.velocity().z())).append('}');
+              .append(" v=").append(f(o.velocity().x())).append(',').append(f(o.velocity().y()))
+              .append(',').append(f(o.velocity().z())).append('}');
         }
         event(sb.toString());
     }
@@ -506,6 +508,7 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
         ReplanFailureReason failure = execution.lastRecoveryFailure();
         boolean arrived = st == NavigationExecutionController.State.ARRIVED;
         boolean recovering = execution.isRecovering();
+        FabricEntityObservationSource src = execution.entityObservationSource();
         String metrics = " episodes=" + episodes + " resumes=" + resumes + " failure=" + failure
                 + " failDetail=" + execution.lastRecoveryFailureDetail()
                 + " obs=" + execution.lastEntityObservations().size() + " maxObs=" + maxObsSeen
@@ -520,7 +523,6 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
                 + " recState=" + execution.recoveryState();
         event("ended state=" + st + " released=" + released + metrics);
         boolean entitySeen = maxObsSeen > 0 || p25MaxObserved > 0;
-        FabricEntityObservationSource src = execution.entityObservationSource();
         switch (scenario) {
             // arrival-based scenarios: entity must be avoided or waited out, arrival proven
             case 0, 4, 6, 11, 18 -> {

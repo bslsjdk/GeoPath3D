@@ -23,6 +23,12 @@ import java.util.Map;
  * checked by {@link ActionTrajectoryVerifier}; a rejected action is never returned.
  */
 public final class ActionGenerator {
+    /** PHASE-34: selection-cost penalty for a JUMP (ticks); time axis (ticks) is unchanged. */
+    public static final double JUMP_COST_PENALTY = 12.0;
+    /** PHASE-34: selection-cost penalty for a FALL: base plus per block dropped. */
+    public static final double FALL_COST_BASE = 40.0;
+    public static final double FALL_COST_PER_BLOCK = 12.0;
+
     /** Horizontal tolerance for a ground move to be considered at its target. */
     public static final double DEFAULT_TOLERANCE = 0.12;
     /** Horizontal tolerance for a jump/fall landing spot to match the target. */
@@ -126,6 +132,11 @@ public final class ActionGenerator {
         samples.add(new ActionTrajectory.Sample(0, s.position(), s.velocity(), s.onGround(),
                 ActionTrajectory.Control.NONE));
         boolean steppedUp = false, dropped = false;
+        // PHASE-34: largest single drop along the trajectory (grounded -> airborne -> grounded).
+        // The STEP_DOWN vs FALL classification must use the real per-drop height, not the total
+        // dy: walking down three 0.5 slabs is a STEP_DOWN chain (total dy 1.5), not a fall.
+        double maxDrop = 0.0, lastGroundY = from.y();
+        boolean wasOnGround = true;
         int stalled = 0;
         double prevDist = Double.MAX_VALUE;
         double ux = dxUnit(from, to, true), uz = dxUnit(from, to, false);
@@ -169,6 +180,11 @@ public final class ActionGenerator {
             samples.add(new ActionTrajectory.Sample(t, s.position(), s.velocity(), s.onGround(),
                     new ActionTrajectory.Control(forward, 0.0, false)));
             if (!s.onGround()) dropped = true;
+            if (s.onGround()) {
+                if (!wasOnGround) maxDrop = Math.max(maxDrop, lastGroundY - s.position().y());
+                lastGroundY = s.position().y();
+            }
+            wasOnGround = s.onGround();
             double targetDist = Math.hypot(to.x() - s.position().x(), to.z() - s.position().z());
             double dy = s.position().y() - to.y();
             if (s.onGround() && Math.abs(dy) <= 0.1) {
@@ -177,7 +193,7 @@ public final class ActionGenerator {
                 boolean atRest = Math.abs(s.velocity().x()) < 1e-9 && Math.abs(s.velocity().z()) < 1e-9;
                 if (atRest && targetDist <= tol) {
                     return finish(samples, from, s.position(), yaw, false, steppedUp, s,
-                            new ActionTrajectory.Control(0, 0, false));
+                            new ActionTrajectory.Control(0, 0, false), maxDrop);
                 }
                 if (atRest && targetDist > tol) {
                     // stopped short: keep walking toward the target from rest
@@ -291,6 +307,13 @@ public final class ActionGenerator {
     private Result finish(List<ActionTrajectory.Sample> samples, Vector3 from, Vector3 end, float yaw,
                           boolean jump, boolean stepped, JumpDynamics.State endState,
                           ActionTrajectory.Control lastControl) {
+        return finish(samples, from, end, yaw, jump, stepped, endState, lastControl,
+                Math.max(0.0, from.y() - end.y()));
+    }
+
+    private Result finish(List<ActionTrajectory.Sample> samples, Vector3 from, Vector3 end, float yaw,
+                          boolean jump, boolean stepped, JumpDynamics.State endState,
+                          ActionTrajectory.Control lastControl, double maxSingleDrop) {
         if (!endState.onGround()) return Result.reject("action does not end on ground");
         if (Math.abs(endState.velocity().x()) >= motion.velocityZeroThreshold()
                 || Math.abs(endState.velocity().z()) >= motion.velocityZeroThreshold())
@@ -303,8 +326,23 @@ public final class ActionGenerator {
         ActionKind kind;
         if (jump) kind = ActionKind.JUMP;
         else if (stepped || dy > 1e-6) kind = ActionKind.STEP_UP;
-        else if (dy < -1e-6) kind = (from.y() - end.y()) <= motion.stepHeight() + 1e-9 ? ActionKind.STEP_DOWN : ActionKind.FALL;
+        else if (dy < -1e-6) kind = maxSingleDrop <= motion.stepHeight() + 1e-9 ? ActionKind.STEP_DOWN : ActionKind.FALL;
         else kind = ActionKind.WALK;
+        // PHASE-34: selection cost is ticks PLUS a risk/composure penalty for JUMP and FALL.
+        // A pure tick cost made jumping up a walkable staircase and dropping off a staircase
+        // strictly cheaper than STEP_UP/STEP_DOWN (a jump covers ~1.2 blocks in 16 ticks vs 19
+        // ticks for a 1-block step; a 1.5-block drop took 31 ticks vs 73 for three STEP_DOWNs),
+        // so the tick-optimal planner never used the step actions on real stairs. The penalty
+        // keeps ticks as the time axis (trajectories and temporal planners are unchanged) and
+        // only makes the static planner prefer the safe walking/stair route when one exists;
+        // jump/fall are still chosen when they are the only way (a 1-block step, a gap, a drop
+        // with no staircase).
+        double cost = ticks;
+        if (kind == ActionKind.JUMP) cost += JUMP_COST_PENALTY;
+        else if (kind == ActionKind.FALL) {
+            double drop = Math.max(0.0, from.y() - end.y());
+            cost += FALL_COST_BASE + FALL_COST_PER_BLOCK * drop;
+        }
         Map<String, String> params = new LinkedHashMap<>();
         params.put("yaw", Float.toString(yaw));
         params.put("residualVy", Double.toString(endState.velocity().y()));
@@ -313,7 +351,7 @@ public final class ActionGenerator {
         Vector3 terminal = samples.get(samples.size() - 1).velocity();
         Action action = new Action(kind, from, end, ticks, initial, terminal,
                 MotionState.GROUNDED, MotionState.GROUNDED, new ActionTrajectory(samples),
-                params, ticks);
+                params, cost);
         long tVer0 = System.nanoTime();
         ActionTrajectoryVerifier.Result vr = verifier.verify(action);
         if (stats != null) { stats.addVerificationNanos(System.nanoTime() - tVer0); stats.addVerifyTicks(vr.ticksChecked()); }

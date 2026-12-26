@@ -32,7 +32,7 @@ jobs:
           JAR=build/libs/geopath3d-0.1.0.jar
           SRC=build/libs/geopath3d-0.1.0-sources.jar
           python3 tools/check_release_jar.py "$JAR" "$SRC"
-          sha256sum "$JAR" "$SRC" > SHA256SUMS
+          ( cd build/libs && sha256sum geopath3d-0.1.0.jar geopath3d-0.1.0-sources.jar ) > SHA256SUMS
           cat SHA256SUMS
       - name: Publish GitHub Release
         env:

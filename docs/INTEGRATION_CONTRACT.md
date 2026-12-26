@@ -212,7 +212,10 @@ mc-ai 实现 `io.geopath3d.runtime.WorldStateSource`。所有方法**只在客�
 （实际解析出的脚底位置、期望朝向 yaw/pitch、容差；mc-ai 用它验证“到达的是目标点”而不只是路径
 终点）、`preconditions`（逐段：支撑、净空、移动模式、玩家状态、区块覆盖）、`expectedMotionState`
 （终点脚底位置、速度、onGround、yaw）、`environmentVersion`/`regionVersion`、
-`validUntilTick`/有效期、`statistics`、`diagnostics`。只有 `SUCCESS` 且验证通过（`Path.validationStatus == VALID`、动作/时序验证通过）的
+`validUntilTick`/有效期、`statistics`、`diagnostics`。其中 `environmentVersion` 是规划快照内容版本
+（`path.environmentRevision()`），`regionVersion` 是独立的 live token（worldToken/dimension/每区块
+state+version+lifecycle）；二者不是同一个时钟，不直接互相比较，live 一致性由 `RegionVersion.matches`
+/ `PathVersionGate` 判断。只有 `SUCCESS` 且验证通过（`Path.validationStatus == VALID`、动作/时序验证通过）的
 计划可执行；其余状态不得进入执行层。现有 `PathResult`/`TimedPath`/`ActionTrajectory` 字段保留并
 映射到 `PlanOutput`。
 

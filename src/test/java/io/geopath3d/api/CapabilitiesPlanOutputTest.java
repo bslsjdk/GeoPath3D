@@ -220,17 +220,10 @@ class CapabilitiesPlanOutputTest {
     }
 
     @Test
-    void planOutputMarksStaleWhenRegionVersionOrTimedPathRevisionMismatch() {
+    void planOutputMarksStaleWhenTimedPathRevisionMismatch() {
         GeoPath3D api = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);
         EnvironmentSnapshot env7 = flat(7, 8);
         PlannerRequest req7 = request(api, env7, new Vector3(0, 0, 0), new Vector3(2, 0, 0));
-        RegionVersion rv8 = region(8, true, 1, new Vector3(0, 0, 0), new Vector3(2, 0, 0));
-
-        PlanOutput staleRegion = api.planOutput(req7, 1L, rv8, null, -1L);
-        assertEquals(PlanStatus.STALE, staleRegion.status());
-        assertFalse(staleRegion.executable());
-        assertTrue(staleRegion.diagnostics().stream().anyMatch(d -> d.contains("regionVersion environmentVersion 8")));
-
         Path fixture8 = actionPath(8, new Vector3(0, 0, 0), new Vector3(2, 0, 0));
         TimedPath timed8 = TimedPath.of(fixture8, 10L, 11L, 0L);
         PlanOutput staleTimed = api.planOutput(req7, 2L, null, timed8, -1L);

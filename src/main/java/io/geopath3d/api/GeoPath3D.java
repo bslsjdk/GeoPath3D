@@ -81,7 +81,9 @@ public final class GeoPath3D {
      * Plans and wraps the result, filling the execution-gate fields: the caller supplies the
      * real {@link RegionVersion} of the snapshot and (for timed action plans) the
      * {@link TimedPath}. {@code validUntilTick < 0} with a timed path defaults to
-     * {@code planStartTick + limits.maxScheduleLeadTicks()}.
+     * {@code planStartTick + limits.maxScheduleLeadTicks()}. {@code environmentVersion} is the
+     * plan's snapshot content revision ({@code path.environmentRevision()}); the live token
+     * {@code regionVersion} is carried separately and only its reliability is gated here.
      */
     public PlanOutput planOutput(PlannerRequest request, long requestId, RegionVersion regionVersion,
                                  TimedPath timedPath, long validUntilTick) {
@@ -145,8 +147,8 @@ public final class GeoPath3D {
         long planId = planIds.incrementAndGet();
         Path path = result.path();
         TimedPath timedPath = result.timedPath();
-        long envVersion = regionVersion != null ? regionVersion.environmentVersion()
-                : (path != null ? path.environmentRevision() : -1L);
+        long envVersion = path != null ? path.environmentRevision()
+                : (regionVersion != null ? regionVersion.environmentVersion() : -1L);
         List<String> diagnostics = new ArrayList<>();
         if (result.reason() != null && !result.reason().isBlank()) diagnostics.add(result.reason());
         PlanStatus status;
@@ -209,12 +211,6 @@ public final class GeoPath3D {
                 || !timedPath.path().waypoints().equals(result.path().waypoints()))) {
             status = PlanStatus.STALE;
             diagnostics.add("timedPath path does not match the planned path (revision or waypoints differ)");
-        }
-        if (regionVersion != null && result.path() != null
-                && regionVersion.environmentVersion() != result.path().environmentRevision()) {
-            status = PlanStatus.STALE;
-            diagnostics.add("regionVersion environmentVersion " + regionVersion.environmentVersion()
-                    + " does not match path environmentRevision " + result.path().environmentRevision());
         }
         if (regionVersion != null && !regionVersion.reliable()) {
             status = PlanStatus.STALE;

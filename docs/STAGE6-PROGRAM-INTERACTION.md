@@ -3,7 +3,7 @@
 日期：2026-12-27
 仓库：`bslsjdk/GeoPath3D`（`bootstrap`）
 协议版本：`1.0`（契约 rev3，无协议变更）
-制品版本：`0.3.1`（`geopath3d-0.3.1.jar` + `geopath3d-0.3.1-sources.jar` + `SHA256SUMS`；0.3.0 后的门禁加固补丁）
+制品版本：`0.3.2`（`geopath3d-0.3.2.jar` + `geopath3d-0.3.2-sources.jar` + `SHA256SUMS`；0.3.1 后的语义修正与接入验证）
 
 ## 1. `PlanOutput` 执行门禁字段（契约 §13 补齐）
 
@@ -30,6 +30,13 @@
   `ctx.snapshot().revision() != request.snapshot().revision()` → `STALE`；
 - `Capabilities.supportedPlanKinds` 增加 `PROGRAM_COMPILE`、`INTERACTION_PLACE`、`INTERACTION_BREAK`、
   `INTERACTION_CONTAINER`、`INTERACTION_ENTITY`；
+- 0.3.2 语义修正：`PlanOutput.environmentVersion` 统一为**规划快照内容版本**
+  （`path.environmentRevision()`）；`RegionVersion.environmentVersion()` 是 live 源版本，二者不是
+  同一个时钟，**移除**对二者的直接比较（此前会把正常采集快照误判 STALE）。`regionVersion` 只做
+  reliability 门禁；live 一致性由 `RegionVersion.matches` / `PathVersionGate` 负责。
+- 0.3.2 新增 `docs/ADAPTER_GUIDE.md`（mc-ai 适配器接入步骤与常见坑）与
+  `IntegrationChainTest`（WorldStateSource → 分片采集 → 目标解析 → PlanOutput → 执行控制器 tick
+  的纯 Java 参考链路）。
 - `actions`/`trajectory` 从路径段动作提取；`expectedMotionState` 取路径终点、零速度、onGround=true、
   朝向取 `resolvedGoal.yawDegrees()`（无则 NaN）。
 

@@ -1,0 +1,196 @@
+# mc-ai 适配器接入指南（GeoPath3D 0.3.x，协议 1.0）
+
+面向 mc-ai 侧 `mc-ai-geopath` 适配模块。GeoPath3D 只提供纯 Java 规划/校验/求值；所有真实游戏
+读写、输入执行与结果验证由 mc-ai 完成。契约字段定义见 `docs/INTEGRATION_CONTRACT.md`。
+
+## 1. 依赖与版本校验
+
+- 依赖固定版本 `geopath3d-<version>.jar`（GitHub Release + `SHA256SUMS` 校验），只有
+  `mc-ai-geopath` 可 `import io.geopath3d.*`。
+- 启动时校验：`ProtocolVersion.isCompatible(ProtocolVersion.MAJOR)`；不一致拒绝加载。
+- 能力查询：`new GeoPath3D().capabilities()` → 目标类型、移动模式、动作、限制（不要硬编码阈值）。
+
+## 2. 坐标、单位与 tick 基准
+
+- 世界坐标右手系，单位方块；玩家位置是脚底中心 `(x,y,z)`，AABB 由 `PlayerState` 给出。
+- 方块坐标 `(bx,by,bz)` 代表 `[bx,bx+1)×[by,by+1)×[bz,bz+1)`。
+- 速度 方块/tick；yaw 0=+Z 顺时针（90=-X），pitch 正=向下。
+- tick 必须是 mc-ai 自己维护的会话内单调计数（不要用世界时间）；`PlayerState`/`EntityObservation`/
+  `TimedPath`/`NavigationExecutionController.Input` 共用同一基准。
+
+## 3. 实现 `WorldStateSource`（只在客户端主线程调用）
+
+```java
+final class BridgeWorldStateSource implements WorldStateSource {
+    @Override public ChunkState chunkState(int bx, int bz) {
+        // 区块存在且 FULL -> LOADED；否则 UNLOADED（不要等加载）
+    }
+    @Override public Shape3D collisionShapeAt(int bx, int by, int bz) {
+        // 仅对 LOADED 区块调用；返回世界坐标多盒（BoxShape/CompoundShape）
+        // 空气/无碰撞/越界 -> 返回 null（不要返回零体积盒，不要合并外接盒）
+    }
+    @Override public SurfaceProperties surfacePropertiesAt(int bx, int by, int bz) {
+        // 读真实 BlockState 的摩擦/速度/跳跃乘子；模组方块/流体/读不到 -> null 或 SurfaceProperties.UNKNOWN
+    }
+    @Override public long environmentVersion() { /* 任何方块/形状变化递增 */ }
+    @Override public long chunkVersion(int bx, int bz) { /* 区块内容变化递增 */ }
+    @Override public boolean reliableChunkVersions() { /* 钩子覆盖所有变化才 true，否则 false */ }
+    @Override public long chunkLifecycleVersion(int bx, int bz) { /* 加载/卸载/整包刷新递增 */ }
+    @Override public Object worldIdentity() { /* 每个世界会话唯一 token */ }
+    @Override public String worldDimension() { /* 如 minecraft:overworld */ }
+    @Override public int minY() { /* 世界最低可建筑 Y */ }
+    @Override public int maxY() { /* 世界最高可建筑 Y */ }
+}
+```
+
+变更历史（可选但强烈建议）：`supportsChangeTracking()=true`、`changesSince(version)` 返回完整
+`BlockChange` 列表（含邻接形状受影响的邻居/整列区块）；无法证明完整时返回 `null`（核心按不完整保守
+STALE）。`reliableChunkVersions()=false` 时核心保守失效，不会把不可靠版本当一致。
+
+## 4. 增量采集快照（客户端线程，有界分片）
+
+```java
+IncrementalSnapshotCollector collector = new IncrementalSnapshotCollector(
+        source, worldToken, dimension,
+        minX, minY, minZ, maxX, maxY, maxZ,
+        1024); // 每 tick 最多采集块数，建议 <= 1024
+// 每个客户端 tick 调一次：
+collector.collectSlice(1024);
+if (collector.isComplete() && collector.isConsistent()) {
+    var built = collector.build();               // snapshot()/coverage()/revision()
+    EnvironmentSnapshot snapshot = built.snapshot();
+    ChunkCoverage coverage = built.coverage();
+    RegionVersion version = collector.completedVersion(); // 发布/执行门禁用的 live token
+}
+```
+
+`isComplete()` 在取消后为 false；`inconsistency()` 非空时不得规划（世界在采集期间变化）。
+需要更大区域时按 `blocksPerSlice` 跨 tick 采集，不要在单 tick 内扫全图。
+
+## 5. 目标解析 + 规划 + 统一输出
+
+```java
+GeoPath3D api = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);
+PlayerState player = capturePlayer(); // 脚底中心、宽高、onGround/water/lava/flying/swimming/passenger
+MovementProfile profile = MinecraftPlayerProfiles.fromState(player, motionParameters, snapshotQuery, true);
+// 注意：profile 必须与 snapshot/玩家状态匹配；不支持的状态会抛异常或返回 UNSUPPORTED
+
+GoalContext ctx = new GoalContext(snapshot, player, playerYawDegrees, sessionTick,
+        entityObservations, profile, 4.5, 1.62);
+GoalSpec spec = new GoalSpec.WorldPosition(new Vector3(x, y, z));
+GoalResolution res = api.resolveGoal(spec, ctx);
+if (!res.resolved()) { /* UNREACHABLE/GOAL_BLOCKED/UNLOADED/UNSUPPORTED/UNKNOWN_ENTITY */ }
+ResolvedGoal goal = res.best(); // feetPosition + 期望朝向 + 容差（用于到达验证）
+
+PlannerRequest request = api.request()
+        .start(player.feet()).goal(goal.feetPosition())
+        .profile(profile).environment(snapshot)
+        .grid(GridSpec.uniform(Vector3.ZERO, 0.5, snapshot.worldBounds()))
+        .algorithm(SearchAlgorithm.ASTAR)
+        .budget(SearchBudget.unlimited())
+        .build();
+
+PlanOutput out = api.planOutput(request, spec, ctx, requestId,
+        version,          // 真实 RegionVersion（采集完成时捕获）
+        timedPath,        // 时序动作计划有则传，静态路径传 null
+        validUntilTick);  // 显式有效期；传 -1 且带 timedPath 时默认 planStartTick + maxScheduleLeadTicks(600)
+if (!out.executable()) { /* 按 out.status()/diagnostics() 处理；不要执行非 SUCCESS 或未验证路径 */ }
+```
+
+要点：
+
+- `out.environmentVersion()` 是**规划快照内容版本**（`path.environmentRevision()`）；`out.regionVersion()`
+  是独立的 live token（含 worldToken/dimension/每区块 state+version+lifecycle），两者不是同一个时钟，
+  不要互相比较。
+- 拒绝规则：`regionVersion.reliable()==false` → STALE；`timedPath` 的 revision 或 waypoints 与规划路径
+  不一致 → STALE；带 `GoalSpec` 时 `ctx.snapshot().revision() != request.snapshot().revision()` → STALE；
+  目标解析失败直接返回 `UNREACHABLE/GOAL_BLOCKED/UNLOADED/UNSUPPORTED`，不规划。
+- `TimedPath` 来自 `TemporalActionPlanner`/`SippActionPlanner` 的结果；`PlanOutput.timedPath()` 会带上
+  `planStartTick/arrivalTick/dynamicRevision`，`preconditions` 含 `timed_path` 与 `region_version`。
+- `TemporalActionPlanner.Result` 可直接 `api.planOutput(result, requestId, regionVersion, validUntilTick)` 包装。
+
+## 6. 执行循环（`NavigationExecutionController`）
+
+```java
+NavigationExecutionController controller = new NavigationExecutionController();
+controller.start(new NavigationExecutionController.ExecutionHandle(
+        out.planId(), out.path(), worldToken, dimension, out.regionVersion(), coverage));
+
+// 每个客户端 tick（主线程）：
+boolean frontBlocked = ...;                       // 真实方块碰撞形状检查玩家前方
+boolean supported = LocalSupportQuery.isSupported(source, player);   // 真实多盒支撑
+boolean coverageValid = coverage.covers(player.box());
+boolean manualTakeover = inputAdapter.pollManualTakeover();
+RegionVersion live = RegionVersion.captureForChunks(source, worldToken, dimension,
+        RegionVersion.pathChunkKeys(out.path().waypoints(), margin));
+WorldStateSource.ChangeRange range = source.changesBetween(baselineEnvVersion);
+NavigationExecutionController.Output o = controller.tick(
+        new NavigationExecutionController.Input(player, worldToken, dimension, live,
+                frontBlocked, supported, coverageValid, manualTakeover, System.nanoTime(),
+                range.changes(), range.complete(), range,
+                playerVelocity.x, playerVelocity.y, playerVelocity.z));
+if (o.state() == NavigationExecutionController.State.RUNNING && !o.releaseInput()) {
+    inputAdapter.apply(o.forward(), o.sideways(), o.yawDegrees(), o.jump());
+} else {
+    inputAdapter.release(); // 非 RUNNING 或 releaseInput 必须释放控制
+}
+```
+
+- `Input` 字段全部由 mc-ai 在客户端主线程算好传入（controller 不读世界）。
+- `supported` 用 `LocalSupportQuery.isSupported(source, player)`；`coverageValid` 用
+  `ChunkCoverage.covers(player.box())`；`regionVersion` 用 `RegionVersion.captureForChunks`。
+- 路径失效（STALE）/到达（ARRIVED）/失败（FAILED）后按状态处理；手动接管立即释放输入并终止。
+- 动作路径的 `Output` 还包含 `jump`、`actionPhase`、`actionKind`，按 `o.jump()` 处理单 tick 跳跃。
+
+## 7. 恢复（`RecoverySession`）
+
+- 构造：`new RecoverySession(maxAttempts, coalesceTicks, blocksPerSlice, maxTicks)`；注入 `Ports`：
+  - `startSnapshot(...)`/`startLocalSnapshot(...)`：返回 `SnapshotSession`，每 tick 客户端线程
+    `collectSlice(blocks)`（≤1024）；`chunkStatus()` 返回 CHUNK_* 诊断；
+  - `submitPlan(generation, snapshot, start, goal)`：后台规划，返回 `PlanHandle`（必须带
+    `timedPath()` 与 `dynamicRevision()`）；
+  - `liveVersion(...)`/`liveVersionForChunks(...)`、`changesBetween(envVersion)`、`supportsChangeTracking()`；
+  - `currentDynamicRevision()` 与 `dynamicRiskInEnvelope(nowTick, remainingVolumes)`：必须误差膨胀，
+    UNKNOWN 视为风险返回 true；
+- 每 tick 构造 `RealState(player, vx, vy, vz, yaw, manualTakeover, worldToken, dimension)` 调
+  `session.tick(...)`；按 `Output.state/releaseInput` 执行或释放；`readyPath` 仅在版本门禁通过后
+  由 mc-ai 发布为新执行路径；`isTerminalFailure()` 时释放输入并上报 `failure()/failureDetail()`。
+
+## 8. 复杂程序与交互规划
+
+```java
+// 程序编译/校验（mc-ai 负责任务调度与执行）
+ProgramCompiler.CompileResult compiled = ProgramCompiler.compile(root, subroutines,
+        api.capabilities(), api.capabilities().limits());
+if (!compiled.ok()) { /* compiled.errors() 列出原因（不支持模式/深度/步数/未知子程序等） */ }
+CompiledProgram program = compiled.requireProgram();
+// 条件求值（纯函数，mc-ai 提供 ProgramState）
+boolean done = ConditionEvaluator.evaluate(condition, programState);
+
+// 交互规划
+InteractionPlanner interactions = new InteractionPlanner(ContactPolicy.ALLOW_TOUCHING);
+PlacePlan place = interactions.planPlace(new PlaceRequest(blockDescriptor, x, y, z,
+        Direction.UP, 0.5, 0.5, 40), ctx);
+if (place.executable()) {
+    // 用 place.stands().get(0) 移动/转向；执行放置后用 place.verification() 的
+    // blockPos/expectedState/timeoutTicks/verifyMethod 验证真实世界状态
+}
+```
+
+- `ProgramCompiler` 只做静态校验/展开与有界步数计算，不执行程序；循环计数、暂停/恢复/取消/修改由
+  mc-ai 任务运行时负责。`PAUSE/RESUME/CANCEL/MODIFY` 不是 AST 节点。
+- `InteractionPlanner` 不执行操作、不认方块/物品语义；`Verification.verifyMethod` 决定 mc-ai 如何用
+  真实游戏反馈验证（BLOCK_CHANGED/ITEM_DELTA/SCREEN_OPENED/ENTITY_INTERACTED）。
+
+## 9. 常见坑
+
+1. 未加载区块：`chunkState` 返回 UNLOADED，`collisionShapeAt` 不调用；不要把未知当空气。
+2. 空碰撞返回 `null`，不是零体积盒；多盒不要合并外接盒。
+3. 表面属性未知返回 `null`/`UNKNOWN`，不要伪造默认摩擦。
+4. tick 不用世界时间；所有模块共享 mc-ai 会话 tick。
+5. `environmentVersion`（快照内容版本）与 `regionVersion.environmentVersion()`（live 源版本）不是
+   同一个时钟，不要比较；门禁只看 `RegionVersion.matches/PathVersionGate`。
+6. `regionVersion.reliable()==false` 时不要执行；PlanOutput 会返回 STALE。
+7. `PlanOutput.executable()` 为 false 时绝不能执行；目标解析失败不要“就近凑合”。
+8. 玩家不满足 `groundNavigationEligible()`（水中/熔岩/飞行/游泳/骑乘）时规划/解析会拒绝或抛异常。
+9. 规划/验证在后台线程只读不可变快照；主线程只做有界采集和输入应用。

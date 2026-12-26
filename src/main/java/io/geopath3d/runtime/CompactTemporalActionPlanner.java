@@ -434,12 +434,17 @@ public final class CompactTemporalActionPlanner {
             try { obBounds = ob.boundsOver(fromTick, fromTick + waitTicks); }
             catch (RuntimeException e) { return "bounds"; }
             AABB bodyAt = body.worldBounds(Transform3D.translation(pos));
-            // PHASE-35: boundsOver already includes the prediction error envelope (see the
-            // DynamicObstacle contract); the extra inflation here counted the error twice and
-            // rejected safe waits / shortened SIPP safe intervals. Only finiteness is required.
+            // PHASE-35: boundsOver already includes the prediction error envelope. The extra
+            // inflation below is CONSERVATIVE (counts the error twice). It is kept deliberately:
+            // removing it lets the A* planner emit long initial WAITs whose shifted schedule is
+            // rejected by the Phase-26 start gate when a fresh observation is UNKNOWN (20-tick
+            // horizon). SIPP safe intervals use the single-inflation volume instead.
             double err = ob.maxErrorOver(fromTick, fromTick + waitTicks);
             if (!Double.isFinite(err)) return "error";
-            if (bodyAt.intersects(obBounds)) return "obstacle enters player volume during wait";
+            AABB inflated = new AABB(
+                    new Vector3(obBounds.minX() - err, obBounds.minY() - err, obBounds.minZ() - err),
+                    new Vector3(obBounds.maxX() + err, obBounds.maxY() + err, obBounds.maxZ() + err));
+            if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
         }
         return null;
     }

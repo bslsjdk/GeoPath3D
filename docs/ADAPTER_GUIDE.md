@@ -236,3 +236,31 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
 **执行反馈**：`NavigationExecutionController.Output` 的 forward/sideways/yaw/jump 由 Bridge 写入客户端
 输入；`releaseInput=true` 或非 RUNNING 立即释放并恢复原输入；输入应用结果/玩家实际状态在下一 tick
 状态流中回传。
+
+### 10.1 对 Bridge 方块快照协议的具体映射建议（给 mc-ai 阶段 4）
+
+- `shape_entry.surface` 字段映射：`SurfaceProperties(known, slipperiness, velocityMultiplier,
+  jumpVelocityMultiplier, stepHeight)`。Bridge 目前 `surface{friction, speedFactor, jumpFactor}`
+  缺少 `stepHeight`（`Block.getMaxHorizontalStep`/台阶高度相关），且没有 known/unknown 标记：
+  - 建议加 `surface.known`（或缺失 `surface` 字段表示 UNKNOWN），读不到/模组/流体 → 不发 surface 或
+    `known=false`，适配器映射为 `null`/`SurfaceProperties.UNKNOWN`，不要发默认值；
+  - `friction` 对应 `slipperiness`（Block.getSlipperiness），`speedFactor` 对应
+    `velocityMultiplier`，`jumpFactor` 对应 `jumpVelocityMultiplier`，再补 `stepHeight`。
+- `stateId`/`shape_entry` 去重很合适；适配器侧把 `boxes`（局部多盒）加上方块坐标转成世界坐标，
+  `air=true` 映射为 `collisionShapeAt` 返回 `null`，多盒不要合并。
+- `blocks_snapshot` 区域上限 8192 方块 + 分片：`IncrementalSnapshotCollector` 在客户端线程按
+  `blocksPerSlice`（≤1024）扫描请求区域并调用 `WorldStateSource`。建议适配器在 Bridge 与
+  `WorldStateSource` 之间加一层有界区块缓存（按 chunkKey + chunkVersion/chunkLifecycleVersion）：
+  `collectSlice` 从缓存读；缓存未命中的区块 `chunkState` 返回 UNLOADED（不要当空气），由上层按需
+  发 `request_blocks` 预取目标区域（含路径走廊余量）。缓存条目按版本失效，设置容量上限，不能无限增长。
+- `chunkState`：只有收到并缓存了该列且区块 FULL → LOADED；加载中/请求中可报 UPDATING 或 UNLOADED
+  （核心对非 LOADED 一律不读，不会把未知当安全）。
+- `worldToken`/`dimension`/`minY`/`maxY` 建议尽早进会话握手或 `blocks_snapshot` 响应：`RegionVersion`
+  与 `PlanOutput` 门禁需要它们；切换世界/维度必须换 `worldToken`。
+- 版本：`chunkVersion` 任何碰撞相关方块/邻接变化递增；`chunkLifecycleVersion` 区块加载/卸载/整包
+  刷新递增；`environmentVersion` 单调递增；`reliableChunkVersions=true` 仅当方块更新/chunk delta/
+  加载卸载/世界切换钩子全覆盖；`BlockDelta`/`ChunkEvent` 带 `complete/incomplete`，历史截断/背压
+  丢事件时必须标记不完整（适配器 `changesBetween` 返回 incomplete → 核心保守 STALE 或触发全量重同步）。
+- 结果验证：交互命令（place/break/container/entity）的执行结果建议回传实际方块状态/物品栏 delta/
+  打开的 screen/实体状态，供 mc-ai 按 `InteractionPlanner` 的 `Verification.verifyMethod` 判定；
+  仅“命令已发送”不能算成功。

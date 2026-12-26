@@ -83,10 +83,11 @@ public final class IncrementalSnapshotCollector {
 
     public void cancel() { cancelled.set(true); }
     public boolean isCancelled() { return cancelled.get(); }
-    public boolean isComplete() { return complete; }
+    /** PHASE-36: a cancelled collection is never complete and can never be published. */
+    public boolean isComplete() { return complete && !cancelled.get(); }
     /** PHASE-19: non-null when the collected data is mixed-timepoint and must not be planned. */
     public String inconsistency() { return inconsistency; }
-    public boolean isConsistent() { return inconsistency == null && complete; }
+    public boolean isConsistent() { return inconsistency == null && complete && !cancelled.get(); }
     public RegionVersion startVersion() { return startVersion; }
     public RegionVersion completedVersion() { return completedVersion; }
     public RegionVersion currentVersion() { return captureVersion(); }
@@ -263,6 +264,7 @@ public final class IncrementalSnapshotCollector {
 
     /** Builds the immutable snapshot. Only valid when complete. */
     public SnapshotResult build() {
+        if (cancelled.get()) throw new IllegalStateException("snapshot collection was cancelled");
         if (!complete) throw new IllegalStateException("snapshot collection incomplete");
         if (inconsistency != null) throw new IllegalStateException("snapshot inconsistent: " + inconsistency);
         if (completedVersion == null) throw new IllegalStateException("snapshot version was never confirmed");

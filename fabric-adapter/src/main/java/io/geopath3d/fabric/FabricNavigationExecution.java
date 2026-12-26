@@ -317,8 +317,36 @@ public final class FabricNavigationExecution {
         return null;
     }
 
-    /** Client thread: one control tick. Returns true while execution is active. */
+    /**
+     * PHASE-36: exception-safe tick wrapper. If anything in the control path throws (live-world
+     * read, observation, controller or input application), the injected input is released and
+     * the execution is aborted; a previous tick's injected forward input must never keep driving
+     * the player after an exception. Also stops immediately when the player is dead.
+     */
     public boolean tick(ClientPlayerEntity player, ClientWorld currentWorld) {
+        if (player != null && (player.isDead() || player.getHealth() <= 0f)) {
+            abort(NavigationExecutionController.State.STALE, "player died");
+            return false;
+        }
+        try {
+            return tickInternal(player, currentWorld);
+        } catch (RuntimeException ex) {
+            input.release();
+            if (recovery != null) {
+                try { recovery.abort("execution error: " + ex); } catch (RuntimeException ignored) { }
+                recovery = null;
+            }
+            try {
+                if (controller.isActive())
+                    controller.abort(NavigationExecutionController.State.FAILED, "execution error: " + ex);
+            } catch (RuntimeException ignored) { }
+            lastStatus = "execution error: " + ex;
+            return false;
+        }
+    }
+
+    /** Client thread: one control tick. Returns true while execution is active. */
+    private boolean tickInternal(ClientPlayerEntity player, ClientWorld currentWorld) {
         if (epochDisconnected) {
             input.release();
             return false;
@@ -435,6 +463,19 @@ public final class FabricNavigationExecution {
                 // keep state for reporting; input already released
             }
         }
+        // PHASE-36: an AUTOMATIC soft-deviation pause must not stay PAUSED forever. A user pause
+        // sets pausedNeedsRevalidate=true before the controller pauses; an auto pause leaves it
+        // false and enters the existing bounded recovery from the REAL player state (rest ->
+        // replan from the real position, moving -> brake, airborne -> landing continuation).
+        if (out.state() == NavigationExecutionController.State.PAUSED
+                && !pausedNeedsRevalidate
+                && recoveryService != null
+                && !manual
+                && player != null) {
+            pausedNeedsRevalidate = true;
+            beginRecovery(player, currentWorld, "paused for revalidation: " + out.note());
+            return isRecovering();
+        }
         // PHASE-23: a valid invalidation (STALE) with an unchanged world starts a recovery
         // episode. A world/dimension change or manual takeover never recovers.
         if (out.state() == NavigationExecutionController.State.STALE
@@ -496,6 +537,7 @@ public final class FabricNavigationExecution {
     private boolean tickRecovery(ClientPlayerEntity player, ClientWorld currentWorld) {
         if (player == null || currentWorld == null || currentWorld != world) {
             if (recovery != null) recovery.abort("world gone or changed");
+            recovery = null;
             recoveryFailureCount++;
         lastRecoveryFailure = ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION;
             lastRecoveryFailureDetail = "world gone or changed";
@@ -573,8 +615,18 @@ public final class FabricNavigationExecution {
         return recovery != null && recovery.isRecovering();
     }
 
-    /** Client thread: pause and release input. */
+    /** Client thread: pause and release input. Also stops an active recovery episode. */
     public void pause() {
+        if (recovery != null) {
+            recovery.abort("paused by user");
+            recovery = null;
+            input.release();
+            if (controller.isActive())
+                controller.abort(NavigationExecutionController.State.STOPPED, "paused during recovery");
+            pausedNeedsRevalidate = false;
+            lastStatus = "paused";
+            return;
+        }
         if (controller.state() == NavigationExecutionController.State.RUNNING) {
             controller.pause();
             input.release();
@@ -609,6 +661,10 @@ public final class FabricNavigationExecution {
     }
 
     public void abort(NavigationExecutionController.State target, String note) {
+        if (recovery != null) {
+            recovery.abort(note == null ? "aborted" : note);
+            recovery = null;
+        }
         controller.abort(target, note);
         input.release();
         lastStatus = note;

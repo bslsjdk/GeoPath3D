@@ -61,6 +61,18 @@ public final class ReplanTransaction {
         RegionVersion start = token.startVersion();
         RegionVersion current = live;
         List<ChunkKey> keys = scope == null || scope.isEmpty() ? token.chunks() : scope;
+        // PHASE-36: RegionVersion.subset silently omits missing keys, so a path chunk absent from
+        // both the start token and the live token used to pass the subset comparison. Every
+        // scoped chunk must be present on BOTH sides; a missing chunk is never "unchanged".
+        for (ChunkKey k : keys) {
+            if (k == null) continue;
+            if (!token.startVersion().chunks().containsKey(k))
+                return PublishResult.reject(ReplanFailureReason.CHUNK_VERSION_UNRELIABLE,
+                        "start token does not cover planned path chunk " + k);
+            if (!live.chunks().containsKey(k))
+                return PublishResult.reject(ReplanFailureReason.CHUNK_UNLOADED,
+                        "live token is missing planned path chunk " + k);
+        }
         if (!keys.isEmpty()) {
             start = start.subset(keys);
             current = current.subset(keys);

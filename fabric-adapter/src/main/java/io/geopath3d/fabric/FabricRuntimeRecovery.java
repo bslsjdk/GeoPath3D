@@ -301,7 +301,9 @@ public final class FabricRuntimeRecovery {
         source.setPlayerContext(net.minecraft.block.ShapeContext.of(player));
         var svc = new FabricWorldSnapshotService(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096);
         svc.setPlayerContext(player);
-        return new FabricSnapshotSession(svc, minX, minY, minZ, maxX, maxY, maxZ);
+        var sess = new FabricSnapshotSession(svc, minX, minY, minZ, maxX, maxY, maxZ);
+        activeSnapshot = sess;
+        return sess;
     }
 
     /** PHASE-24 per-tick slice timing sampler (nanos), only recorded on client thread. */
@@ -333,6 +335,7 @@ public final class FabricRuntimeRecovery {
         @Override public RegionVersion completedVersion() { return svc.completedVersion(); }
         @Override public long contentRevision() { return svc.contentRevision(); }
         @Override public void cancel() { svc.cancel(); }
+        @Override public boolean isCancelled() { return svc.isCancelled(); }
         @Override public long scannedBlocks() { return svc.scannedBlocks(); }
         @Override public int restartCount() { return svc.restartCount(); }
         @Override public long versionInconsistencies() { return svc.restartCount(); }
@@ -354,99 +357,127 @@ public final class FabricRuntimeRecovery {
     private RecoverySession.PlanHandle submit(long generation, RecoverySession.SnapshotSession snap,
                                               PlayerState start, Vector3 g) {
         planGeneration = generation;
-        planResult = null;
-        // rebuild a FabricWorldSnapshotService around the already-collected snapshot: the
-        // collector object is held inside the SnapshotSession; we submit through the service's
-        // coordinator using the immutable snapshot built by the collector.
-        // The adapter's snapshot session owns the collector; extract it through the concrete type.
         FabricWorldSnapshotService svc = snapshotService(snap);
         if (svc == null) return null;
         final long epoch = GLOBAL_EPOCH.get();
-        // PHASE-26: recovery replanning uses the same dynamic time-expanded branch as normal
-        // planning (same safety constraints); it never falls back to static-only planning.
         long submitNowTick = nowTickSupplier != null
                 ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
         final Vector3 startFeet = start.feet();
-        future = service.submitDynamic(svc, start, g, 0.5, io.geopath3d.planning.SearchBudget.unlimited(),
-                world, submitNowTick);
-        future.whenComplete((res, ex) -> {
-            if (epoch != GLOBAL_EPOCH.get()) return;
-            planResult = res != null ? res : new FabricNavigationService.Result(0,
-                    NavigationCoordinator.Status.REJECTED, null,
-                    "recovery plan failed: " + (ex == null ? "no result" : ex.toString()),
-                    0, 0, 0, false, false, null);
-        });
-        return new RecoverySession.PlanHandle() {
-            /** PHASE-33: the off-grid snapped-goal retry was already attempted for this plan. */
-            private boolean snappedTried;
-            @Override public boolean done() {
-                if (epoch != GLOBAL_EPOCH.get() || planResult == null) return false;
-                // PHASE-33: the dynamic planner's action lattice is start-relative and each
-                // action may stop slightly short/over its 1-block target. An off-grid recovery
-                // start (the real player's rest position after braking) can leave the requested
-                // goal outside the 0.35 arrival radius of every lattice node, so the search
-                // exhausts its budget ("no time-expanded path within budget"). Retry ONCE from
-                // this client-thread call with the goal compensated (~0.25 blocks for the
-                // lattice drift) and snapped to the current start's lattice; the normal path is
-                // unchanged and the arrival stays within ~0.55 blocks of the requested goal.
-                if (!snappedTried && !planResult.usable() && planResult.note() != null
-                        && planResult.note().contains("no time-expanded path")) {
-                    snappedTried = true;
-                    Vector3 dir = g.subtract(startFeet);
-                    double len = Math.sqrt(dir.x() * dir.x() + dir.z() * dir.z());
-                    double bx = len > 1e-6 ? g.x() - 0.25 * dir.x() / len : g.x();
-                    double bz = len > 1e-6 ? g.z() - 0.25 * dir.z() / len : g.z();
-                    Vector3 snapped = new Vector3(
-                            startFeet.x() + Math.rint(bx - startFeet.x()),
-                            startFeet.y() + Math.rint(g.y() - startFeet.y()),
-                            startFeet.z() + Math.rint(bz - startFeet.z()));
-                    // PHASE-34: the snap is bounded (compensation 0.25 + half-cell snap 0.5 = at
-                    // most 0.75 blocks from the requested goal); never retry with a goal that
-                    // moved further than that.
-                    if (snapped.distance(g) >= 1e-6
-                            && snapped.distance(g) <= MAX_SNAP_GOAL_DISTANCE + 1e-9) {
-                        planResult = null;
-                        long now = nowTickSupplier != null
-                                ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
-                        future = service.submitDynamic(svc, start, snapped, 0.5,
-                                io.geopath3d.planning.SearchBudget.unlimited(), world, now);
-                        future.whenComplete((res, ex) -> {
-                            if (epoch != GLOBAL_EPOCH.get()) return;
-                            FabricNavigationService.Result r = res != null ? res : new FabricNavigationService.Result(0,
+        Handle handle = new Handle(epoch, svc, start, g, startFeet, submitNowTick);
+        activePlan = handle;
+        handle.start();
+        return handle;
+    }
+
+    /**
+     * PHASE-36: per-plan handle. The previous implementation shared one planResult/future field
+     * across every submission and its callbacks only checked the global epoch, so a late result
+     * from a cancelled/older plan could overwrite the result of the new plan (and a handle's
+     * cancel() cancelled whatever the shared service had active). Each handle now owns its
+     * result, future and cancellation state.
+     */
+    private final class Handle implements RecoverySession.PlanHandle {
+        final long epoch;
+        final FabricWorldSnapshotService svc;
+        final PlayerState start;
+        final Vector3 goal;
+        final Vector3 startFeet;
+        final long submitNowTick;
+        volatile FabricNavigationService.Result result;
+        volatile CompletableFuture<FabricNavigationService.Result> future;
+        volatile boolean cancelled;
+        /** PHASE-33: the off-grid snapped-goal retry was already attempted for this plan. */
+        private boolean snappedTried;
+
+        Handle(long epoch, FabricWorldSnapshotService svc, PlayerState start, Vector3 g,
+               Vector3 startFeet, long submitNowTick) {
+            this.epoch = epoch;
+            this.svc = svc;
+            this.start = start;
+            this.goal = g;
+            this.startFeet = startFeet;
+            this.submitNowTick = submitNowTick;
+        }
+
+        void start() {
+            future = service.submitDynamic(svc, start, goal, 0.5,
+                    io.geopath3d.planning.SearchBudget.unlimited(), world, submitNowTick);
+            future.whenComplete((res, ex) -> {
+                if (epoch != GLOBAL_EPOCH.get() || cancelled) return;
+                result = res != null ? res : new FabricNavigationService.Result(0,
+                        NavigationCoordinator.Status.REJECTED, null,
+                        "recovery plan failed: " + (ex == null ? "no result" : ex.toString()),
+                        0, 0, 0, false, false, null);
+            });
+        }
+
+        @Override public boolean done() {
+            if (cancelled || epoch != GLOBAL_EPOCH.get()) return false;
+            FabricNavigationService.Result r = result;
+            if (r == null) return false;
+            if (!snappedTried && !r.usable() && r.note() != null
+                    && r.note().contains("no time-expanded path")) {
+                snappedTried = true;
+                Vector3 dir = goal.subtract(startFeet);
+                double len = Math.sqrt(dir.x() * dir.x() + dir.z() * dir.z());
+                double bx = len > 1e-6 ? goal.x() - 0.25 * dir.x() / len : goal.x();
+                double bz = len > 1e-6 ? goal.z() - 0.25 * dir.z() / len : goal.z();
+                Vector3 snapped = new Vector3(
+                        startFeet.x() + Math.rint(bx - startFeet.x()),
+                        startFeet.y() + Math.rint(goal.y() - startFeet.y()),
+                        startFeet.z() + Math.rint(bz - startFeet.z()));
+                if (snapped.distance(goal) >= 1e-6
+                        && snapped.distance(goal) <= MAX_SNAP_GOAL_DISTANCE + 1e-9) {
+                    result = null;
+                    long now = nowTickSupplier != null
+                            ? nowTickSupplier.getAsLong() : io.geopath3d.runtime.TickClock.current();
+                    future = service.submitDynamic(svc, start, snapped, 0.5,
+                            io.geopath3d.planning.SearchBudget.unlimited(), world, now);
+                    future.whenComplete((res, ex) -> {
+                        if (epoch != GLOBAL_EPOCH.get() || cancelled) return;
+                        FabricNavigationService.Result rr = res != null ? res : new FabricNavigationService.Result(0,
+                                NavigationCoordinator.Status.REJECTED, null,
+                                "recovery plan failed: " + (ex == null ? "no result" : ex.toString()),
+                                0, 0, 0, false, false, null);
+                        if (rr.usable() && rr.path() != null
+                                && rr.path().goal().distance(goal) > MAX_SNAP_ARRIVAL_DISTANCE + 1e-9) {
+                            rr = new FabricNavigationService.Result(rr.requestId(),
                                     NavigationCoordinator.Status.REJECTED, null,
-                                    "recovery plan failed: " + (ex == null ? "no result" : ex.toString()),
-                                    0, 0, 0, false, false, null);
-                            // PHASE-34: never report a snapped-goal plan as usable when its real
-                            // arrival point is further than MAX_SNAP_ARRIVAL_DISTANCE from the
-                            // requested goal: the controller arrives relative to the path goal,
-                            // so an unbounded snap would silently turn a distant position into
-                            // ARRIVED. The plan is rejected explicitly instead (safe stop).
-                            if (r.usable() && r.path() != null
-                                    && r.path().goal().distance(g) > MAX_SNAP_ARRIVAL_DISTANCE + 1e-9) {
-                                r = new FabricNavigationService.Result(r.requestId(),
-                                        NavigationCoordinator.Status.REJECTED, null,
-                                        "snapped goal arrival " + r.path().goal().distance(g)
-                                                + " beyond " + MAX_SNAP_ARRIVAL_DISTANCE + " from requested goal",
-                                        r.snapshotRevision(), r.expandedNodes(), r.elapsedNanos(),
-                                        false, false, r.regionVersion(), r.dynamicRevision(),
-                                        r.planStartTick(), r.predictionWindowEnd(), r.timedPath());
-                            }
-                            planResult = r;
-                        });
-                        return false;
-                    }
+                                    "snapped goal arrival " + rr.path().goal().distance(goal)
+                                            + " beyond " + MAX_SNAP_ARRIVAL_DISTANCE + " from requested goal",
+                                    rr.snapshotRevision(), rr.expandedNodes(), rr.elapsedNanos(),
+                                    false, false, rr.regionVersion(), rr.dynamicRevision(),
+                                    rr.planStartTick(), rr.predictionWindowEnd(), rr.timedPath());
+                        }
+                        result = rr;
+                    });
+                    return false;
                 }
-                return true;
             }
-            @Override public boolean usable() { return epoch == GLOBAL_EPOCH.get() && planResult != null && planResult.usable(); }
-            @Override public Path path() { return planResult == null ? null : planResult.path(); }
-            @Override public String note() { return planResult == null ? "" : planResult.note(); }
-            @Override public RegionVersion version() { return planResult == null ? null : planResult.regionVersion(); }
-            @Override public TimedPath timedPath() { return planResult == null ? null : planResult.timedPath(); }
-            @Override public long dynamicRevision() { return planResult == null ? -1 : planResult.dynamicRevision(); }
-            @Override public long revision() { return planResult == null ? 0 : planResult.snapshotRevision(); }
-            @Override public void cancel() { service.cancelActive(); }
-        };
+            return true;
+        }
+
+        @Override public boolean usable() {
+            FabricNavigationService.Result r = result;
+            return !cancelled && epoch == GLOBAL_EPOCH.get() && r != null && r.usable();
+        }
+        @Override public Path path() { FabricNavigationService.Result r = result; return r == null ? null : r.path(); }
+        @Override public String note() { FabricNavigationService.Result r = result; return r == null ? "" : r.note(); }
+        @Override public RegionVersion version() { FabricNavigationService.Result r = result; return r == null ? null : r.regionVersion(); }
+        @Override public TimedPath timedPath() { FabricNavigationService.Result r = result; return r == null ? null : r.timedPath(); }
+        @Override public long dynamicRevision() { FabricNavigationService.Result r = result; return r == null ? -1 : r.dynamicRevision(); }
+        @Override public long revision() { FabricNavigationService.Result r = result; return r == null ? 0 : r.snapshotRevision(); }
+        @Override public void cancel() {
+            cancelled = true;
+            CompletableFuture<FabricNavigationService.Result> f = future;
+            if (f != null) f.cancel(true);
+            // Only cancel the shared coordinator request when this handle is still the active
+            // recovery plan; cancelling an older handle must not kill a newer request.
+            if (activePlan == this) {
+                activePlan = null;
+                service.cancelActive();
+            }
+        }
     }
 
     private FabricWorldSnapshotService snapshotService(RecoverySession.SnapshotSession snap) {

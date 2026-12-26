@@ -59,6 +59,14 @@ SUITES = {
         "entity_disappears", "new_entity_enters", "prediction_expired", "unknown_motion",
         "entity_teleport", "two_entities", "dynamic_plus_static", "plan_time_dynamic_change",
     ],
+    "phase36": [
+        "action_sequence_start_rest", "landing_rest", "jump_single_press", "wait_zero_control",
+        "manual_takeover_release", "autojump_restore", "soft_deviation_recovery",
+        "hard_deviation_stop", "block_added_mid_action", "support_removed", "chunk_unload",
+        "reload_during_recovery", "airborne_jump_invalidation", "airborne_fall_invalidation",
+        "unsafe_landing", "second_airborne_invalidation", "stale_generation_discarded",
+        "death_release", "world_switch_release", "disconnect_release",
+    ],
     "phase27": [
         "static_entity_on_path", "crossing_path", "same_direction", "oncoming",
         "entity_leaves_path", "different_departure_time", "safe_wait", "unsafe_wait",

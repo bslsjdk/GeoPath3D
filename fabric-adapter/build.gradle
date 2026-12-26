@@ -129,6 +129,10 @@ loom {
                 property 'geopath3d.phase27', '1'
                 property 'geopath3d.phase27.out', "${projectDir}/build/phase27.json"
             }
+            if (project.findProperty('phase36') != null) {
+                property 'geopath3d.phase36', '1'
+                property 'geopath3d.phase36.out', "${projectDir}/build/phase36.json"
+            }
             if (project.findProperty('execperf') != null) {
                 property 'geopath3d.execperf', '1'
                 property 'geopath3d.execperf.out', "${projectDir}/build/execperf.json"

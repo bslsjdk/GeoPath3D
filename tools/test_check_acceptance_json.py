@@ -136,6 +136,7 @@ class CheckAcceptanceJsonTests(unittest.TestCase):
         self.assertEqual(len(cav.expected_names("phase23", None)), 14)
         self.assertEqual(len(cav.expected_names("phase26", None)), 20)
         self.assertEqual(len(cav.expected_names("phase27", None)), 28)
+        self.assertEqual(len(cav.expected_names("phase36", None)), 20)
         self.assertEqual(cav.expected_names(None, "x,y"), ["x", "y"])
 
     def test_unknown_suite_rejected(self):

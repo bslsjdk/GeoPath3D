@@ -60,6 +60,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private final ClientPhase26Acceptance phase26 = new ClientPhase26Acceptance();
     private final ClientPhase29Session phase29Session = new ClientPhase29Session();
     private final ClientPhase27Acceptance phase27 = new ClientPhase27Acceptance();
+    private final ClientPhase36Acceptance phase36 = new ClientPhase36Acceptance();
     private final FabricNavigationExecution execution = new FabricNavigationExecution();
     /** Phase-19: observation mode remains the default; auto-walk is opt-in. */
     private boolean autoWalkEnabled = false;
@@ -112,7 +113,8 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         // PHASE-22: client lifecycle termination restores the player's original auto-jump setting.
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             execution.release();
-            if (execution.inputAdapter().autoJumpRestoreFailures() > 0) {
+            if (execution.inputAdapter().autoJumpRestoreFailures() > 0
+                    || execution.inputAdapter().autoJumpRestoreDiagnostic() != null) {
                 io.geopath3d.fabric.FabricClientDiagnostics.record("client-stopping", execution.inputAdapter());
             }
         });
@@ -193,7 +195,10 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
             send(client, "new navigation request: previous auto-walk stopped, input released");
         }
         pendingGoal = goal;
-        pendingRequest = service.newRequestId();
+        // PHASE-36: do not pre-allocate a request id here. submitDynamic() allocates its own id
+        // inside NavigationCoordinator; the old pendingRequest never matched the accepted result,
+        // so /geopath goto + auto on silently never started auto-walk.
+        pendingRequest = -1;
         pendingTicks = 0;
         collection = service.startCollection(source, minX, minY, minZ, maxX, maxY, maxZ, 0.5, 4096, client.player);
         PathRenderer.setStatus("collecting...");
@@ -210,13 +215,15 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         send(client, "auto navigation stopped; input released");
     }
 
-    /** PHASE-22: surfaces any auto-jump restore failure instead of silently losing the value. */
+    /** PHASE-22/36: surfaces any auto-jump restore failure once per distinct diagnostic. */
+    private String lastAutoJumpReported;
     private void reportAutoJumpRestore() {
         String diag = execution.inputAdapter().autoJumpRestoreDiagnostic();
-        if (diag != null) {
-            io.geopath3d.fabric.FabricClientDiagnostics.record("auto-jump", execution.inputAdapter());
-            send(MinecraftClient.getInstance(), diag);
-        }
+        if (diag == null) { lastAutoJumpReported = null; return; }
+        if (diag.equals(lastAutoJumpReported)) return;
+        lastAutoJumpReported = diag;
+        io.geopath3d.fabric.FabricClientDiagnostics.record("auto-jump", execution.inputAdapter());
+        send(MinecraftClient.getInstance(), diag);
     }
 
     private void resumeAuto(MinecraftClient client) {
@@ -244,6 +251,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         phase25.tick(client);
         phase26.tick(client);
         phase27.tick(client);
+        phase36.tick(client);
         if (ClientPerfHarness.enabled()) {
             perf.tick(client);
             if (perf.done() && client.world != null) { perf.write(); client.scheduleStop(); }
@@ -255,13 +263,15 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
             if (source != null) onWorldChanged(null);
             return;
         }
-        if (client.player.isDead()) {
-            if (execution.state() != NavigationExecutionController.State.IDLE
-                    && execution.state() != NavigationExecutionController.State.STOPPED
-                    && execution.state() != NavigationExecutionController.State.FAILED
-                    && execution.state() != NavigationExecutionController.State.STALE
-                    && execution.state() != NavigationExecutionController.State.ARRIVED) {
+        if (client.player.isDead() || client.player.getHealth() <= 0f) {
+            // PHASE-36: recovery sets the controller to STALE while the recovery episode is
+            // active, so checking controller.state() alone skipped the release and let recovery
+            // keep driving a dead player. Use isRecovering()/isActive() instead.
+            if (execution.isRecovering() || execution.state() == NavigationExecutionController.State.RUNNING
+                    || execution.state() == NavigationExecutionController.State.READY
+                    || execution.state() == NavigationExecutionController.State.PAUSED) {
                 execution.release();
+                reportAutoJumpRestore();
                 send(client, "player died; auto navigation stopped");
             }
         }
@@ -270,10 +280,18 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         // PHASE-23: while a recovery episode is active the execution drives braking/airborne/
         // replanning itself and reports its recovery state.
         if (execution.isRecovering()) {
-            execution.tick(client.player, client.world);
+            try { execution.tick(client.player, client.world); } catch (RuntimeException ex) {
+                execution.release(); send(client, "execution error: " + ex);
+            }
             PathRenderer.setStatus("recover " + execution.recoveryState() + ": " + execution.status());
-        } else if (execution.state() == NavigationExecutionController.State.RUNNING) {
-            execution.tick(client.player, client.world);
+        } else if (execution.state() == NavigationExecutionController.State.RUNNING
+                || execution.state() == NavigationExecutionController.State.READY) {
+            // PHASE-36: start() leaves the controller READY; the client entry must tick READY too,
+            // otherwise a normal /geopath goto + auto on never advances to RUNNING and the
+            // injected input keeps swallowing the real keyboard forever.
+            try { execution.tick(client.player, client.world); } catch (RuntimeException ex) {
+                execution.release(); send(client, "execution error: " + ex);
+            }
             PathRenderer.setStatus("exec " + execution.state() + ": " + execution.status());
         } else if (execution.state() == NavigationExecutionController.State.PAUSED) {
             PathRenderer.setStatus("exec PAUSED: " + execution.status());
@@ -312,7 +330,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
                         String.valueOf(client.world.getRegistryKey()),
                         io.geopath3d.runtime.DynamicRevision.current());
                 PathRenderer.accept(accepted, now, doneCollection);
-                if (accepted != null && accepted.usable() && accepted.requestId() == reqId) {
+                if (accepted != null && accepted.usable()) {
                     lastAcceptedRequest = accepted.requestId();
                     lastAcceptedVersion = live;
                     lastAcceptedCoverage = doneCollection.coverage();

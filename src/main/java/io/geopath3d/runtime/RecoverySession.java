@@ -9,6 +9,7 @@ import io.geopath3d.math.Vector3;
 import io.geopath3d.path.Path;
 import io.geopath3d.path.PathSegment;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import io.geopath3d.movement.MovementProfile;
@@ -47,6 +48,8 @@ public final class RecoverySession {
         RegionVersion completedVersion();
         long contentRevision();
         void cancel();
+        /** PHASE-35/36: true when the session was cancelled (externally or by the recovery). */
+        default boolean isCancelled() { return false; }
         /** PHASE-24: optional diagnostics; default 0 keeps old adapters compatible. */
         default int restartCount() { return 0; }
         default long scannedBlocks() { return 0; }
@@ -146,6 +149,8 @@ public final class RecoverySession {
     private int brakeTick;
     private List<ActionTrajectory.Sample> continuation;
     private int continuationIndex;
+    /** PHASE-36: yaw used when the continuation trajectory was simulated; outputs must match it. */
+    private float continuationYaw = Float.NaN;
     private SnapshotSession snapshot;
     private PlanHandle planHandle;
     private long planGeneration;
@@ -270,6 +275,7 @@ public final class RecoverySession {
             }
             brakePlan = null;
             continuation = null;
+            continuationYaw = Float.NaN;
             envelope = null;
             cancelLocalSnapshot();
             cancelPending();
@@ -277,9 +283,17 @@ public final class RecoverySession {
             this.invalidationReason = reason == null ? "secondary invalidation" : reason;
         } else {
             this.invalidationReason = reason == null ? "invalidated again" : reason;
-            if (st == RecoveryState.PLANNING || st == RecoveryState.READY_TO_RESUME) {
+            if (st == RecoveryState.PLANNING) {
                 cancelPending();
                 machine.transition(RecoveryState.SNAPSHOT_REFRESH);
+            } else if (st == RecoveryState.READY_TO_RESUME) {
+                // PHASE-36: READY_TO_RESUME -> SNAPSHOT_REFRESH is not a legal transition in the
+                // state machine; leaving the state untouched made the next tickReady() hard-fail
+                // with "generation changed before resume" instead of using the bounded retry.
+                // A ready plan invalidated before resume must go back through INVALIDATED.
+                cancelPending();
+                clearReadyPlan();
+                machine.transition(RecoveryState.INVALIDATED);
             } else if (st == RecoveryState.SNAPSHOT_REFRESH || st == RecoveryState.INVALIDATED) {
                 cancelLocalSnapshot();
                 cancelPending();
@@ -322,6 +336,13 @@ public final class RecoverySession {
         }
         if (dimension != null && real.dimension() != null && !dimension.equals(real.dimension())) {
             return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "dimension changed during recovery");
+        }
+        // PHASE-36: recovery never drives water/lava/flying/swimming/vehicle states. Airborne
+        // recovery is the one legitimate non-grounded state and is handled by the state machine.
+        if (real.player().inWater() || real.player().inLava() || real.player().flying()
+                || real.player().swimming() || real.player().passenger()) {
+            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE,
+                    "player state not eligible for recovery");
         }
         switch (machine.state()) {
             case INVALIDATED -> { return tickInvalidated(tick, real, ports); }
@@ -380,6 +401,14 @@ public final class RecoverySession {
             localRegionBounds = AABB.of(cx - 8, cy - 8, cz - 8, cx + 9, cy + 5, cz + 9);
             if (localSnapshotSession == null)
                 return fail(ReplanFailureReason.WORLD_VERSION_UNRELIABLE, "could not start local snapshot session");
+        }
+        if (localSnapshotSession.isCancelled()) {
+            cancelLocalSnapshot();
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.RECOVERY_RETRY_EXHAUSTED,
+                        "local recovery snapshot cancelled");
+            retry.onInvalidation(tick, tick);
+            return Output.of(RecoveryState.INVALIDATED, true, "local snapshot cancelled; restarting");
         }
         boolean done = localSnapshotSession.collectSlice(localBlocksPerSlice);
         chunkStatus = localSnapshotSession.chunkStatus();
@@ -525,8 +554,15 @@ public final class RecoverySession {
                             "envelope chunk not loaded: " + k);
                 }
                 if (a != null && a.lifecycle() != b.lifecycle()) {
-                    // lifecycle change (reload/refresh) -> chunkStatus depends on content version
+                    // PHASE-36: a reloaded/replaced chunk in the remaining envelope invalidates the
+                    // old trajectory even when the content version happens to match: the old
+                    // snapshot was validated against the previous chunk object, and the chunk may
+                    // still be loading. Never keep issuing controls across a chunk lifecycle change.
                     chunkStatus = a.version() == b.version() ? "CHUNK_RELOADING" : "CHUNK_DATA_INCOMPLETE";
+                    return secondaryInvalidation(tick,
+                            a.version() == b.version() ? ReplanFailureReason.CHUNK_RELOADING
+                                    : ReplanFailureReason.CHUNK_DATA_INCOMPLETE,
+                            "envelope chunk lifecycle changed: " + k + " (" + chunkStatus + ")");
                 }
             }
             // Check change records for spatial relevance to the REMAINING trajectory envelope
@@ -596,6 +632,7 @@ public final class RecoverySession {
         }
         brakePlan = null;
         continuation = null;
+        continuationYaw = Float.NaN;
         envelope = null;
         cancelLocalSnapshot();
         cancelPending();
@@ -672,6 +709,7 @@ public final class RecoverySession {
                 inFlightTick = fromTick;
                 trajectoryGeneration = transaction.current();
                 continuation = res.continuation();
+                continuationYaw = actionYawOf(inFlightAction, real.yawDegrees());
                 fromOriginal = true;
             }
         }
@@ -699,6 +737,7 @@ public final class RecoverySession {
                         "no safe landing trajectory: " + solved.detail());
             }
             continuation = solved.continuation();
+            continuationYaw = real.yawDegrees();
             airborneRecomputations++;
             trajectoryGeneration = transaction.current();
         }
@@ -713,6 +752,22 @@ public final class RecoverySession {
         lastYaw = real.yawDegrees();
         machine.transition(RecoveryState.AIRBORNE_RECOVERY);
         return tickAirborne(tick, real, ports);
+    }
+
+    /** PHASE-36: path chunks must cover the full per-tick action trajectories, not only waypoints. */
+    private static List<Vector3> corridorPoints(Path path) {
+        List<Vector3> pts = new ArrayList<>(path.waypoints());
+        for (PathSegment seg : path.segments()) {
+            if (seg.hasAction()) pts.addAll(seg.action().trajectory().positions());
+        }
+        return pts;
+    }
+
+    private static float actionYawOf(Action action, float fallback) {
+        if (action == null || action.params() == null) return fallback;
+        String yaw = action.params().get("yaw");
+        if (yaw == null) return fallback;
+        try { return Float.parseFloat(yaw); } catch (NumberFormatException e) { return fallback; }
     }
 
     private static int nearestSampleIndex(Action action, Vector3 pos, int hint) {
@@ -750,6 +805,7 @@ public final class RecoverySession {
 
     private Output tickAirborne(long tick, RealState real, Ports ports) {
         lastYaw = real.yawDegrees();
+        float outYaw = Float.isNaN(continuationYaw) ? real.yawDegrees() : continuationYaw;
         // PHASE-24: per-tick envelope consistency check BEFORE issuing any remaining landing control
         Output invalid = checkEnvelopeConsistency(tick, real, ports, true);
         if (invalid != null) return invalid;
@@ -766,13 +822,14 @@ public final class RecoverySession {
             ActionTrajectory.Sample sample = continuation.get(Math.min(continuationIndex, continuation.size() - 1));
             if (continuationIndex < continuation.size() - 1) {
                 continuationIndex++;
-                return new Output(RecoveryState.AIRBORNE_RECOVERY, 0, 0, real.yawDegrees(), false, true, null,
+                return new Output(RecoveryState.AIRBORNE_RECOVERY, 0, 0, outYaw, false, true, null,
                         transaction.current(), null, null, 0, requestId, null, "landing brake tail");
             }
             if (!real.atRest())
                 return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
                         "landing trajectory ended but player is not at rest");
             continuation = null;
+            continuationYaw = Float.NaN;
             envelope = null;
             machine.transition(RecoveryState.SNAPSHOT_REFRESH);
             return startSnapshotAndPlan(tick, real, ports);
@@ -795,7 +852,7 @@ public final class RecoverySession {
                     .withToken(envelope.token, envelope.version);
         }
         return new Output(RecoveryState.AIRBORNE_RECOVERY, ctl.forward(), ctl.sideways(),
-                real.yawDegrees(), ctl.jumping(), false, null, transaction.current(), null, null, 0,
+                outYaw, ctl.jumping(), false, null, transaction.current(), null, null, 0,
                 requestId, null, "airborne recovery sample " + sample.tick());
     }
 
@@ -826,6 +883,16 @@ public final class RecoverySession {
     private Output tickSnapshot(long tick, RealState real, Ports ports) {
         if (snapshot == null) {
             return startSnapshotAndPlan(tick, real, ports);
+        }
+        if (snapshot.isCancelled()) {
+            // PHASE-36: an externally cancelled snapshot session never completes; without this
+            // check recovery waited forever in SNAPSHOT_REFRESH.
+            snapshot = null;
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.RECOVERY_RETRY_EXHAUSTED,
+                        "snapshot cancelled before completion");
+            retry.onInvalidation(tick, tick);
+            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, "snapshot cancelled; restarting");
         }
         boolean done = snapshot.collectSlice(blocksPerSlice);
         if (snapshot.inconsistency() != null) {
@@ -877,10 +944,32 @@ public final class RecoverySession {
         String note = planHandle.note();
         RegionVersion resVersion = planHandle.version();
         long resRevision = planHandle.revision();
+        // PHASE-36: read the schedule/dynamic fields BEFORE dropping the handle (the old code
+        // nulled planHandle first, so readyTimedPath was always null and readyDynamicRevision -1,
+        // which silently disabled the schedule gate and the shifted-schedule revalidation).
+        TimedPath resTimedPath = planHandle.timedPath();
+        long resDynamicRevision = planHandle.dynamicRevision();
         planHandle = null;
         if (!transaction.isCurrent(gen)) {
             generationStale++;
-            return Output.of(RecoveryState.PLANNING, true, "discarded late result from generation " + gen);
+            // PHASE-36: do not leave the session in PLANNING without a handle (the next tick
+            // failed with "no plan handle"); drop the old snapshot and go back to collection.
+            if (snapshot != null) { snapshot.cancel(); snapshot = null; }
+            machine.transition(RecoveryState.SNAPSHOT_REFRESH);
+            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true,
+                    "discarded late result from generation " + gen + "; recollecting");
+        }
+        Long currentDyn = ports.currentDynamicRevision();
+        if (resDynamicRevision >= 0 && currentDyn != null && currentDyn != resDynamicRevision) {
+            // PHASE-36: entities changed while the plan was being computed. The static publish
+            // gate cannot see this; treat it like a failed publish and retry from a fresh state.
+            snapshot.cancel(); snapshot = null;
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
+                        "dynamic revision changed during planning: " + resDynamicRevision + " -> " + currentDyn);
+            machine.transition(RecoveryState.SNAPSHOT_REFRESH);
+            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true,
+                    "dynamic revision changed during planning: " + resDynamicRevision + " -> " + currentDyn + "; retrying");
         }
         if (!usable || path == null) {
             snapshot.cancel(); snapshot = null;
@@ -891,7 +980,7 @@ public final class RecoverySession {
             return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, "planning failed: " + note + "; retrying");
         }
         // R_publish must equal R_start on the chunks the planned path crosses
-        var pathChunks = RegionVersion.pathChunkKeys(path.waypoints(), 1.0);
+        var pathChunks = RegionVersion.pathChunkKeys(corridorPoints(path), 1.0);
         RegionVersion live = ports.liveVersion(snapshot.minX(), snapshot.minZ(), snapshot.maxX(), snapshot.maxZ());
         var pub = transaction.verifyPublish(planToken, live, List.copyOf(pathChunks));
         if (!pub.accepted()) {
@@ -907,8 +996,8 @@ public final class RecoverySession {
         // the planned start must be the real rest state used for planning
         plannedStart = real.player().feet();
         readyPath = path;
-        readyTimedPath = planHandle == null ? null : planHandle.timedPath();
-        readyDynamicRevision = planHandle == null ? -1 : planHandle.dynamicRevision();
+        readyTimedPath = resTimedPath;
+        readyDynamicRevision = resDynamicRevision;
         readyVersion = snapshot.completedVersion();
         readyCoverage = snapshot.coverage();
         readyRevision = resRevision;
@@ -917,6 +1006,16 @@ public final class RecoverySession {
         return new Output(RecoveryState.READY_TO_RESUME, 0, 0, real.yawDegrees(), false, true, readyPath,
                 gen, readyVersion, readyCoverage, readyRevision, requestId, null, "plan ready",
                 readyTimedPath, readyDynamicRevision);
+    }
+
+    private void clearReadyPlan() {
+        readyPath = null;
+        readyTimedPath = null;
+        readyDynamicRevision = -1;
+        readyVersion = null;
+        readyCoverage = null;
+        readyRevision = 0;
+        readyChunks = null;
     }
 
     private Path readyPath;
@@ -930,7 +1029,14 @@ public final class RecoverySession {
     private Output tickReady(long tick, RealState real, Ports ports) {
         if (!transaction.isCurrent(planGeneration)) {
             generationStale++;
-            return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "generation changed before resume");
+            // PHASE-36: an invalidation that raced with READY_TO_RESUME must go back through
+            // the bounded retry path, not hard-fail the whole recovery.
+            cancelPending();
+            clearReadyPlan();
+            if (machine.state() == RecoveryState.READY_TO_RESUME)
+                machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true,
+                    "generation changed before resume; re-evaluating from real state");
         }
         if (real.manualTakeover()) return fail(ReplanFailureReason.MANUAL_TAKEOVER, "manual takeover before resume");
         if (!real.atRest() || !real.onGround())
@@ -954,11 +1060,24 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
                         pub.detail() + " after " + retry.attempts() + " attempts");
             cancelPending();
-            readyPath = null;
+            clearReadyPlan();
             retry.onInvalidation(tick, tick);
             machine.transition(RecoveryState.INVALIDATED);
             return Output.of(RecoveryState.INVALIDATED, true,
                     "plan invalid after revalidation: " + pub.detail() + "; retrying");
+        }
+        Long currentDyn = ports.currentDynamicRevision();
+        if (readyDynamicRevision >= 0 && currentDyn != null && currentDyn != readyDynamicRevision) {
+            // PHASE-36: dynamic entities changed between READY_TO_RESUME and the final commit.
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
+                        "dynamic revision changed before resume: " + readyDynamicRevision + " -> " + currentDyn);
+            cancelPending();
+            clearReadyPlan();
+            retry.onInvalidation(tick, tick);
+            machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true,
+                    "dynamic revision changed before resume: " + readyDynamicRevision + " -> " + currentDyn + "; retrying");
         }
         machine.transition(RecoveryState.RUNNING);
         Path p = readyPath;
@@ -968,9 +1087,7 @@ public final class RecoverySession {
         long gen = planGeneration;
         TimedPath tp = readyTimedPath;
         long dr = readyDynamicRevision;
-        readyPath = null;
-        readyTimedPath = null;
-        readyDynamicRevision = -1;
+        clearReadyPlan();
         if (snapshot != null) { snapshot.cancel(); snapshot = null; }
         return new Output(RecoveryState.RUNNING, 0, 0, Float.NaN, false, true, p, gen, v, cov, rev,
                 requestId, null, "resumed with generation " + gen, tp, dr);

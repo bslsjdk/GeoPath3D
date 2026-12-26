@@ -96,7 +96,11 @@ public final class PlayerInputAdapter {
         player.input = injected;
         active = true;
         manualTakeover = false;
-        appliedYaw = Float.NaN; appliedPitch = Float.NaN;
+        // PHASE-36: start the view baseline from the player's REAL view instead of NaN. A NaN
+        // baseline made InputShaping.isManualViewChange() return false until the first setYaw,
+        // so a mouse turn before the first steering tick was never reported as manual takeover.
+        appliedYaw = player.getYaw();
+        appliedPitch = player.getPitch();
         // PHASE-21: the vanilla auto-jump sets input.jumping from ticksToNextAutojump inside
         // tickMovement. During controlled action execution it would press jump on its own, so
         // the option is switched off for the duration of the control and restored on release.
@@ -116,8 +120,10 @@ public final class PlayerInputAdapter {
      */
     public void apply(double forward, double sideways, boolean jump) {
         if (!active) return;
-        injected.baseForward = (float) Math.max(-1, Math.min(1, forward));
-        injected.baseSideways = (float) Math.max(-1, Math.min(1, sideways));
+        double f = Double.isFinite(forward) ? Math.max(-1, Math.min(1, forward)) : 0;
+        double s = Double.isFinite(sideways) ? Math.max(-1, Math.min(1, sideways)) : 0;
+        injected.baseForward = (float) f;
+        injected.baseSideways = (float) s;
         injected.baseJumping = jump;
         // Apply immediately for this tick as well; the vanilla input tick recomputes from the
         // same base values with the SlowDown factor.
@@ -133,6 +139,21 @@ public final class PlayerInputAdapter {
 
     /** PHASE-22: captures the original auto-jump value and disables it during control. */
     void captureAutoJump() {
+        if (savedAutoJump != null) {
+            // PHASE-36: a previous restore failed and its saved original value is still pending.
+            // Retry it first; never overwrite it with the forced-off value currently in the store
+            // (that silently turned an original `true` into `false`).
+            restoreAutoJump();
+            if (savedAutoJump != null) {
+                try {
+                    autoJumpStore.set(false);
+                } catch (RuntimeException e) {
+                    autoJumpRestoreDiagnostic = "autoJump could not be disabled while restore is pending: "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage();
+                }
+                return;
+            }
+        }
         try {
             savedAutoJump = autoJumpStore.get();
             if (savedAutoJump == null) {
@@ -158,6 +179,7 @@ public final class PlayerInputAdapter {
             active = false;
             bound = null;
             original = null;
+            manualTakeover = false;
             restoreAutoJump();
         }
     }
@@ -203,6 +225,9 @@ public final class PlayerInputAdapter {
         injected.jumping = false;
         injected.baseJumping = false;
         injected.sneaking = false;
+        injected.usedForward = 0;
+        injected.usedSideways = 0;
+        injected.usedJumping = false;
     }
 
     public boolean isActive() { return active; }
@@ -216,7 +241,7 @@ public final class PlayerInputAdapter {
     public boolean pollManualTakeover() {
         if (!active) return false;
         MinecraftClient client = MinecraftClient.getInstance();
-        if (client == null || client.options == null) return false;
+        if (client == null || client.options == null) return manualTakeover;
         boolean pressed = client.options.forwardKey.isPressed()
                 || client.options.backKey.isPressed()
                 || client.options.leftKey.isPressed()
@@ -239,7 +264,7 @@ public final class PlayerInputAdapter {
      * by {@link #pollManualTakeover()} before the next steering tick overwrites it.
      */
     public void setYaw(ClientPlayerEntity player, float yawDegrees) {
-        if (player == null) return;
+        if (player == null || !Float.isFinite(yawDegrees)) return;
         player.setYaw(yawDegrees);
         appliedYaw = player.getYaw();
         appliedPitch = player.getPitch();

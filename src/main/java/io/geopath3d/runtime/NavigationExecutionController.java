@@ -5,6 +5,7 @@ import io.geopath3d.math.Vector3;
 import io.geopath3d.path.Path;
 import io.geopath3d.path.PathSegment;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -287,7 +288,7 @@ public final class NavigationExecutionController {
             }
             var decision = PathVersionGate.evaluate(handle.regionVersion(), in.regionVersion(),
                     changes, complete,
-                    handle.path().waypoints(), corridorMargin, verticalMargin);
+                    corridorPoints(handle.path()), corridorMargin, verticalMargin);
             if (decision.stale()) {
                 fail(State.STALE, decision.reason());
                 return new Output(state, 0, 0, yaw, currentWaypoint(), waypointIndex, true, lastNote);
@@ -443,6 +444,12 @@ public final class NavigationExecutionController {
         if (action != currentAction) { currentAction = action; actionTick = 0; actionJumpIssued = false;
             actionLeftGround = false; actionLandingChecked = false; actionFailTicks = 0;
             actionRestWaitTicks = 0; }
+        // PHASE-36: resolve the action yaw BEFORE any early PREP/FAILED return. The old code only
+        // assigned yaw after the rest-wait branch, so a "waiting for rest" output carried yaw=NaN
+        // (start() initialises yaw to NaN) and the adapter wrote NaN into the player's view,
+        // permanently disabling the manual view-change check.
+        float actionYaw = parseFloat(action.params().get("yaw"), Float.isNaN(yaw) ? 0f : yaw);
+        yaw = actionYaw;
 
         Vector3 end = action.end();
         Vector3 start = action.start();
@@ -542,7 +549,6 @@ public final class NavigationExecutionController {
             return new Output(state, 0, 0, yaw, end, waypointIndex, false, lastNote,
                     false, ActionPhase.PREP, ActionKindName.WAIT);
         }
-        float actionYaw = parseFloat(action.params().get("yaw"), yaw);
         double forward = parseDouble(action.params().get("forward"), 1.0);
         // PHASE-22: the per-tick control recorded in the validated trajectory is authoritative
         // (forward/sideways/jumping), so execution applies the exact same input sequence the
@@ -566,8 +572,6 @@ public final class NavigationExecutionController {
         // gradual turn would move the player off the planned arc (fatal on narrow stairs), so an
         // action segment sets the view yaw directly — the same normal mouse-look steering the
         // earlier path used, just without smoothing.
-        yaw = actionYaw;
-
         boolean jump = false;
         ActionPhase phase = ActionPhase.NONE;
         boolean jumpOrFall = action.kind() == io.geopath3d.action.ActionKind.JUMP
@@ -642,6 +646,20 @@ public final class NavigationExecutionController {
     private static double parseDouble(String s, double fallback) {
         if (s == null) return fallback;
         try { return Double.parseDouble(s); } catch (NumberFormatException e) { return fallback; }
+    }
+
+    /**
+     * PHASE-36: points used for the world-change corridor gate. Action segments are checked
+     * against their FULL per-tick trajectory (jump arcs, step paths), not only the waypoint
+     * endpoints; a block placed under a jump arc must stale the execution before old input is
+     * applied again.
+     */
+    private static List<Vector3> corridorPoints(Path path) {
+        List<Vector3> pts = new ArrayList<>(path.waypoints());
+        for (PathSegment seg : path.segments()) {
+            if (seg.hasAction()) pts.addAll(seg.action().trajectory().positions());
+        }
+        return pts;
     }
 
     private static double distanceToAction(io.geopath3d.action.Action action, double x, double y, double z) {

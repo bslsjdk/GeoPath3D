@@ -103,16 +103,33 @@ Phase33 的恢复重试在 `FabricRuntimeRecovery.PlanHandle.done()`（客户端
 ## 3. 测试数量与结果
 
 - 核心测试：**623/623** 通过（原 606 + `Phase34StairSelectionTest` 5 + `Phase34ActionDeviationPauseTest` 3 + `Phase34GoalSnapBoundaryTest` 9）。
-- CI 校验工具测试：**21/21**（`python3 tools/test_check_acceptance_json.py`）。
+- CI 校验工具测试：**21/21**（`python3 tools/test_check_acceptance_json.py`，build.yml 的 plan job 执行）。
 - Fabric adapter 编译（真实 1.21.1 jar，main+client harness）通过；Fabric 包测试 **13/13**。
-- 真实客户端（run `51904938336`，commit `5dbea86`，`only=acceptance,phase21,phase25,phase23,phase26,phase27`）：
-  - acceptance **13/13**、phase21 **13/13**、phase25 **20/20**（前一提交 `961f70e` 的 run `51902828651` 同结果）。
-  - phase23/26/27 回归：待最终 run 结果（见第 6 节）。
+- 真实客户端：
+  - run `51904938336`（commit `5dbea86`，`only=acceptance,phase21,phase25,phase23,phase26,phase27`）：
+    - acceptance **13/13**（`detour_wall pathLen=7.258 straight=4.5 waypoints=7`；`turn_waypoint waypoints=5 yawChange=90.0`；`deviation state=PAUSED deviation=1.648`）
+    - phase21 **13/13**（`stairs_up kinds=[STEP_UP, WALK] jumpPressTicks=0`；`stairs_down kinds=[STEP_DOWN] jumpPressTicks=0`）
+    - phase25 **20/20**；phase26 **20/20**；phase27 **28/28**
+    - phase23 **12/14**：`stone_to_ice_replan` `PLAYER_STATE_UNSTABLE player moved during planning`、`ice_to_stone_replan` `REPLAN_RETRY_EXHAUSTED ... firstReason=collides tick=3369 action=WALK expanded=2`。根因：Phase23 的恢复观测源会看到自然生成的被动生物/蝙蝠——路上的生物让动态恢复规划碰撞失败，碰到静止玩家的生物把玩家推开导致规划期 `player moved`。修复：Phase23 每个场景边界清除竞技场附近的环境生物（`MobEntity`/`PassiveEntity`，Phase23 自己不生成实体）。验证 run `51907244216`（commit `de49664`）。
+  - run `51902828651`（commit `961f70e`，`only=acceptance,phase21,phase25`）：acceptance **13/13**、phase21 **13/13**、phase25 **20/20**。
 - 未修改 Phase21/25/acceptance 既有断言（stairs/绕障/转向/偏离/实体证据阈值保持原样）；新增断言仅更严格（如 noPath 必须 REJECTED）。
 
 ## 4. 性能变化
 
-（benchmark-phase2 run `51904941299` 与基线 run `51846126852` 对比，待填）
+benchmark-phase2：run `51904941299`（phase34 `5dbea86`）对比基线 run `51846126852`（bootstrap `c377bb2`），同一 runner 类型。
+
+| 基准 | 基线 | phase34 | 说明 |
+|---|---|---|---|
+| phase22 action plan `stairs` P50 | 87.68 ms | 72.34 ms | avgExpanded 77 → 73（改用 STEP_UP） |
+| phase22 action plan `mixed` P50 | 45.33 ms | 49.35 ms | 同一量级（机器抖动） |
+| phase22 action plan `flat`/`obstacle`/`jump` | 1.15/1.02/0.14 ms | 1.37/1.56/0.07 ms | 亚毫秒级，抖动 |
+| phase25 dynamic planning P50 (entities 0/1/2) | 213.3 / 761.7 / 3384.9 ms | 170.5 / 684.3 / 3030.5 ms | 全部 ok=30/30，无退化 |
+| phase23 recovery `rest_replan` P50 | 6.431 ms | 4.406 ms | 全部 recovered=35 failed=0 |
+| phase23 recovery `moving_brake_replan` P50 | 4.865 ms | 5.212 ms | 同一量级 |
+| phase26 dynamic A* P50 (entities 0/1/2/4/8) | 99.4/75.3/74.6/78.8/78.6 ms | 88.9/69.2/68.9/73.0/72.4 ms | 全部 100/100 ok |
+| phase27 timed A* plan P50 (2 entities) | 103.3 ms | 90.1 ms | plan ok=100/100，sipp ok=100/100 |
+
+结论：成本模型改动只改变静态规划器的边选择（JUMP/FALL 惩罚），不增加动作生成/验证/搜索开销；基准无退化，差异在云端 runner 抖动范围内。
 
 ## 5. 尚未解决/说明
 

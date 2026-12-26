@@ -324,6 +324,14 @@ public final class FabricNavigationExecution {
      * the player after an exception. Also stops immediately when the player is dead.
      */
     public boolean tick(ClientPlayerEntity player, ClientWorld currentWorld) {
+        long __t0 = io.geopath3d.runtime.PerfTrace.begin();
+        long __a0 = io.geopath3d.runtime.PerfTrace.allocNow();
+        long __c0 = io.geopath3d.runtime.PerfTrace.cpuNow();
+        try { return tickOuter(player, currentWorld); }
+        finally { io.geopath3d.runtime.PerfTrace.record("exec_tick", __t0, __a0, __c0); }
+    }
+
+    private boolean tickOuter(ClientPlayerEntity player, ClientWorld currentWorld) {
         if (player != null && (player.isDead() || player.getHealth() <= 0f)) {
             abort(NavigationExecutionController.State.STALE, "player died");
             return false;
@@ -386,6 +394,9 @@ public final class FabricNavigationExecution {
         // PHASE-25: observe dynamic entities in the corridor region each tick (client thread);
         // material changes bump the global DynamicRevision so recovery/envelope gates react.
         if (entitySource != null) {
+            long __e0 = io.geopath3d.runtime.PerfTrace.begin();
+            long __ea = io.geopath3d.runtime.PerfTrace.allocNow();
+            long __ec = io.geopath3d.runtime.PerfTrace.cpuNow();
             try {
                 var box = ps.box();
                 var roi = AABB.of(box.minX() - 6, box.minY() - 4, box.minZ() - 6,
@@ -403,6 +414,8 @@ public final class FabricNavigationExecution {
                 }
             } catch (RuntimeException ex) {
                 lastObservationStatus = ObservationResult.Status.FAILED;
+            } finally {
+                io.geopath3d.runtime.PerfTrace.record("entity_observe", __e0, __ea, __ec);
             }
         }
         // PHASE-26 P0-4: RUNNING dynamic gate runs BEFORE the controller's new control is applied.
@@ -410,6 +423,10 @@ public final class FabricNavigationExecution {
         // STALE and recovery (or an explicit failure) takes over.
         if (controller.state() == NavigationExecutionController.State.RUNNING
                 && controller.currentAction() != null && entitySource != null) {
+            long __g0 = io.geopath3d.runtime.PerfTrace.begin();
+            long __ga = io.geopath3d.runtime.PerfTrace.allocNow();
+            long __gc = io.geopath3d.runtime.PerfTrace.cpuNow();
+            try {
             var profile = controller.handle() == null ? null : controller.handle().path().movementProfile();
             var action = controller.currentAction();
             String riskReason = null;
@@ -432,8 +449,14 @@ public final class FabricNavigationExecution {
                 if (recoveryService != null) beginRecovery(player, currentWorld, "dynamic risk: " + riskReason);
                 return isRecovering();
             }
+            } finally {
+                io.geopath3d.runtime.PerfTrace.record("dynamic_gate", __g0, __ga, __gc);
+            }
         }
         // live facts for the controller
+        long __q0 = io.geopath3d.runtime.PerfTrace.begin();
+        long __qa = io.geopath3d.runtime.PerfTrace.allocNow();
+        long __qc = io.geopath3d.runtime.PerfTrace.cpuNow();
         boolean frontBlocked = isFrontBlocked(player, currentWorld);
         boolean supported = hasGroundSupport(player, currentWorld);
         RegionVersion live = livePathVersion();
@@ -445,14 +468,26 @@ public final class FabricNavigationExecution {
                 : controller.handle().regionVersion().environmentVersion();
         var range = source.changesBetween(since);
         var vel = player.getVelocity();
-        var out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
-                live, frontBlocked, supported, covOk, manual, System.nanoTime(),
-                range.changes(), range.complete(), range, vel.x, vel.y, vel.z));
+        io.geopath3d.runtime.PerfTrace.record("world_query", __q0, __qa, __qc);
+        long __k0 = io.geopath3d.runtime.PerfTrace.begin();
+        long __ka = io.geopath3d.runtime.PerfTrace.allocNow();
+        long __kc = io.geopath3d.runtime.PerfTrace.cpuNow();
+        NavigationExecutionController.Output out;
+        try {
+            out = controller.tick(new NavigationExecutionController.Input(ps, world, dimension,
+                    live, frontBlocked, supported, covOk, manual, System.nanoTime(),
+                    range.changes(), range.complete(), range, vel.x, vel.y, vel.z));
+        } finally {
+            io.geopath3d.runtime.PerfTrace.record("controller_tick", __k0, __ka, __kc);
+        }
         lastStatus = out.note();
         if (out.state() == NavigationExecutionController.State.STALE) {
             String diff = liveDiff();
             if (diff != null && !diff.isEmpty()) lastStatus = lastStatus + " [" + diff + "]";
         }
+        long __i0 = io.geopath3d.runtime.PerfTrace.begin();
+        long __ia = io.geopath3d.runtime.PerfTrace.allocNow();
+        long __ic = io.geopath3d.runtime.PerfTrace.cpuNow();
         if (out.state() == NavigationExecutionController.State.RUNNING && !out.releaseInput()) {
             input.setYaw(player, out.yawDegrees());
             input.apply(out.forward(), out.sideways(), out.jump());
@@ -463,6 +498,7 @@ public final class FabricNavigationExecution {
                 // keep state for reporting; input already released
             }
         }
+        io.geopath3d.runtime.PerfTrace.record("input_apply", __i0, __ia, __ic);
         // PHASE-36: an AUTOMATIC soft-deviation pause must not stay PAUSED forever. A user pause
         // sets pausedNeedsRevalidate=true before the controller pauses; an auto pause leaves it
         // false and enters the existing bounded recovery from the REAL player state (rest ->
@@ -535,6 +571,14 @@ public final class FabricNavigationExecution {
     }
 
     private boolean tickRecovery(ClientPlayerEntity player, ClientWorld currentWorld) {
+        long __r0 = io.geopath3d.runtime.PerfTrace.begin();
+        long __ra = io.geopath3d.runtime.PerfTrace.allocNow();
+        long __rc = io.geopath3d.runtime.PerfTrace.cpuNow();
+        try { return tickRecoveryInternal(player, currentWorld); }
+        finally { io.geopath3d.runtime.PerfTrace.record("recovery_tick", __r0, __ra, __rc); }
+    }
+
+    private boolean tickRecoveryInternal(ClientPlayerEntity player, ClientWorld currentWorld) {
         if (player == null || currentWorld == null || currentWorld != world) {
             if (recovery != null) recovery.abort("world gone or changed");
             recovery = null;

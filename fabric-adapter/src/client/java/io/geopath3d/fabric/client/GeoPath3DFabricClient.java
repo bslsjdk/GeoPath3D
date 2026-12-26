@@ -52,6 +52,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
     private final ClientPhase20Acceptance phase20 = new ClientPhase20Acceptance();
     private final ClientPhase21Acceptance phase21 = new ClientPhase21Acceptance();
     private final ClientExecPerfHarness execPerf = new ClientExecPerfHarness();
+    private final ClientPhase37PerfHarness phase37Perf = new ClientPhase37PerfHarness();
     private final ClientPhase22Calibration phase22cal = new ClientPhase22Calibration();
     private final ClientPhase22Acceptance phase22 = new ClientPhase22Acceptance();
     private final ClientPhase23Acceptance phase23 = new ClientPhase23Acceptance();
@@ -244,6 +245,7 @@ public final class GeoPath3DFabricClient implements ClientModInitializer {
         phase20.tick(client);
         phase21.tick(client);
         execPerf.tick(client);
+        phase37Perf.tick(client);
         phase22cal.tick(client);
         phase22.tick(client);
         phase23.tick(client);

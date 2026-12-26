@@ -137,6 +137,10 @@ loom {
                 property 'geopath3d.execperf', '1'
                 property 'geopath3d.execperf.out', "${projectDir}/build/execperf.json"
             }
+            if (project.findProperty('phase37perf') != null) {
+                property 'geopath3d.phase37perf', '1'
+                property 'geopath3d.phase37perf.out', "${projectDir}/build/phase37perf.json"
+            }
             // Launch straight into a singleplayer world through the client's own quick-play path.
             if (project.findProperty('quickPlayWorld') != null) {
                 programArgs '--quickPlaySingleplayer', "${project.property('quickPlayWorld')}"

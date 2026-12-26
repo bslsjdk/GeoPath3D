@@ -162,6 +162,12 @@ public final class IncrementalSnapshotCollector {
      * a mismatch restarts collection instead of completing.
      */
     public boolean collectSlice(int maxBlocksThisSlice) {
+        long __t0 = PerfTrace.begin(); long __a0 = PerfTrace.allocNow(); long __c0 = PerfTrace.cpuNow();
+        try { return collectSliceInternal(maxBlocksThisSlice); }
+        finally { PerfTrace.record("collection_slice", __t0, __a0, __c0); }
+    }
+
+    private boolean collectSliceInternal(int maxBlocksThisSlice) {
         if (cancelled.get()) return false;
         if (inconsistency != null) return false;
         long t0 = System.nanoTime();
@@ -264,6 +270,12 @@ public final class IncrementalSnapshotCollector {
 
     /** Builds the immutable snapshot. Only valid when complete. */
     public SnapshotResult build() {
+        long __t0 = PerfTrace.begin(); long __a0 = PerfTrace.allocNow(); long __c0 = PerfTrace.cpuNow();
+        try { return buildInternal(); }
+        finally { PerfTrace.record("snapshot_build", __t0, __a0, __c0); }
+    }
+
+    private SnapshotResult buildInternal() {
         if (cancelled.get()) throw new IllegalStateException("snapshot collection was cancelled");
         if (!complete) throw new IllegalStateException("snapshot collection incomplete");
         if (inconsistency != null) throw new IllegalStateException("snapshot inconsistent: " + inconsistency);

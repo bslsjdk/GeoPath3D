@@ -331,23 +331,30 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             Vector3 p0 = new Vector3(startPlayer.x(), startPlayer.y(), startPlayer.z());
             Vector3 p1 = new Vector3(centerX + 1.0, centerY, centerZ);
             Action w1 = gen.generate(p0, p1, false).action();
+            Vector3 fallLand = new Vector3(centerX + 3.0, centerY - 3.0, centerZ);
+            var fallRes = w1 == null ? null : gen.generateFall(w1.end(), fallLand);
+            Action fall = fallRes != null && fallRes.ok() ? fallRes.action() : null;
             Vector3 p2 = new Vector3(centerX + 4.5, centerY - 3.0, centerZ);
-            Action fall = w1 == null ? null : gen.generateFall(w1.end(), p2).action();
-            if (w1 == null || fall == null) {
-                failScenario(client, "fall-plan-action-null w1=" + (w1 != null) + " fall=" + (fall != null));
+            var walk2Res = fall == null ? null : gen.generate(fall.end(), p2, false);
+            Action w2 = walk2Res != null && walk2Res.ok() ? walk2Res.action() : null;
+            if (w1 == null || fall == null || w2 == null) {
+                failScenario(client, "fall-plan-action-null w1=" + (w1 != null) + " fall=" + (fall != null)
+                        + " w2=" + (w2 != null) + " w1end=" + (w1 == null ? "" : w1.end())
+                        + " fallReason=" + (fallRes == null ? "" : fallRes.reason())
+                        + " w2Reason=" + (walk2Res == null ? "" : walk2Res.reason()));
                 return;
             }
-            Path path = Path.fromSegments(List.of(PathSegment.ofAction(w1), PathSegment.ofAction(fall)),
-                    profile, collection.contentRevision())
+            Path path = Path.fromSegments(List.of(PathSegment.ofAction(w1), PathSegment.ofAction(fall),
+                            PathSegment.ofAction(w2)), profile, collection.contentRevision())
                     .withValidationStatus(Path.ValidationStatus.VALID, List.of());
             long now = TickClock.current();
-            TimedPath tp = TimedPath.of(path, now, now + w1.ticks() + fall.ticks(),
+            TimedPath tp = TimedPath.of(path, now, now + w1.ticks() + fall.ticks() + w2.ticks(),
                     DynamicRevision.current());
             RegionVersion live = service.currentRegionVersion(collection);
             boolean ok = execution.start(client.player, path, 9013L, source, live,
                     collection.coverage(), collection.contentRevision(), tp, DynamicRevision.current());
             event("fall-plan start=" + ok + " " + execution.status() + " walk=" + w1.ticks()
-                    + " fall=" + fall.ticks() + " fallEnd=" + fall.end());
+                    + " fall=" + fall.ticks() + " fallEnd=" + fall.end() + " walk2=" + w2.ticks());
             if (!ok) { failScenario(client, "fall-start-rejected:" + execution.status()); return; }
             execTicks = 0;
             lastX = client.player.getX(); lastY = client.player.getY(); lastZ = client.player.getZ();

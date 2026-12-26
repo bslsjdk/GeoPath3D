@@ -76,11 +76,9 @@
 ## 未实现（后续阶段）
 
 - `SPRINT` / `SNEAK` 的规划支持（需扩展 `MotionParameters`、碰撞箱/边缘规则与 `Control`）
-- `ProgramCompiler` / `ConditionEvaluator`（契约 §15，复杂移动程序 AST，阶段 6）
-- `InteractionPlanner`（契约 §16，放置/破坏/容器/实体操作规划，阶段 6）
-- `TimedPath` / `RegionVersion` 在 `PlanOutput` 中的填充：当前 `planOutput` 仅覆盖静态路径与动作，
-  时序计划由 `TemporalActionPlanner` 单独产出；适配器集成阶段 5 后续补齐字段映射
-- `validUntilTick` 目前为 -1（不按 tick 过期，按 `environmentVersion` 校验）
+- 0.3.0 已补齐：`PlanOutput` 的 `timedPath`/`regionVersion`/`validUntilTick` 映射、
+  `ProgramCompiler`/`ConditionEvaluator`（契约 §15）、`InteractionPlanner`（契约 §16），
+  见 `docs/STAGE6-PROGRAM-INTERACTION.md`
 
 ## 兼容性
 

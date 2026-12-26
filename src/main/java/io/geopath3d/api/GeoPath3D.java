@@ -22,6 +22,10 @@ import io.geopath3d.api.goal.GoalSpec;
 import io.geopath3d.api.goal.ResolvedGoal;
 import io.geopath3d.action.ActionKind;
 import io.geopath3d.action.Action;
+import io.geopath3d.action.ActionTrajectory;
+import io.geopath3d.runtime.RegionVersion;
+import io.geopath3d.runtime.TemporalActionPlanner;
+import io.geopath3d.runtime.TimedPath;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -46,7 +50,7 @@ public final class GeoPath3D {
                     MovementMode.STOP, MovementMode.LOOK_AT),
             EnumSet.allOf(ActionKind.class),
             Set.of("PATH", "TIMED_ACTION_PATH", "SIPP_ACTION_PATH", "GOAL_RESOLUTION"),
-            new Capabilities.Limits(20000, 200, 600, 0.003, 16, 10000, 4096, 1024, 4.5, 1.62),
+            new Capabilities.Limits(20000, 200, 600, 0.003, 16, 10000, 4096, 1_000_000L, 1024, 4.5, 1.62),
             "ground_per_tick_discrete (WALK/STEP_UP/STEP_DOWN/JUMP/FALL/LAND/WAIT); SPRINT/SNEAK/SWIM/CLIMB unsupported",
             "constant_velocity/bounded_acceleration/UNKNOWN with error inflation; expired=UNKNOWN",
             Set.of("chunk_state", "collision_shapes", "surface_properties", "environment_version",
@@ -68,9 +72,21 @@ public final class GeoPath3D {
 
     /** Plans and wraps the result in the unified adapter envelope (contract §13). */
     public PlanOutput planOutput(PlannerRequest request) {
+        return planOutput(request, 0L, null, null, -1L);
+    }
+
+    /**
+     * Plans and wraps the result, filling the execution-gate fields: the caller supplies the
+     * real {@link RegionVersion} of the snapshot and (for timed action plans) the
+     * {@link TimedPath}. {@code validUntilTick < 0} with a timed path defaults to
+     * {@code planStartTick + limits.maxScheduleLeadTicks()}.
+     */
+    public PlanOutput planOutput(PlannerRequest request, long requestId, RegionVersion regionVersion,
+                                 TimedPath timedPath, long validUntilTick) {
         if (request == null) throw new IllegalArgumentException("request required");
         PathResult result = plan(request);
-        return toOutput(planIds.incrementAndGet(), 0L, result, null, request.snapshot().revision());
+        return toOutput(planIds.incrementAndGet(), requestId, result, null, request.snapshot().revision(),
+                regionVersion, timedPath, validUntilTick);
     }
 
     /**
@@ -78,7 +94,14 @@ public final class GeoPath3D {
      * resolution is reported as an explicit PlanOutput without planning.
      */
     public PlanOutput planOutput(PlannerRequest request, GoalSpec spec, GoalContext ctx, long requestId) {
-        if (request == null || spec == null || ctx == null) throw new IllegalArgumentException("request, spec and context required");
+        return planOutput(request, spec, ctx, requestId, null, null, -1L);
+    }
+
+    /** Goal-resolution planning with execution-gate fields (see the non-goal overload). */
+    public PlanOutput planOutput(PlannerRequest request, GoalSpec spec, GoalContext ctx, long requestId,
+                                 RegionVersion regionVersion, TimedPath timedPath, long validUntilTick) {
+        if (request == null || spec == null || ctx == null)
+            throw new IllegalArgumentException("request, spec and context required");
         GoalResolution resolution = resolveGoal(spec, ctx);
         long planId = planIds.incrementAndGet();
         if (!resolution.resolved()) {
@@ -93,39 +116,132 @@ public final class GeoPath3D {
             List<String> diagnostics = new ArrayList<>(resolution.diagnostics());
             diagnostics.add("goal resolution status=" + resolution.status());
             return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, null, List.of(), null, null,
-                    null, List.of(), null, request.snapshot().revision(), null, -1L, null, diagnostics);
+                    null, List.of(), null, request.snapshot().revision(), regionVersion, -1L, null, diagnostics);
         }
         ResolvedGoal goal = resolution.best();
         PlannerRequest withGoal = request.withGoal(goal.feetPosition());
         PathResult result = plan(withGoal);
-        return toOutput(planId, requestId, result, goal, request.snapshot().revision());
+        return toOutput(planId, requestId, result, goal, request.snapshot().revision(),
+                regionVersion, timedPath, validUntilTick);
+    }
+
+    /**
+     * Wraps a {@link TemporalActionPlanner.Result} (path + timed schedule) into the adapter
+     * envelope. A successful but unvalidated path is reported as INTERNAL_ERROR, never as
+     * executable.
+     */
+    public PlanOutput planOutput(TemporalActionPlanner.Result result, long requestId,
+                                 RegionVersion regionVersion, long validUntilTick) {
+        if (result == null) throw new IllegalArgumentException("result required");
+        long planId = planIds.incrementAndGet();
+        Path path = result.path();
+        TimedPath timedPath = result.timedPath();
+        long envVersion = regionVersion != null ? regionVersion.environmentVersion()
+                : (path != null ? path.environmentRevision() : -1L);
+        List<String> diagnostics = new ArrayList<>();
+        if (result.reason() != null && !result.reason().isBlank()) diagnostics.add(result.reason());
+        PlanStatus status;
+        if (result.success()) {
+            if (path == null) {
+                status = PlanStatus.INTERNAL_ERROR;
+                diagnostics.add("successful temporal result without a path");
+            } else if (path.validationStatus() == Path.ValidationStatus.VALID) {
+                status = PlanStatus.SUCCESS;
+            } else {
+                status = PlanStatus.INTERNAL_ERROR;
+                diagnostics.add("successful temporal result has path validationStatus=" + path.validationStatus());
+            }
+        } else {
+            String reason = result.reason() == null ? "" : result.reason().toLowerCase(java.util.Locale.ROOT);
+            if (reason.contains("cancel")) status = PlanStatus.CANCELLED;
+            else if (reason.contains("budget") || reason.contains("expansion") || reason.contains("limit"))
+                status = PlanStatus.BUDGET_EXCEEDED;
+            else status = PlanStatus.NO_PATH;
+        }
+        long until = validUntilTick;
+        if (until < 0 && timedPath != null) {
+            until = timedPath.planStartTick() + CAPABILITIES.limits().maxScheduleLeadTicks();
+        }
+        List<Action> actions = extractActions(path);
+        ActionTrajectory trajectory = actions.isEmpty() ? null : actions.get(0).trajectory();
+        PlanOutput.ExpectedMotionState expected = expectedState(path, null);
+        List<PlanOutput.Precondition> preconditions = new ArrayList<>();
+        if (timedPath != null) {
+            preconditions.add(new PlanOutput.Precondition("timed_path",
+                    "planStartTick=" + timedPath.planStartTick() + " arrivalTick=" + timedPath.arrivalTick()
+                            + " dynamicRevision=" + timedPath.dynamicRevision(), status == PlanStatus.SUCCESS));
+        }
+        if (regionVersion != null) {
+            preconditions.add(new PlanOutput.Precondition("region_version",
+                    "reliable=" + regionVersion.reliable() + " chunks=" + regionVersion.chunkCount()
+                            + " envVersion=" + regionVersion.environmentVersion(),
+                    regionVersion.reliable()));
+        }
+        return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, path, actions, timedPath,
+                trajectory, null, preconditions, expected, envVersion, regionVersion, until, null, diagnostics);
     }
 
     private static PlanOutput toOutput(long planId, long requestId, PathResult result, ResolvedGoal goal,
-                                       long environmentVersion) {
+                                       long environmentVersion, RegionVersion regionVersion,
+                                       TimedPath timedPath, long validUntilTick) {
         PlanStatus status = mapStatus(result.status());
+        List<String> diagnostics = new ArrayList<>(result.diagnostics());
+        if (timedPath != null && result.path() != null
+                && timedPath.path().environmentRevision() != result.path().environmentRevision()) {
+            status = PlanStatus.STALE;
+            diagnostics.add("timedPath environmentRevision " + timedPath.path().environmentRevision()
+                    + " does not match path environmentRevision " + result.path().environmentRevision());
+        }
+        if (regionVersion != null && result.path() != null
+                && regionVersion.environmentVersion() != result.path().environmentRevision()) {
+            status = PlanStatus.STALE;
+            diagnostics.add("regionVersion environmentVersion " + regionVersion.environmentVersion()
+                    + " does not match path environmentRevision " + result.path().environmentRevision());
+        }
         List<PlanOutput.Precondition> preconditions = new ArrayList<>();
         if (goal != null) preconditions.add(new PlanOutput.Precondition("goal_resolved",
                 "feet=" + goal.feetPosition() + " tolH=" + goal.horizontalTolerance(), true));
         boolean startOk = result.status() != PathStatus.START_BLOCKED;
         preconditions.add(new PlanOutput.Precondition("start_standable", "start is not blocked", startOk));
+        if (timedPath != null) {
+            preconditions.add(new PlanOutput.Precondition("timed_path",
+                    "planStartTick=" + timedPath.planStartTick() + " arrivalTick=" + timedPath.arrivalTick()
+                            + " dynamicRevision=" + timedPath.dynamicRevision(),
+                    status == PlanStatus.SUCCESS || status == PlanStatus.PARTIAL));
+        }
+        if (regionVersion != null) {
+            preconditions.add(new PlanOutput.Precondition("region_version",
+                    "reliable=" + regionVersion.reliable() + " chunks=" + regionVersion.chunkCount()
+                            + " envVersion=" + regionVersion.environmentVersion(),
+                    regionVersion.reliable()));
+        }
+        Path path = timedPath != null && result.path() != null ? timedPath.path() : result.path();
+        List<Action> actions = extractActions(path);
+        ActionTrajectory trajectory = actions.isEmpty() ? null : actions.get(0).trajectory();
+        PlanOutput.ExpectedMotionState expected = expectedState(path, goal);
+        long until = validUntilTick;
+        if (until < 0 && timedPath != null) {
+            until = timedPath.planStartTick() + CAPABILITIES.limits().maxScheduleLeadTicks();
+        }
+        return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, path,
+                actions, timedPath, trajectory, goal, preconditions, expected, environmentVersion,
+                regionVersion, until, result.statistics(), diagnostics);
+    }
+
+    private static List<Action> extractActions(Path path) {
         List<Action> actions = new ArrayList<>();
-        if (result.path() != null) {
-            for (io.geopath3d.path.PathSegment seg : result.path().segments()) {
-                if (seg.hasAction()) actions.add(seg.action());
-            }
+        if (path == null) return actions;
+        for (io.geopath3d.path.PathSegment seg : path.segments()) {
+            if (seg.hasAction()) actions.add(seg.action());
         }
-        io.geopath3d.action.ActionTrajectory trajectory = null;
-        if (!actions.isEmpty()) trajectory = actions.get(0).trajectory();
-        PlanOutput.ExpectedMotionState expected = null;
-        if (result.path() != null) {
-            io.geopath3d.math.Vector3 end = result.path().goal();
-            float yaw = goal != null && !Float.isNaN(goal.yawDegrees()) ? goal.yawDegrees() : Float.NaN;
-            expected = new PlanOutput.ExpectedMotionState(end, io.geopath3d.math.Vector3.ZERO, true, yaw);
-        }
-        return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, result.path(),
-                actions, null, trajectory, goal, preconditions, expected, environmentVersion, null, -1L,
-                result.statistics(), result.diagnostics());
+        return actions;
+    }
+
+    private static PlanOutput.ExpectedMotionState expectedState(Path path, ResolvedGoal goal) {
+        if (path == null) return null;
+        io.geopath3d.math.Vector3 end = path.goal();
+        float yaw = goal != null && !Float.isNaN(goal.yawDegrees()) ? goal.yawDegrees() : Float.NaN;
+        return new PlanOutput.ExpectedMotionState(end, io.geopath3d.math.Vector3.ZERO, true, yaw);
     }
 
     private static PlanStatus mapStatus(PathStatus status) {

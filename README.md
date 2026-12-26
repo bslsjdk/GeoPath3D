@@ -31,8 +31,9 @@
 - 与 mc-ai 的标准化接口契约见 `docs/INTEGRATION_CONTRACT.md`（v1.0 rev3，已与 mc-ai 互审）。
   mc-ai 直接依赖 GeoPath3D 发布的固定版本 jar，GeoPath3D 不反向依赖 mc-ai 或游戏代码。
 - 0.2.0 已实现契约 §11/§12/§13：`Capabilities`、`GoalSpec`/`GoalResolver`（10 种精确目标）、
-  `PlanOutput`；详见 `docs/STAGE5-ENGINE-APIS.md`。`ProgramCompiler`/`ConditionEvaluator`（§15）
-  与 `InteractionPlanner`（§16）留待阶段 6。
+  `PlanOutput`；0.3.0 补齐 `PlanOutput` 的 `timedPath`/`regionVersion`/`validUntilTick` 映射，并实现
+  §15 `ProgramCompiler`/`ConditionEvaluator` 与 §16 `InteractionPlanner`；详见
+  `docs/STAGE5-ENGINE-APIS.md` 与 `docs/STAGE6-PROGRAM-INTERACTION.md`。
 - Minecraft 相关的方块/碰撞/玩家/实体采集与输入执行全部由 mc-ai 侧适配层实现。
 
 ## 文档

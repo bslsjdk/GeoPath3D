@@ -364,7 +364,7 @@ public final class GoalResolver {
 
     // ---- geometry helpers ----
 
-    private static Vector3 facePoint(int bx, int by, int bz, Direction face, double u, double v) {
+    public static Vector3 facePoint(int bx, int by, int bz, Direction face, double u, double v) {
         return switch (face) {
             case UP -> new Vector3(bx + u, by + 1.0, bz + v);
             case DOWN -> new Vector3(bx + u, by, bz + v);

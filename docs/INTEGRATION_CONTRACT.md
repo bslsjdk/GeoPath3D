@@ -294,11 +294,12 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
   重构**；完成 `ProtocolVersion` 常量、GitHub Release 打包（0.1.0 制品 + SHA-256）与契约互审。
 - 阶段 5（集成）：`Capabilities`、`PlanOutput`、版本/能力校验、与 mc-ai 适配器联调；首轮端到端
   通过后发 1.0.0。**实现进度**：0.2.0 已实现 `Capabilities`、`GoalSpec`/`GoalResolver`（§11）与
-  `PlanOutput`（§13 基础字段），详见 `docs/STAGE5-ENGINE-APIS.md`；`TimedPath`/`RegionVersion`
-  在 `PlanOutput` 中的映射待后续补齐。
-- 阶段 6（复杂动作/任务程序/交互）：`GoalSpec`/`GoalResolver`、`SPRINT`/`SNEAK` 评估、
-  `ProgramCompiler`/`ConditionEvaluator`、`InteractionPlanner` 及对应测试；`SWIM`/`CLIMB` 保持
-  `UNSUPPORTED` 直到有真实能力与验证。
+  `PlanOutput`（§13 基础字段），详见 `docs/STAGE5-ENGINE-APIS.md`；0.3.0 补齐 `TimedPath`/
+  `RegionVersion`/`validUntilTick` 在 `PlanOutput` 中的映射，并实现 §15 `ProgramCompiler`/
+  `ConditionEvaluator` 与 §16 `InteractionPlanner`，详见 `docs/STAGE6-PROGRAM-INTERACTION.md`。
+- 阶段 6（复杂动作/任务程序/交互）：`GoalSpec`/`GoalResolver`（已在 0.2.0 实现）、`SPRINT`/`SNEAK`
+  评估（仍未支持）、`ProgramCompiler`/`ConditionEvaluator` 与 `InteractionPlanner`（已在 0.3.0 实现
+  纯 Java 规划/校验部分）；`SWIM`/`CLIMB` 保持 `UNSUPPORTED` 直到有真实能力与验证。
 - 阶段 7：GeoPath3D 只提供可扩展的规划能力接口（插件/能力扩展点），不参与 mc-ai 插件运行时。
 - 阶段 8：与 mc-ai 联合做内存/CPU/GC/长稳优化；GeoPath3D 侧继续保证有界缓存、有界搜索与可取消。
 

@@ -1,0 +1,91 @@
+# 阶段 6 引擎接口实现记录（0.3.0）
+
+日期：2026-12-27
+仓库：`bslsjdk/GeoPath3D`（`bootstrap`）
+协议版本：`1.0`（契约 rev3，无协议变更）
+制品版本：`0.3.0`（`geopath3d-0.3.0.jar` + `geopath3d-0.3.0-sources.jar` + `SHA256SUMS`）
+
+## 1. `PlanOutput` 执行门禁字段（契约 §13 补齐）
+
+`GeoPath3D` 新增/扩展：
+
+- `planOutput(PlannerRequest request, long requestId, RegionVersion regionVersion, TimedPath timedPath, long validUntilTick)`
+- `planOutput(PlannerRequest request, GoalSpec spec, GoalContext ctx, long requestId, RegionVersion regionVersion, TimedPath timedPath, long validUntilTick)`
+- `planOutput(TemporalActionPlanner.Result result, long requestId, RegionVersion regionVersion, long validUntilTick)`
+
+语义：
+
+- `regionVersion` 与 `timedPath` 由 mc-ai 适配器传入真实值（来自 `IncrementalSnapshotCollector` / 时序规划器）；
+- `environmentVersion` 取 `regionVersion.environmentVersion()`（无 regionVersion 时取路径 revision）；
+- `validUntilTick` 显式传入；传 `< 0` 且带 `timedPath` 时默认
+  `timedPath.planStartTick() + Capabilities.limits().maxScheduleLeadTicks()`（当前 600）；
+- `timedPath.path().environmentRevision()` 或 `regionVersion.environmentVersion()` 与路径 revision 不一致
+  → 状态 `STALE`，不可执行；
+- `TemporalActionPlanner.Result`：成功且路径 `VALID` → `SUCCESS`；成功但路径未验证 → `INTERNAL_ERROR`；
+  失败按原因映射 `CANCELLED` / `BUDGET_EXCEEDED` / `NO_PATH`；
+- `preconditions` 增加 `timed_path`（含 planStartTick/arrivalTick/dynamicRevision）与 `region_version`
+  （reliable/chunks/envVersion）；
+- `actions`/`trajectory` 从路径段动作提取；`expectedMotionState` 取路径终点、零速度、onGround=true、
+  朝向取 `resolvedGoal.yawDegrees()`（无则 NaN）。
+
+## 2. 复杂移动程序（契约 §15）
+
+包 `io.geopath3d.program`：
+
+- `ProgramNode` sealed 接口，仅可执行结构：`Sequence`、`Loop`、`NestedLoop`、`Conditional`、`Wait`、
+  `Task`、`Subtask`、`Retry`、`Fallback` + 动作原语 `Move(MovementMode, GoalSpec)`、`Stop`、`LookAt`。
+  `PAUSE/RESUME/CANCEL/MODIFY` 不是 AST 节点（归 mc-ai 任务生命周期控制）。
+- `Task`/`Subtask` 为带 `Map<String,String>` 参数的命名子程序引用。
+- `Condition` sealed 接口：`PositionInRegion`、`DistanceTo`、`OnGround`、`VelocityBelow`、`BlockAt`、
+  `EntityNear`、`TickAtLeast`、`IterationAtLeast`、`VariableEquals`、`And`、`Or`、`Not`。
+- `ProgramState`：玩家位置/速度/onGround/tick/迭代计数/方块描述表/实体位置表/变量表（纯数据）。
+- `ConditionEvaluator.evaluate(Condition, ProgramState)`：纯函数；缺失方块/实体/变量一律 false。
+- `ProgramCompiler.compile(root, subroutines, capabilities, limits)`：
+  - 内联 `TASK/SUBTASK`（递归深度上限 `maxProgramDepth=16`，未知子程序报错）；
+  - 检查 `Move` 的模式/目标类型是否在 `Capabilities` 中支持（SPRINT/SNEAK/SWIM/CLIMB 报错）；
+  - 检查 `Wait.ticks <= maxWaitTicks`、循环/重试次数 `<= maxIterationsPerLoop`、AST 节点数
+    `<= maxProgramNodes`、有界步数 `<= maxProgramSteps`（1,000,000，溢出报错）；
+  - 返回 `CompiledProgram`：展开后的 AST、节点数、最大深度、有界步数、所需移动模式/目标类型。
+  - 编译器只做静态校验/展开，不执行程序；执行调度（循环计数、暂停/恢复/取消/修改）由 mc-ai 负责。
+
+## 3. 交互操作规划（契约 §16）
+
+包 `io.geopath3d.interaction`：
+
+- `BlockDescriptor`（不透明 id + properties，`describe()` 生成稳定期望状态串）、`VerifyMethod`
+  （`BLOCK_CHANGED` / `ITEM_DELTA` / `SCREEN_OPENED` / `ENTITY_INTERACTED`）、`Verification`
+  （`blockPos`、`expectedState`、`timeoutTicks`、`verifyMethod`、`expectedItemDelta`、`expectedScreen`）、
+  `InteractionStand`（脚底位置、yaw/pitch、眼距、容差）、`InteractionStatus`
+  （`OK/UNREACHABLE/BLOCKED/UNLOADED/UNSUPPORTED/UNKNOWN`）。
+- `InteractionPlanner`：
+  - `planPlace(PlaceRequest, GoalContext)` → `PlacePlan`：目标格 = 点击方块 + 面方向；检查目标格未被占用、
+    点击方块存在碰撞、存在可站立且有视线的站位；`Verification.blockChanged(targetCell, block.describe(), timeout)`。
+  - `planBreak(BreakRequest, GoalContext)` → `BreakPlan`：目标格必须有碰撞；汇总六个面的可站立视线站位；
+    `Verification.blockChanged(target, expectedStateAfter, timeout)`。
+  - `planContainer(ContainerRequest, GoalContext)` → `ContainerPlan`：容器格必须有碰撞；
+    `Verification.screenOpened(target, container.describe(), expectedScreen, timeout)`。
+  - `planEntityInteract(EntityRequest, GoalContext)` → `EntityInteractPlan`：用 `EntityObservation.predict`
+    预测位置；安全距离 = max(1.0, 实体半宽 + 0.6)；站位需在交互距离内且视线无遮挡；
+    `Verification.entityInteracted(expectedState, timeout)`；实体缺失/过期 → `UNKNOWN`。
+  - 所有计划只做空间/可达性/视线/前置条件与结构化验证字段，不执行操作、不认方块/物品语义；实际执行与
+    结果验证由 mc-ai 完成，未验证通过不得报告成功。
+
+## 4. 测试
+
+- `io.geopath3d.program.ProgramCompilerTest`（9 项）：有效序列与步数/模式统计、拒绝不支持模式/目标类型、
+  等待/循环/重试/总步数上限、循环/嵌套循环/条件/重试/回退步数计算、TASK/SUBTASK 内联与未知子程序、
+  递归深度上限、节点数上限、全部条件类型求值、AST/结果校验。
+- `io.geopath3d.interaction.InteractionPlannerTest`（5 项）：放置成功与占用/无支撑/越界/无站位拒绝、
+  破坏与容器计划的结构化验证字段、实体交互预测与缺失/过期/视线遮挡、描述符/验证/请求校验。
+- `io.geopath3d.api.CapabilitiesPlanOutputTest` 增加 3 项：`timedPath`/`regionVersion`/`validUntilTick`
+  填充、revision 不一致 → `STALE`、`TemporalActionPlanner.Result` 映射（成功/无效路径/失败原因）。
+- 完整核心测试在提交前重跑确认（本地 `-Xmx512m`）。
+
+## 5. 仍未实现/边界
+
+- `SPRINT` / `SNEAK` 规划支持（`Capabilities` 明确不支持，`ProgramCompiler` 会拒绝）
+- `SWIM` / `CLIMB` 保持 `UNSUPPORTED`
+- `ProgramCompiler` 只校验/展开，不含运行时循环计数/暂停/恢复/取消/修改调度（按契约归 mc-ai）
+- 交互规划不检查工具/权限/背包物品/服务器规则（由 mc-ai 执行层与外部 Agent 约束）
+- 实体交互视线只检查世界方块遮挡，不检查实体自身形状遮挡
+- 交互站位复用 `GoalResolver` 的面解析（`BLOCK_FACE`），站位网格为环采样，极窄空间可能漏候选

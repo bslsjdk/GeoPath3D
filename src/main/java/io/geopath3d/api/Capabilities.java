@@ -45,12 +45,13 @@ public record Capabilities(
     /** Implementation limits and thresholds; adapters read these instead of hard-coding them. */
     public record Limits(int maxExpansions, int maxWaitTicks, int maxScheduleLeadTicks,
                          double atRestVelocityThreshold, int maxProgramDepth,
-                         int maxIterationsPerLoop, int maxProgramNodes, int maxSnapshotBlocksPerSlice,
-                         double defaultInteractionReach, double eyeHeight) {
+                         int maxIterationsPerLoop, int maxProgramNodes, long maxProgramSteps,
+                         int maxSnapshotBlocksPerSlice, double defaultInteractionReach,
+                         double eyeHeight) {
         public Limits {
             if (maxExpansions <= 0 || maxWaitTicks < 0 || maxScheduleLeadTicks < 0
                     || !(atRestVelocityThreshold > 0) || maxProgramDepth <= 0
-                    || maxIterationsPerLoop <= 0 || maxProgramNodes <= 0
+                    || maxIterationsPerLoop <= 0 || maxProgramNodes <= 0 || maxProgramSteps <= 0
                     || maxSnapshotBlocksPerSlice <= 0 || !(defaultInteractionReach > 0)
                     || !(eyeHeight > 0))
                 throw new IllegalArgumentException("limits must be positive (wait ticks may be 0)");

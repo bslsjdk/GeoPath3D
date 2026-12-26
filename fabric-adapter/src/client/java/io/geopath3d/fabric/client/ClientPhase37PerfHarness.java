@@ -296,7 +296,7 @@ public final class ClientPhase37PerfHarness {
                 quietTicks++;
                 if (!stationary || !atCenter || quietTicks < 25) return;
                 startPlayer = FabricPlayerStateAdapter.capture(player);
-                int maxDx = (scenario == 3) ? 12 : 8;
+                int maxDx = (scenario == 3) ? 16 : 8;
                 collection = service.startCollection(source, arenaX - 8, arenaY - 3, arenaZ - 8,
                         arenaX + maxDx, arenaY + 4, arenaZ + 8, 0.5, 1024, player);
                 phase = 2;
@@ -376,15 +376,19 @@ public final class ClientPhase37PerfHarness {
             submitWaitPlan(client);
             return;
         }
-        goal = new Vector3(arenaX + (scenario == 3 ? 7.5 : 4.5), arenaY, arenaZ + 0.5);
+        goal = new Vector3(arenaX + (scenario == 3 ? 10.5 : 4.5), arenaY, arenaZ + 0.5);
         long nowTick = TickClock.current();
         long t0 = System.nanoTime();
         scenarioPlanStartNanos = t0;
         final long epoch = FabricNavigationExecution.sessionEpoch();
-        service.submitDynamic(collection, startPlayer, goal, 0.5,
-                SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000),
-                client.world, nowTick)
-                .thenAccept(res -> client.execute(() -> {
+        final boolean longStatic = scenario == 3;
+        var future = longStatic
+                ? service.submit(collection, startPlayer, goal, 0.5,
+                        SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
+                : service.submitDynamic(collection, startPlayer, goal, 0.5,
+                        SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000),
+                        client.world, nowTick);
+        future.thenAccept(res -> client.execute(() -> {
                     long wall = System.nanoTime() - scenarioPlanStartNanos;
                     if (finished || client.world == null || client.player == null) return;
                     if (phase != 4) return;
@@ -393,8 +397,11 @@ public final class ClientPhase37PerfHarness {
                     PlayerState now = FabricPlayerStateAdapter.capture(client.player);
                     RegionVersion live = service.currentRegionVersion(collection);
                     long a0 = System.nanoTime();
-                    var accepted = service.acceptResult(res, client.world, now, live,
-                            String.valueOf(client.world.getRegistryKey()), DynamicRevision.current());
+                    var accepted = longStatic
+                            ? service.acceptResult(res, client.world, now, live,
+                                String.valueOf(client.world.getRegistryKey()))
+                            : service.acceptResult(res, client.world, now, live,
+                                String.valueOf(client.world.getRegistryKey()), DynamicRevision.current());
                     acceptNanos.add(System.nanoTime() - a0);
                     if (!accepted.usable()) {
                         boolean transientRace = planWallNanos.size() <= 4 && accepted.note() != null
@@ -405,9 +412,12 @@ public final class ClientPhase37PerfHarness {
                         failRep("not-usable:" + accepted.status() + ":" + accepted.note());
                         return;
                     }
-                    boolean started = execution.start(client.player, accepted.path(), accepted.requestId(),
-                            source, live, collection.coverage(), collection.contentRevision(),
-                            accepted.timedPath(), accepted.dynamicRevision());
+                    boolean started = longStatic
+                            ? execution.start(client.player, accepted.path(), accepted.requestId(),
+                                source, live, collection.coverage(), collection.contentRevision())
+                            : execution.start(client.player, accepted.path(), accepted.requestId(),
+                                source, live, collection.coverage(), collection.contentRevision(),
+                                accepted.timedPath(), accepted.dynamicRevision());
                     if (!started) { failRep("start-rejected:" + execution.status()); return; }
                     executions++;
                     execTicks = 0; injected = false; phase = 5;

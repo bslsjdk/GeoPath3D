@@ -53,6 +53,32 @@ public final class SupportSurfaceIndex {
         }
     }
 
+    /**
+     * PHASE-35: allocation-light any-match over the same conservative candidate superset as
+     * {@link #query(AABB)}. The predicate may see the same surface more than once (multi-cell
+     * bounds); returning true stops the scan immediately.
+     */
+    public boolean anyMatch(AABB region, java.util.function.Predicate<SupportSurface> test) {
+        if (region == null) throw new IllegalArgumentException("region required");
+        int x0 = floorDiv(region.minX(), cellSize), x1 = floorDiv(region.maxX(), cellSize);
+        int y0 = floorDiv(region.minY(), cellSize), y1 = floorDiv(region.maxY(), cellSize);
+        int z0 = floorDiv(region.minZ(), cellSize), z1 = floorDiv(region.maxZ(), cellSize);
+        long count = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+        if (count > 1_000_000) {
+            for (int i = 0; i < surfaces.size(); i++)
+                if (surfaces.get(i).bounds().intersects(region) && test.test(surfaces.get(i))) return true;
+            return false;
+        }
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
+            Set<Integer> set = cells.get(new CellKey(x, y, z));
+            if (set == null) continue;
+            for (int i : set) if (test.test(surfaces.get(i))) return true;
+        }
+        for (int i : large)
+            if (surfaces.get(i).bounds().intersects(region) && test.test(surfaces.get(i))) return true;
+        return false;
+    }
+
     /** Superset of surfaces whose bounds intersect the region. */
     public List<SupportSurface> query(AABB region) {
         if (region == null) throw new IllegalArgumentException("region required");

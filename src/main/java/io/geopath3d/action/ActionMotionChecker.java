@@ -29,9 +29,15 @@ public final class ActionMotionChecker implements MotionChecker {
     private final MovementProfile profile;
     private final ActionGenerator generator;
     private final SupportModel support;
-    private final Map<String, Action> cache = new ConcurrentHashMap<>();
+    /** PHASE-35: lightweight cache key (no per-check string formatting). */
+    private record EdgeKey(double fx, double fy, double fz, double tx, double ty, double tz) {
+        static EdgeKey of(Vector3 from, Vector3 to) {
+            return new EdgeKey(from.x(), from.y(), from.z(), to.x(), to.y(), to.z());
+        }
+    }
+    private final Map<EdgeKey, Action> cache = new ConcurrentHashMap<>();
     /** PHASE-22: failed edge results bound to the snapshot revision (same request lifetime). */
-    private final Map<String, String> failureCache = new ConcurrentHashMap<>();
+    private final Map<EdgeKey, String> failureCache = new ConcurrentHashMap<>();
     private final ActionStats stats = new ActionStats();
     private final long snapshotRevision;
     private final boolean allowJump;
@@ -61,10 +67,6 @@ public final class ActionMotionChecker implements MotionChecker {
     /** Cache lifetime: the snapshot revision this checker was bound to. */
     public long snapshotRevision() { return snapshotRevision; }
 
-    private String cacheKey(Vector3 from, Vector3 to) {
-        return snapshotRevision + "|" + key(from, to);
-    }
-
     @Override
     public MoveCheck check(Vector3 from, Vector3 to) {
         if (from == null || to == null) return MoveCheck.reject("positions required", 0);
@@ -78,7 +80,7 @@ public final class ActionMotionChecker implements MotionChecker {
         }
         long t0 = System.nanoTime();
         stats.incGenerated();
-        String ck = cacheKey(from, to);
+        EdgeKey ck = EdgeKey.of(from, to);
         Action success = cache.get(ck);
         if (success != null) {
             stats.incSuccessCacheHit();
@@ -105,13 +107,13 @@ public final class ActionMotionChecker implements MotionChecker {
 
     /** Returns the action generated for the last accepted move from {@code from} to {@code to}. */
     public Action actionFor(Vector3 from, Vector3 to) {
-        return cache.get(cacheKey(from, to));
+        return cache.get(EdgeKey.of(from, to));
     }
 
     /** Regenerates (or retrieves) the action for the edge; null when no valid action exists. */
     public Action checkAction(Vector3 from, Vector3 to) {
         if (from == null || to == null || from.equals(to)) return null;
-        String ck = cacheKey(from, to);
+        EdgeKey ck = EdgeKey.of(from, to);
         stats.incGenerated();
         Action cached = cache.get(ck);
         if (cached != null) { stats.incSuccessCacheHit(); return cached; }
@@ -128,7 +130,4 @@ public final class ActionMotionChecker implements MotionChecker {
         return res.action();
     }
 
-    private static String key(Vector3 from, Vector3 to) {
-        return from.x() + "," + from.y() + "," + from.z() + "->" + to.x() + "," + to.y() + "," + to.z();
-    }
 }

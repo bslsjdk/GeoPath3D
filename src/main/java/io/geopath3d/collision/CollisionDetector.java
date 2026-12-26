@@ -88,6 +88,23 @@ public final class CollisionDetector {
     }
 
     // ---- AABB / AABB ----
+    /**
+     * PHASE-35: allocation-free classification of an AABB pair with exactly the same state
+     * rules as {@link #boxBox(AABB, AABB)} (penetration depth compared against the detector's
+     * length tolerance). No contact points or normals are produced.
+     */
+    public CollisionState boxBoxState(AABB a, AABB b) {
+        double dx = Math.max(a.minX() - b.maxX(), b.minX() - a.maxX());
+        double dy = Math.max(a.minY() - b.maxY(), b.minY() - a.maxY());
+        double dz = Math.max(a.minZ() - b.maxZ(), b.minZ() - a.maxZ());
+        boolean overlapping = dx <= 0 && dy <= 0 && dz <= 0;
+        if (!overlapping) return CollisionState.SEPARATED;
+        double pen = -Math.max(dx, Math.max(dy, dz));
+        double scale = Math.max(Math.max(a.size().length(), b.size().length()), 1.0);
+        double eps = tol.lengthEpsilon(scale);
+        return pen > eps ? CollisionState.PENETRATING : CollisionState.TOUCHING;
+    }
+
     public CollisionResult boxBox(AABB a, AABB b) {
         double dx = Math.max(a.minX() - b.maxX(), b.minX() - a.maxX());
         double dy = Math.max(a.minY() - b.maxY(), b.minY() - a.maxY());

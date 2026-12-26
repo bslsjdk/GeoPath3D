@@ -374,10 +374,13 @@ public final class CompactSippActionPlanner {
                         continue;
                     }
                     if (ob.validFrom() > t) continue;
+                    // PHASE-35: boundsOver is already the error-inflated conservative volume
+                    // (DynamicObstacle contract); inflating it again by maxErrorOver counted
+                    // the prediction error twice and made safe intervals far too short.
                     AABB b = ob.boundsOver(t, lastTick ? t : t + 1);
                     double err = ob.maxErrorOver(t, lastTick ? t : t + 1);
                     if (!Double.isFinite(err)) { safe = false; break; }
-                    if (body.intersects(inflate(b, err))) { safe = false; break; }
+                    if (body.intersects(b)) { safe = false; break; }
                 } catch (RuntimeException ex) {
                     safe = false; break;
                 }

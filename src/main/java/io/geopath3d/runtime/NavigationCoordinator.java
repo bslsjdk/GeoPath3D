@@ -250,7 +250,10 @@ public final class NavigationCoordinator {
             var cfg = new CompactTemporalActionPlanner.Config(CompactTemporalActionPlanner.Mode.ASTAR,
                     dynamicMaxExpansions, 60, 5, 0.2, true);
             var planner = new CompactTemporalActionPlanner(checker, profile, env, cfg);
-            var plan = planner.plan(req.start(), req.goal(), startTick, obstacles, predictionWindowEnd);
+            // PHASE-35: stop a superseded plan early so it does not keep the (single-threaded)
+            // planner executor busy after the request was cancelled by a newer submit.
+            var plan = planner.plan(req.start(), req.goal(), startTick, obstacles, predictionWindowEnd,
+                    token::isCancelled);
             long elapsed = System.nanoTime() - t0;
             if (token.isCancelled() || active == null || active.id() != id)
                 return new Result(id, Status.CANCELLED, null, "superseded/cancelled", revision, 0, elapsed, false, false, versionToken);

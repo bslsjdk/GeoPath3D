@@ -129,16 +129,41 @@ public final class SupportModel {
 
         EnvironmentSnapshot snapshot = world.snapshot();
         SupportSurfaceIndex index = cachedIndex(snapshot);
-        List<SupportSurface> candidates;
         if (index != null) {
             INDEX_QUERIES.incrementAndGet();
-            candidates = index.query(query);
-        } else {
-            candidates = cachedSurfaces(snapshot);
+            // PHASE-35: no candidate list / id set allocation; stop at the first supported surface.
+            return index.anyMatch(query, s -> {
+                CANDIDATES_EXAMINED.incrementAndGet();
+                if (!s.bounds().intersects(query)) return false;
+                if (s instanceof BoxTopSurface top) {
+                    AABB b = top.bounds();
+                    if (b.minX() <= minX && b.maxX() >= maxX && b.minZ() <= minZ && b.maxZ() >= maxZ) {
+                        double gap = footY - b.maxY();
+                        double eps = tol.lengthEpsilon(footY);
+                        if (gap <= probe + eps && gap >= -eps
+                                && (maxX - minX) * (maxZ - minZ) >= minContactArea)
+                            return true;
+                    }
+                }
+                Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
+                if (!c.touching()) return false;
+                if (c.contactArea() < minContactArea) return false;
+                return c.surfaceNormal() == null || c.surfaceNormal().y() >= maxSlopeCos - tol.angularTolerance();
+            });
         }
-        for (SupportSurface s : candidates) {
+        for (SupportSurface s : cachedSurfaces(snapshot)) {
             CANDIDATES_EXAMINED.incrementAndGet();
             if (!s.bounds().intersects(query)) continue;
+            if (s instanceof BoxTopSurface top) {
+                AABB b = top.bounds();
+                if (b.minX() <= minX && b.maxX() >= maxX && b.minZ() <= minZ && b.maxZ() >= maxZ) {
+                    double gap = footY - b.maxY();
+                    double eps = tol.lengthEpsilon(footY);
+                    if (gap <= probe + eps && gap >= -eps
+                            && (maxX - minX) * (maxZ - minZ) >= minContactArea)
+                        return true;
+                }
+            }
             Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
             if (!c.touching()) continue;
             if (c.contactArea() < minContactArea) continue;

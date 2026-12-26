@@ -2,8 +2,10 @@ package io.geopath3d.environment;
 
 import io.geopath3d.collision.CollisionDetector;
 import io.geopath3d.collision.CollisionResult;
+import io.geopath3d.collision.CollisionState;
 import io.geopath3d.collision.ContactPolicy;
 import io.geopath3d.geometry.AABB;
+import io.geopath3d.geometry.BoxShape;
 import io.geopath3d.geometry.Shape3D;
 import io.geopath3d.math.Transform3D;
 
@@ -66,6 +68,36 @@ public final class CollisionWorld {
         }
         if (best == null) return CollisionResult.of(io.geopath3d.collision.CollisionState.SEPARATED, List.of(), null, 0.0, null);
         return CollisionResult.of(best.state(), contacts, best.normal(), best.penetrationDepth(), null);
+    }
+
+    /**
+     * PHASE-35: boolean collision query for hot paths. Returns null when no candidate collides
+     * under {@code policy}; otherwise returns the first colliding result, or an UNSUPPORTED
+     * result when any candidate is unsupported (UNSUPPORTED always wins, like testCollision).
+     * Box-vs-box pairs use an allocation-free state classification; contact points are not
+     * populated on that fast path.
+     */
+    public CollisionResult firstBlocking(Shape3D shape, Transform3D transform, ContactPolicy policy) {
+        if (shape == null || transform == null || policy == null) throw new IllegalArgumentException("arguments required");
+        AABB bounds = shape.worldBounds(transform);
+        CollisionResult[] blocking = {null};
+        CollisionResult[] unsupported = {null};
+        boolean shapeIsBox = shape instanceof BoxShape;
+        snapshot.spatialIndex().forEach(bounds, id -> {
+            if (unsupported[0] != null) return;
+            CollisionObject o = snapshot.object(id);
+            if (o == null || !o.worldBounds().intersects(bounds)) return;
+            if (shapeIsBox && o.shape() instanceof BoxShape box) {
+                CollisionState state = detector.boxBoxState(bounds, box.worldBounds(o.transform()));
+                if (policy.isCollision(state) && blocking[0] == null)
+                    blocking[0] = CollisionResult.of(state, List.of(), null, 0.0, null);
+                return;
+            }
+            CollisionResult r = detector.test(shape, transform, o.shape(), o.transform(), policy);
+            if (!r.supported()) { unsupported[0] = r; return; }
+            if (policy.isCollision(r.state()) && blocking[0] == null) blocking[0] = r;
+        });
+        return unsupported[0] != null ? unsupported[0] : blocking[0];
     }
 
     public boolean isColliding(Shape3D shape, Transform3D transform) {

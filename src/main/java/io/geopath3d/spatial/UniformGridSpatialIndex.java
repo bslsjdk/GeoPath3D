@@ -102,6 +102,26 @@ public final class UniformGridSpatialIndex implements SpatialIndex {
         return new ArrayList<>(out);
     }
 
+    @Override public void forEach(AABB region, java.util.function.LongConsumer consumer) {
+        int x0 = floorDiv(region.minX(), cellSize), x1 = floorDiv(region.maxX(), cellSize);
+        int y0 = floorDiv(region.minY(), cellSize), y1 = floorDiv(region.maxY(), cellSize);
+        int z0 = floorDiv(region.minZ(), cellSize), z1 = floorDiv(region.maxZ(), cellSize);
+        long count = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+        if (count > 1_000_000) {
+            for (Map.Entry<Long, AABB> e : entries.entrySet())
+                if (e.getValue().intersects(region)) consumer.accept(e.getKey());
+            return;
+        }
+        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) {
+            Set<Long> set = cells.get(new CellKey(x, y, z));
+            if (set != null) for (Long id : set) consumer.accept(id);
+        }
+        for (Long id : largeObjects) {
+            AABB b = entries.get(id);
+            if (b != null && b.intersects(region)) consumer.accept(id);
+        }
+    }
+
     @Override public int size() { return entries.size(); }
     public int largeObjectCount() { return largeObjects.size(); }
     public int cellCount() { return cells.size(); }

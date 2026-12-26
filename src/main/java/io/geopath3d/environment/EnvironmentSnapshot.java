@@ -18,6 +18,8 @@ import java.util.function.Supplier;
 public final class EnvironmentSnapshot {
     private final long revision;
     private final Map<Long, CollisionObject> objects;
+    /** PHASE-35: allocation-free object lookup on hot paths (same entries as {@link #objects}). */
+    private final LongObjectMap<CollisionObject> objectIndex;
     private final SpatialIndex spatialIndex;
     private final AABB worldBounds;
     // PHASE-17: lazily built, snapshot-scoped caches. The snapshot is immutable, so derived
@@ -48,6 +50,7 @@ public final class EnvironmentSnapshot {
         this.revision = revision;
         this.surfaceProperties = surfaceProperties == null ? SurfacePropertyMap.empty() : surfaceProperties;
         this.objects = Collections.unmodifiableMap(map);
+        this.objectIndex = new LongObjectMap<>(map);
         this.worldBounds = worldBounds;
         if (index == null) {
             // Phase-3: cellSize 8 produced 9.46 candidates/query on COMPLEX; 2 produced 0.73.
@@ -68,7 +71,7 @@ public final class EnvironmentSnapshot {
 
     public long revision() { return revision; }
     public Collection<CollisionObject> objects() { return objects.values(); }
-    public CollisionObject object(long id) { return objects.get(id); }
+    public CollisionObject object(long id) { return objectIndex.get(id); }
     public int objectCount() { return objects.size(); }
     public SpatialIndex spatialIndex() { return spatialIndex; }
     public AABB worldBounds() { return worldBounds; }

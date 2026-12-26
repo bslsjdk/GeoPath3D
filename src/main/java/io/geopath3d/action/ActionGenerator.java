@@ -48,6 +48,8 @@ public final class ActionGenerator {
     private final int maxTicks;
     private final EnvironmentMotionQuery environment;
     private final io.geopath3d.movement.SupportModel supportModel;
+    /** PHASE-35: reused per-tick collider buffer (generator instances are single-threaded). */
+    private final List<AABB> stepColliders = new ArrayList<>();
     private ActionStats stats;
 
     public ActionGenerator(MovementProfile profile, CollisionWorld world) {
@@ -90,10 +92,19 @@ public final class ActionGenerator {
         if (horizontal < 1e-9 && Math.abs(dy) < 1e-9) return Result.reject("zero-length move");
         float yaw = horizontal < 1e-9 ? 0f : (float) Math.toDegrees(Math.atan2(-dx, dz));
         boolean canGround = dy <= motion.stepHeight() + 1e-9;
-        Result ground = canGround ? walk(from, to, yaw, horizontal, false) : Result.reject("target above step height");
+        boolean wantJump = allowJump && dy >= -0.2 && dy <= 1.35;
+        // PHASE-35: the start-support and target-support predicates depend only on the pair of
+        // positions, not on which macro is attempted. Evaluate them once instead of repeating
+        // the (index-backed) support query inside walk() and again inside jump().
+        boolean startSupport = !profile.requiresGroundSupport() || supported(from);
+        boolean targetSupport = true;
+        if ((canGround || wantJump) && ActionOptimization.candidateFilterEnabled())
+            targetSupport = hasTargetSupport(to, horizontal);
+        Result ground = canGround ? walk(from, to, yaw, horizontal, false, startSupport, targetSupport)
+                : Result.reject("target above step height");
         if (ground.ok()) return ground;
-        if (allowJump && dy >= -0.2 && dy <= 1.35) {
-            Result jump = jump(from, to, yaw, horizontal);
+        if (wantJump) {
+            Result jump = jump(from, to, yaw, horizontal, startSupport, targetSupport);
             if (jump.ok()) return jump;
             if (!ground.ok() && !jump.ok()) return Result.reject("no action: ground=" + ground.reason() + "; jump=" + jump.reason());
         }
@@ -105,7 +116,9 @@ public final class ActionGenerator {
         double dx = to.x() - from.x(), dz = to.z() - from.z();
         double horizontal = Math.hypot(dx, dz);
         float yaw = horizontal < 1e-9 ? 0f : (float) Math.toDegrees(Math.atan2(-dx, dz));
-        return jump(from, to, yaw, horizontal);
+        boolean startSupport = !profile.requiresGroundSupport() || supported(from);
+        boolean targetSupport = !ActionOptimization.candidateFilterEnabled() || hasTargetSupport(to, horizontal);
+        return jump(from, to, yaw, horizontal, startSupport, targetSupport);
     }
 
     /** Generates a fall action (walk off an edge or drop straight down). */
@@ -113,17 +126,19 @@ public final class ActionGenerator {
         double dx = to.x() - from.x(), dz = to.z() - from.z();
         double horizontal = Math.hypot(dx, dz);
         float yaw = horizontal < 1e-9 ? 0f : (float) Math.toDegrees(Math.atan2(-dx, dz));
-        return walk(from, to, yaw, horizontal, true);
+        boolean startSupport = !profile.requiresGroundSupport() || supported(from);
+        return walk(from, to, yaw, horizontal, true, startSupport, true);
     }
 
-    private Result walk(Vector3 from, Vector3 to, float yaw, double horizontal, boolean forceFall) {
+    private Result walk(Vector3 from, Vector3 to, float yaw, double horizontal, boolean forceFall,
+                        boolean startSupport, boolean targetSupport) {
         if (stats != null) { if (forceFall) stats.incFall(); else stats.incWalk(); }
-        if (!profile.requiresGroundSupport() || !supported(from))
+        if (!startSupport)
             return Result.reject("start lacks ground support");
         // PHASE-22 candidate filter: a ground move must have real ground support near the target
         // (existing support surfaces, unknown regions never count as safe). This skips the
         // full per-tick simulation for candidates that can never become a valid action end.
-        if (!forceFall && ActionOptimization.candidateFilterEnabled() && !hasTargetSupport(to, horizontal)) {
+        if (!forceFall && ActionOptimization.candidateFilterEnabled() && !targetSupport) {
             if (stats != null) stats.incCandidateFiltered();
             return Result.reject("no support surface at target");
         }
@@ -172,7 +187,7 @@ public final class ActionGenerator {
             }
             JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, false);
             long tSim0 = System.nanoTime();
-            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment);
+            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment, stepColliders);
             if (stats != null) { stats.addSimTicks(1); stats.addSimulationNanos(System.nanoTime() - tSim0); }
             if (!r.ok()) return Result.reject("walk step unsupported: " + r.reason());
             if (r.steppedUp()) steppedUp = true;
@@ -226,11 +241,12 @@ public final class ActionGenerator {
         return x ? dx / h : dz / h;
     }
 
-    private Result jump(Vector3 from, Vector3 to, float yaw, double horizontal) {
+    private Result jump(Vector3 from, Vector3 to, float yaw, double horizontal,
+                        boolean startSupport, boolean targetSupport) {
         if (stats != null) stats.incJump();
-        if (!profile.requiresGroundSupport() || !supported(from))
+        if (!startSupport)
             return Result.reject("start lacks ground support");
-        if (ActionOptimization.candidateFilterEnabled() && !hasTargetSupport(to, horizontal)) {
+        if (ActionOptimization.candidateFilterEnabled() && !targetSupport) {
             if (stats != null) stats.incCandidateFiltered();
             return Result.reject("no support surface at target");
         }
@@ -266,7 +282,7 @@ public final class ActionGenerator {
             boolean jumping = t == 1;
             JumpDynamics.TickInput in = new JumpDynamics.TickInput(forward, 0, jumping);
             long tSim0 = System.nanoTime();
-            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment);
+            JumpDynamics.StepResult r = JumpDynamics.step(motion, world, body, s, in, maxTicks, environment, stepColliders);
             if (stats != null) { stats.addSimTicks(1); stats.addSimulationNanos(System.nanoTime() - tSim0); }
             if (!r.ok()) return Result.reject("jump step unsupported: " + r.reason());
             s = r.state();

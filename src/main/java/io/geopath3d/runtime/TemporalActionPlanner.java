@@ -377,13 +377,12 @@ public final class TemporalActionPlanner {
             try { obBounds = ob.boundsOver(fromTick, fromTick + waitTicks); }
             catch (RuntimeException e) { return "bounds"; }
             AABB bodyAt = body.worldBounds(Transform3D.translation(pos));
-            // inflate obstacle bounds by max error over the window (narrow-phase error contract)
+            // PHASE-35: boundsOver already includes the prediction error envelope (see the
+            // DynamicObstacle contract); the extra inflation here counted the error twice and
+            // rejected safe waits / shortened SIPP safe intervals. Only finiteness is required.
             double err = ob.maxErrorOver(fromTick, fromTick + waitTicks);
             if (!Double.isFinite(err)) return "error";
-            AABB inflated = new AABB(
-                    new Vector3(obBounds.minX() - err, obBounds.minY() - err, obBounds.minZ() - err),
-                    new Vector3(obBounds.maxX() + err, obBounds.maxY() + err, obBounds.maxZ() + err));
-            if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
+            if (bodyAt.intersects(obBounds)) return "obstacle enters player volume during wait";
         }
         return null;
     }

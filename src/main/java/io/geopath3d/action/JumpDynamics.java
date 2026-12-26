@@ -118,6 +118,16 @@ public final class JumpDynamics {
     public static StepResult step(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
                                   State state, TickInput input, double maxTicksGuard,
                                   EnvironmentMotionQuery environment) {
+        return step(p, world, bodyShape, state, input, maxTicksGuard, environment, new ArrayList<>());
+    }
+
+    /**
+     * PHASE-35: same step with a caller-owned collider scratch list (cleared on entry), so the
+     * per-tick simulation/verification loop does not allocate a new list every tick.
+     */
+    public static StepResult step(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
+                                  State state, TickInput input, double maxTicksGuard,
+                                  EnvironmentMotionQuery environment, List<AABB> colliders) {
         if (p == null || world == null || bodyShape == null || state == null || input == null)
             throw new IllegalArgumentException("arguments required");
         if (environment == null) return StepResult.unsupported("environment query missing");
@@ -172,7 +182,7 @@ public final class JumpDynamics {
 
         // 4. move with collision resolution
         Vector3 requested = new Vector3(vx, vy, vz);
-        List<AABB> colliders = new ArrayList<>();
+        colliders.clear();
         String unsupported = collectColliders(world, box.stretch(requested).stretch(0, p.stepHeight(), 0), colliders);
         if (unsupported != null) return StepResult.unsupported(unsupported);
 
@@ -275,11 +285,19 @@ public final class JumpDynamics {
      * unsupported reason when a collision shape/transform cannot be represented as boxes.
      */
     public static String collectColliders(CollisionWorld world, AABB query, List<AABB> out) {
-        for (CollisionObject o : world.queryAabb(query)) {
+        // PHASE-35: walk the spatial index directly instead of materialising an id list and an
+        // object list per query. The consumer may see an object more than once (multi-cell
+        // bounds); duplicate colliders are harmless for axis resolution and CCD sweeps.
+        final String[] unsupported = {null};
+        final io.geopath3d.environment.EnvironmentSnapshot snap = world.snapshot();
+        snap.spatialIndex().forEach(query, id -> {
+            if (unsupported[0] != null) return;
+            CollisionObject o = snap.object(id);
+            if (o == null || !o.worldBounds().intersects(query)) return;
             String reason = appendBoxes(o.shape(), o.transform(), out);
-            if (reason != null) return reason;
-        }
-        return null;
+            if (reason != null) unsupported[0] = reason;
+        });
+        return unsupported[0];
     }
 
     /** Appends the world-space boxes of a shape; returns an unsupported reason or null. */

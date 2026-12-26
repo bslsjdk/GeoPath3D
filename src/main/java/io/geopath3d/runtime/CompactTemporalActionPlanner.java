@@ -151,9 +151,11 @@ public final class CompactTemporalActionPlanner {
     }
 
     private static final class Node {
-        final Key key; final double g; final Vector3 pos; final Node parent; final Action via; final int waitTicks;
-        Node(Key k, double g, Vector3 pos, Node parent, Action via, int waitTicks) {
-            this.key = k; this.g = g; this.pos = pos; this.parent = parent; this.via = via; this.waitTicks = waitTicks;
+        final Key key; final double g; final long tick; final double f;
+        final Vector3 pos; final Node parent; final Action via; final int waitTicks;
+        Node(Key k, double g, long tick, double f, Vector3 pos, Node parent, Action via, int waitTicks) {
+            this.key = k; this.g = g; this.tick = tick; this.f = f;
+            this.pos = pos; this.parent = parent; this.via = via; this.waitTicks = waitTicks;
         }
     }
 
@@ -163,7 +165,7 @@ public final class CompactTemporalActionPlanner {
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
     /** PHASE-27: WAIT actions per plan, per position: one simulation builds all durations. */
-    private final java.util.Map<String, Action[]> waitCache = new java.util.HashMap<>();
+    private final java.util.Map<Key, Action[]> waitCache = new java.util.HashMap<>();
     private SupportModel support;
     private String lastDynReason;
 
@@ -177,11 +179,23 @@ public final class CompactTemporalActionPlanner {
 
     public Result plan(Vector3 start, Vector3 goal, long startTick,
                        List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+        return plan(start, goal, startTick, obstacles, predictionWindowEnd, null);
+    }
+
+    /**
+     * PHASE-35: cancellable variant. The search checks {@code cancelled} every 16 expansions
+     * and returns a failed Result with reason "cancelled" (never a partial path). Used by the
+     * runtime so a superseded request stops occupying the single-threaded planner executor.
+     * When {@code cancelled} is null the behaviour is identical to the plain overload.
+     */
+    public Result plan(Vector3 start, Vector3 goal, long startTick,
+                       List<DynamicObstacle> obstacles, long predictionWindowEnd,
+                       java.util.function.BooleanSupplier cancelled) {
         PLAN_CALLS.incrementAndGet();
         audit.reset();
         waitCache.clear();
         try {
-            return planInternal(start, goal, startTick, obstacles, predictionWindowEnd);
+            return planInternal(start, goal, startTick, obstacles, predictionWindowEnd, cancelled);
         } finally {
             lastDiagnostics = audit.finish();
             if (audit.best != null) {
@@ -195,7 +209,8 @@ public final class CompactTemporalActionPlanner {
     }
 
     private Result planInternal(Vector3 start, Vector3 goal, long startTick,
-                                List<DynamicObstacle> obstacles, long predictionWindowEnd) {
+                                List<DynamicObstacle> obstacles, long predictionWindowEnd,
+                                java.util.function.BooleanSupplier cancelled) {
         if (start == null || goal == null || obstacles == null) {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
@@ -207,11 +222,20 @@ public final class CompactTemporalActionPlanner {
             return new Result(null, -1, false, "start position lacks ground support",
                     new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
-        PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(n -> f(n, goal)));
+        PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(n -> n.f));
         Map<Key, Double> best = new HashMap<>();
-        Node startNode = new Node(new Key(q(start.x()), q(start.y()), q(start.z()), startTick), 0, start, null, null, 0);
+        Key startKey = new Key(q(start.x()), q(start.y()), q(start.z()), startTick);
+        Node startNode = new Node(startKey,
+                0, startTick, heuristic(start, goal), start, null, null, 0);
         open.add(startNode);
         best.put(startNode.key, 0.0);
+        // PHASE-35: one exact representative position per quantized position cell. Every action
+        // is generated/verified at the representative, so the checker cache is keyed by the
+        // quantized state identity instead of by double round-off noise (the planner already
+        // treats positions within 1e-9 as the same state). Node positions stay exact and all
+        // collision/verification work still uses real physical coordinates.
+        Map<Key, Vector3> canonicalPos = new HashMap<>();
+        canonicalPos.put(new Key(startKey.qx, startKey.qy, startKey.qz, 0), start);
 
         int expanded = 0, generated = 0, waitTransitions = 0, dynamicChecks = 0, unsupported = 0, openPeak = 0;
         audit.best = best;
@@ -220,6 +244,12 @@ public final class CompactTemporalActionPlanner {
         Map<Vector3, Boolean> supportCache = new HashMap<>();
 
         while (!open.isEmpty() && expanded < cfg.maxExpansions()) {
+            if (cancelled != null && (expanded & 15) == 0 && cancelled.getAsBoolean()) {
+                return new Result(null, -1, false, "cancelled",
+                        new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
+                                best.size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
+                                tGen, tDyn, tWait, 0, 0));
+            }
             openPeak = Math.max(openPeak, open.size());
             Node cur = open.poll();
             audit.pops++;
@@ -243,29 +273,32 @@ public final class CompactTemporalActionPlanner {
                         generated++;
                         if (!mc.allowed() || mc.action() == null) { if (!mc.allowed()) unsupported++; continue; }
                         Action action = mc.action();
+                        Key endPosKey = new Key(q(action.end().x()), q(action.end().y()), q(action.end().z()), 0);
+                        Vector3 canonical = canonicalPos.get(endPosKey);
+                        if (canonical == null) { canonical = action.end(); canonicalPos.put(endPosKey, canonical); }
                         double dev = action.end().distance(target);
                         audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
                         int duration = action.ticks();
-                        long tArrive = cur.key.tick + duration;
+                        long tArrive = cur.tick + duration;
                         if (tArrive > predictionWindowEnd) { unsupported++; continue; }
                         // support at endpoint
-                        boolean sup = supportCache.computeIfAbsent(action.end(),
+                        boolean sup = supportCache.computeIfAbsent(canonical,
                                 p -> support.isSupported(profile, p));
                         if (!sup) continue;
                         // dynamic CCD over the whole action trajectory on the absolute time axis
                         long td0 = System.nanoTime();
-                        var dyn = validateDynamic(action, cur.key.tick, obstacles, predictionWindowEnd);
+                        var dyn = validateDynamic(action, cur.tick, obstacles, predictionWindowEnd);
                         tDyn += System.nanoTime() - td0;
                         dynamicChecks++;
-                        if (dyn != null) { unsupported++; if (lastDynReason == null) lastDynReason = dyn + " tick=" + cur.key.tick + " action=" + action.kind(); continue; }
+                        if (dyn != null) { unsupported++; if (lastDynReason == null) lastDynReason = dyn + " tick=" + cur.tick + " action=" + action.kind(); continue; }
                         double ng = cur.g + duration;
                         Key nk = new Key(q(action.end().x()), q(action.end().y()), q(action.end().z()), tArrive);
                         Double old = best.get(nk);
                         if (old == null || ng < old - 1e-12) {
                             if (old != null) audit.reopened++;
                             best.put(nk, ng);
-                            if (System.getProperty("phase25.debug") != null) System.out.println("[p25dbg] ACCEPT edge parentTick=" + cur.key.tick + " to=" + action.end() + " arrive=" + tArrive);
-                            open.add(new Node(nk, ng, action.end(), cur, action, 0));
+                            if (System.getProperty("phase25.debug") != null) System.out.println("[p25dbg] ACCEPT edge parentTick=" + cur.tick + " to=" + canonical + " arrive=" + tArrive);
+                            open.add(new Node(nk, ng, tArrive, ng + heuristic(canonical, goal), canonical, cur, action, 0));
                             audit.pushes++;
                         } else audit.dominated++;
                     }
@@ -277,10 +310,10 @@ public final class CompactTemporalActionPlanner {
                 if (rest && cfg.maxWaitTicks() > 0) {
                     int wait = cfg.waitGranularity();
                     while (wait <= cfg.maxWaitTicks()) {
-                        long tAfter = cur.key.tick + wait;
+                        long tAfter = cur.tick + wait;
                         if (tAfter > predictionWindowEnd) break;
                         long tw0 = System.nanoTime();
-                        var wres = waitSafe(cur.pos, cur.key.tick, wait, obstacles, predictionWindowEnd);
+                        var wres = waitSafe(cur.pos, cur.tick, wait, obstacles, predictionWindowEnd);
                         tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
                         if (wres != null) {
@@ -291,7 +324,7 @@ public final class CompactTemporalActionPlanner {
                         // PHASE-27: a proven WAIT is a REAL executable action (grounded rest
                         // macro, zero displacement, zero control), never an invisible time jump.
                         Action[] waits = waitCache.computeIfAbsent(
-                                cur.pos.x() + "," + cur.pos.y() + "," + cur.pos.z(),
+                                new Key(cur.key.qx, cur.key.qy, cur.key.qz, 0L),
                                 k -> io.geopath3d.action.WaitAction.buildPrefixes(
                                         profile, world, cur.pos, cfg.maxWaitTicks()));
                         Action waitAction = waits != null && wait <= waits.length ? waits[wait - 1] : null;
@@ -304,7 +337,7 @@ public final class CompactTemporalActionPlanner {
                             if (old == null || ng < old - 1e-12) {
                                 if (old != null) audit.reopened++;
                                 best.put(nk, ng);
-                                open.add(new Node(nk, ng, cur.pos, cur, waitAction, wait));
+                                open.add(new Node(nk, ng, tAfter, ng + heuristic(cur.pos, goal), cur.pos, cur, waitAction, wait));
                                 audit.pushes++;
                             } else audit.dominated++;
                         }
@@ -342,7 +375,7 @@ public final class CompactTemporalActionPlanner {
                 return new Result(null, -1, false, "start failed static validation",
                         new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                                 best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0));
-            return new Result(rest.withValidation(vr0), goalNode.key.tick, true, null,
+            return new Result(rest.withValidation(vr0), goalNode.tick, true, null,
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                             best.keySet().size(), 1, tGen, tDyn, tWait, 0, 0),
                     null);
@@ -360,8 +393,8 @@ public final class CompactTemporalActionPlanner {
         long totalSearch = System.nanoTime() - searchStart;
         long overhead = Math.max(0, totalSearch - tGen - tDyn - tWait - tRev);
         Path validated = p.withValidation(vr);
-        TimedPath timed = TimedPath.of(validated, startTick, goalNode.key.tick, DynamicRevision.current());
-        return new Result(validated, goalNode.key.tick, true, null,
+        TimedPath timed = TimedPath.of(validated, startTick, goalNode.tick, DynamicRevision.current());
+        return new Result(validated, goalNode.tick, true, null,
                 new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                         best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),
                         tGen, tDyn, tWait, overhead, tRev), timed);
@@ -401,13 +434,12 @@ public final class CompactTemporalActionPlanner {
             try { obBounds = ob.boundsOver(fromTick, fromTick + waitTicks); }
             catch (RuntimeException e) { return "bounds"; }
             AABB bodyAt = body.worldBounds(Transform3D.translation(pos));
-            // inflate obstacle bounds by max error over the window (narrow-phase error contract)
+            // PHASE-35: boundsOver already includes the prediction error envelope (see the
+            // DynamicObstacle contract); the extra inflation here counted the error twice and
+            // rejected safe waits / shortened SIPP safe intervals. Only finiteness is required.
             double err = ob.maxErrorOver(fromTick, fromTick + waitTicks);
             if (!Double.isFinite(err)) return "error";
-            AABB inflated = new AABB(
-                    new Vector3(obBounds.minX() - err, obBounds.minY() - err, obBounds.minZ() - err),
-                    new Vector3(obBounds.maxX() + err, obBounds.maxY() + err, obBounds.maxZ() + err));
-            if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
+            if (bodyAt.intersects(obBounds)) return "obstacle enters player volume during wait";
         }
         return null;
     }
@@ -485,11 +517,11 @@ public final class CompactTemporalActionPlanner {
         return null;
     }
 
-    private double f(Node n, Vector3 goal) {
-        double h = cfg.mode() == Mode.DIJKSTRA ? 0
-                : Math.ceil(n.pos.distance(goal) / Math.max(1e-9, cfg.maxDisplacementPerTick()));
-        return n.g + h;
+    private double heuristic(Vector3 pos, Vector3 goal) {
+        if (cfg.mode() == Mode.DIJKSTRA) return 0;
+        return Math.ceil(pos.distance(goal) / Math.max(1e-9, cfg.maxDisplacementPerTick()));
     }
+
 
     // ------------------------------------------------------------------------------------
     // PHASE-30: audit-only accumulator (never consulted by the search).

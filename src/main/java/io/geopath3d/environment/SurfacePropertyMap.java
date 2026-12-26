@@ -10,16 +10,19 @@ import java.util.Map;
  */
 public final class SurfacePropertyMap {
     private final Map<Long, SurfaceProperties> byPos;
+    /** PHASE-35: allocation-free lookup for the per-tick motion query. */
+    private final LongObjectMap<SurfaceProperties> byPosIndex;
 
     public SurfacePropertyMap(Map<Long, SurfaceProperties> byPos) {
         if (byPos == null) throw new IllegalArgumentException("map required");
         this.byPos = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(byPos));
+        this.byPosIndex = new LongObjectMap<>(byPos);
     }
 
     public static SurfacePropertyMap empty() { return new SurfacePropertyMap(Map.of()); }
 
     public SurfaceProperties at(long packedPos) {
-        SurfaceProperties p = byPos.get(packedPos);
+        SurfaceProperties p = byPosIndex.get(packedPos);
         return p == null ? SurfaceProperties.UNKNOWN : p;
     }
 

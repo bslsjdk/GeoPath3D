@@ -13,6 +13,12 @@ public interface DynamicObstacle {
     long id();
     Shape3D shape();
     Transform3D transformAt(double time);
+    /**
+     * Conservative world-space volume occupied over [startTime, endTime]. The returned box MUST
+     * already include the prediction error envelope (see {@link #maxErrorOver}); callers must
+     * not inflate it a second time. Callers still check {@link #maxErrorOver} for finiteness so
+     * an unknown error bound is never treated as zero.
+     */
     AABB boundsOver(double startTime, double endTime);
     double validFrom();
     double validTo();

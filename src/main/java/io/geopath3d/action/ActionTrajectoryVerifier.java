@@ -95,12 +95,14 @@ public final class ActionTrajectoryVerifier {
         float yaw = parseYaw(action.params().get("yaw"));
         JumpDynamics.State replay = new JumpDynamics.State(samples.get(0).position(), samples.get(0).velocity(),
                 samples.get(0).onGround(), yaw, false);
+        List<AABB> replayColliders = new ArrayList<>();
         for (int i = 1; i < samples.size(); i++) {
             ActionTrajectory.Control c = samples.get(i).control();
             if (c.jumping() && i != 1)
                 return Result.invalid("jump input is only allowed on tick 1, found at tick " + i, 0);
             JumpDynamics.StepResult sr = JumpDynamics.step(motion, world, shape, replay,
-                    new JumpDynamics.TickInput(c.forward(), c.sideways(), c.jumping()), action.ticks(), environment);
+                    new JumpDynamics.TickInput(c.forward(), c.sideways(), c.jumping()), action.ticks(), environment,
+                    replayColliders);
             if (!sr.ok()) return Result.unsupported("replay unsupported at tick " + i + ": " + sr.reason(), 0);
             replay = sr.state();
             ActionTrajectory.Sample actual = samples.get(i);
@@ -119,16 +121,38 @@ public final class ActionTrajectoryVerifier {
             if (!supportModel.isSupported(profile, action.end()))
                 return Result.invalid("end lacks ground support", 0);
         }
+        // PHASE-35: per-action broad phase. All sample bodies and all per-axis swept boxes of
+        // this action lie inside the union of the sample body bounds, so one collider query
+        // serves the whole action. Every per-tick narrow-phase check is still performed.
+        // A non-box shape anywhere in that union falls back to the exact per-query path.
+        AABB actionBounds = null;
+        for (ActionTrajectory.Sample s : samples) {
+            AABB b = body.worldBounds(Transform3D.translation(s.position()));
+            actionBounds = actionBounds == null ? b : actionBounds.union(b);
+        }
+        List<AABB> actionColliders = new ArrayList<>();
+        boolean broadPhaseOk = actionBounds != null
+                && JumpDynamics.collectColliders(world, actionBounds, actionColliders) == null;
+        List<AABB> sweepColliders = new ArrayList<>();
         for (int i = 0; i < samples.size(); i++) {
             ActionTrajectory.Sample s = samples.get(i);
             if (s.tick() != i) return Result.invalid("non-contiguous tick " + s.tick() + " at index " + i, ticks);
             if (!finite(s.position()) || !finite(s.velocity()))
                 return Result.invalid("non-finite sample at tick " + i, ticks);
             // static body overlap at the sample (excluding touching)
-            CollisionResult at = world.testCollision(shape, Transform3D.translation(s.position()), policy);
-            if (!at.supported()) return Result.unsupported("collision unsupported at tick " + i + ": " + at.unsupportedReason(), ticks);
-            if (policy.isCollision(at.state()))
-                return Result.invalid("body overlaps environment at tick " + i, ticks);
+            if (broadPhaseOk) {
+                AABB bodyAt = body.worldBounds(Transform3D.translation(s.position()));
+                for (AABB c : actionColliders) {
+                    if (!c.intersects(bodyAt)) continue;
+                    if (policy.isCollision(world.detector().boxBoxState(bodyAt, c)))
+                        return Result.invalid("body overlaps environment at tick " + i, ticks);
+                }
+            } else {
+                CollisionResult at = world.firstBlocking(shape, Transform3D.translation(s.position()), policy);
+                if (at != null && !at.supported()) return Result.unsupported("collision unsupported at tick " + i + ": " + at.unsupportedReason(), ticks);
+                if (at != null && policy.isCollision(at.state()))
+                    return Result.invalid("body overlaps environment at tick " + i, ticks);
+            }
             // Vanilla resolves the vertical clip at the pre-move horizontal position, so the tick
             // that walks off an edge can still be flagged onGround while the body is already in
             // the air. Require support at every grounded sample except that edge-leave tick (the
@@ -140,7 +164,8 @@ public final class ActionTrajectoryVerifier {
             if (i == 0) continue;
             ActionTrajectory.Sample prev = samples.get(i - 1);
             Vector3 delta = s.position().subtract(prev.position());
-            Result moved = verifyTranslation(body.box(), prev.position(), delta, i);
+            Result moved = verifyTranslation(body.box(), prev.position(), delta, i, sweepColliders,
+                    broadPhaseOk ? actionColliders : null);
             if (moved != null) return moved;
             ticks++;
         }
@@ -152,51 +177,64 @@ public final class ActionTrajectoryVerifier {
      * then the larger horizontal axis, then the other, each from the box position after the
      * previous axis. Returns null when the tick is clean.
      */
-    private Result verifyTranslation(AABB localBox, Vector3 from, Vector3 delta, int tick) {
+    private Result verifyTranslation(AABB localBox, Vector3 from, Vector3 delta, int tick, List<AABB> scratch,
+                                     List<AABB> actionColliders) {
         if (delta.lengthSquared() == 0) return null;
         Vector3 pos = from;
         if (delta.y() != 0) {
-            Result r = sweepAxis(localBox, pos, new Vector3(0, delta.y(), 0), tick, "vertical");
+            Result r = sweepAxis(localBox, pos, new Vector3(0, delta.y(), 0), tick, "vertical", scratch, actionColliders);
             if (r != null) return r;
             pos = pos.add(0, delta.y(), 0);
         }
         boolean swap = Math.abs(delta.x()) < Math.abs(delta.z());
         if (swap) {
             if (delta.z() != 0) {
-                Result r = sweepAxis(localBox, pos, new Vector3(0, 0, delta.z()), tick, "horizontal z");
+                Result r = sweepAxis(localBox, pos, new Vector3(0, 0, delta.z()), tick, "horizontal z", scratch, actionColliders);
                 if (r != null) return r;
                 pos = pos.add(0, 0, delta.z());
             }
             if (delta.x() != 0) {
-                Result r = sweepAxis(localBox, pos, new Vector3(delta.x(), 0, 0), tick, "horizontal x");
+                Result r = sweepAxis(localBox, pos, new Vector3(delta.x(), 0, 0), tick, "horizontal x", scratch, actionColliders);
                 if (r != null) return r;
             }
         } else {
             if (delta.x() != 0) {
-                Result r = sweepAxis(localBox, pos, new Vector3(delta.x(), 0, 0), tick, "horizontal x");
+                Result r = sweepAxis(localBox, pos, new Vector3(delta.x(), 0, 0), tick, "horizontal x", scratch, actionColliders);
                 if (r != null) return r;
                 pos = pos.add(delta.x(), 0, 0);
             }
             if (delta.z() != 0) {
-                Result r = sweepAxis(localBox, pos, new Vector3(0, 0, delta.z()), tick, "horizontal z");
+                Result r = sweepAxis(localBox, pos, new Vector3(0, 0, delta.z()), tick, "horizontal z", scratch, actionColliders);
                 if (r != null) return r;
             }
         }
         return null;
     }
 
-    private Result sweepAxis(AABB localBox, Vector3 from, Vector3 translation, int tick, String phase) {
+    private Result sweepAxis(AABB localBox, Vector3 from, Vector3 translation, int tick, String phase,
+                             List<AABB> scratch, List<AABB> actionColliders) {
         AABB moving = localBox.translate(from);
         AABB swept = moving.union(moving.translate(translation));
-        return sweepAgainstBoxes(swept, localBox, from, translation, tick, phase);
+        return sweepAgainstBoxes(swept, localBox, from, translation, tick, phase, scratch, actionColliders);
     }
 
     private Result sweepAgainstBoxes(AABB swept, AABB localBox, Vector3 from, Vector3 translation,
-                                     int tick, String phase) {
-        List<AABB> colliders = new ArrayList<>();
+                                     int tick, String phase, List<AABB> scratch, List<AABB> actionColliders) {
+        AABB moving = localBox.translate(from);
+        if (actionColliders != null) {
+            for (AABB c : actionColliders) {
+                if (!c.intersects(swept)) continue;
+                SweepResult r = ccd.sweepAabb(moving, translation, c, policy);
+                if (!r.supported()) return Result.unsupported("sweep unsupported at tick " + tick + ": " + r.reason(), tick);
+                if (r.collides(policy))
+                    return Result.invalid(phase + " collision at tick " + tick + " (t=" + r.tContact() + ")", tick);
+            }
+            return null;
+        }
+        List<AABB> colliders = scratch;
+        colliders.clear();
         String unsupported = JumpDynamics.collectColliders(world, swept, colliders);
         if (unsupported != null) return Result.unsupported(unsupported + " at tick " + tick, tick);
-        AABB moving = localBox.translate(from);
         for (AABB c : colliders) {
             SweepResult r = ccd.sweepAabb(moving, translation, c, policy);
             if (!r.supported()) return Result.unsupported("sweep unsupported at tick " + tick + ": " + r.reason(), tick);

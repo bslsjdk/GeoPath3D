@@ -160,6 +160,8 @@ jobs:
           wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-acceptance.log; exit 1; }
           echo "=== acceptance.json ==="
           cat fabric-adapter/build/acceptance.json 2>/dev/null || { echo "no acceptance output"; exit 1; }
+      - name: Validate acceptance scenario results (PHASE-34)
+        run: python3 tools/check_acceptance_json.py --file fabric-adapter/build/acceptance.json --suite acceptance
       - name: Upload acceptance artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -304,6 +306,8 @@ jobs:
           wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-phase21.log; exit 1; }
           echo "=== phase21.json ==="
           cat fabric-adapter/build/phase21.json 2>/dev/null || { echo "no phase21 output"; exit 1; }
+      - name: Validate phase21 scenario results (PHASE-34)
+        run: python3 tools/check_acceptance_json.py --file fabric-adapter/build/phase21.json --suite phase21
       - name: Upload Phase 21 acceptance artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -520,6 +524,8 @@ jobs:
           wait $GRADLE_PID || { echo "runClient failed"; tail -150 /tmp/client-phase23.log; exit 1; }
           echo "=== phase23.json ==="
           cat fabric-adapter/build/phase23.json 2>/dev/null || { echo "no phase23 output"; exit 1; }
+      - name: Validate phase23 scenario results (PHASE-34)
+        run: python3 tools/check_acceptance_json.py --file fabric-adapter/build/phase23.json --suite phase23
       - name: Upload Phase 23 acceptance artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -579,7 +585,7 @@ jobs:
             -Pphase27=1 -PquickPlayWorld=world > /tmp/client-phase27.log 2>&1 &
           GRADLE_PID=$!
           OUT=fabric-adapter/build/phase27.json
-          STALL=0; LAST_N=0
+          STALL=0; LAST_N=0; STALLED=0
           for i in $(seq 1 1100); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             sleep 2
@@ -587,13 +593,26 @@ jobs:
             if [ "$N" = "$LAST_N" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_N=$N; fi
             if [ "$STALL" -gt 1100 ]; then
               echo "progress stalled; terminating for partial artifacts"
+              STALLED=1
               pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
               sleep 3; break
             fi
           done
+          if [ "$STALLED" = "0" ] && kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "runClient still running after the 1100-poll budget; terminating"
+            STALLED=1
+            pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
+            sleep 2
+          fi
           pkill -9 -f 'GradleWrapperMain runClient' 2>/dev/null || true
           echo "=== phase27.json ==="
           cat $OUT 2>/dev/null || { echo "no phase27 output"; tail -100 /tmp/client-phase27.log; exit 1; }
+          if [ "$STALLED" = "1" ]; then
+            echo "PHASE-34: phase27 client was terminated before completion; artifacts are uploaded, job fails"
+            exit 1
+          fi
+      - name: Validate phase27 scenario results (PHASE-34)
+        run: python3 tools/check_acceptance_json.py --file fabric-adapter/build/phase27.json --suite phase27
       - name: Upload Phase 27 acceptance artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -657,7 +676,7 @@ jobs:
             -Pphase26=1 -PquickPlayWorld=world > /tmp/client-phase26.log 2>&1 &
           GRADLE_PID=$!
           OUT=fabric-adapter/build/phase26.json
-          STALL=0; LAST_N=0
+          STALL=0; LAST_N=0; STALLED=0
           for i in $(seq 1 900); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             sleep 2
@@ -665,13 +684,26 @@ jobs:
             if [ "$N" = "$LAST_N" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_N=$N; fi
             if [ "$STALL" -gt 1000 ]; then
               echo "progress stalled; terminating for partial artifacts"
+              STALLED=1
               pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
               sleep 3; break
             fi
           done
+          if [ "$STALLED" = "0" ] && kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "runClient still running after the 900-poll budget; terminating"
+            STALLED=1
+            pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
+            sleep 2
+          fi
           pkill -9 -f 'GradleWrapperMain runClient' 2>/dev/null || true
           echo "=== phase26.json ==="
           cat $OUT 2>/dev/null || { echo "no phase26 output"; tail -100 /tmp/client-phase26.log; exit 1; }
+          if [ "$STALLED" = "1" ]; then
+            echo "PHASE-34: phase26 client was terminated before completion; artifacts are uploaded, job fails"
+            exit 1
+          fi
+      - name: Validate phase26 scenario results (PHASE-34)
+        run: python3 tools/check_acceptance_json.py --file fabric-adapter/build/phase26.json --suite phase26
       - name: Upload Phase 26 acceptance artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -735,7 +767,7 @@ jobs:
             -Pphase25=1 -PquickPlayWorld=world > /tmp/client-phase25.log 2>&1 &
           GRADLE_PID=$!
           OUT=fabric-adapter/build/phase25.json
-          STALL=0; LAST_N=0
+          STALL=0; LAST_N=0; STALLED=0
           for i in $(seq 1 900); do
             if ! kill -0 $GRADLE_PID 2>/dev/null; then break; fi
             sleep 2
@@ -743,13 +775,26 @@ jobs:
             if [ "$N" = "$LAST_N" ]; then STALL=$((STALL + 2)); else STALL=0; LAST_N=$N; fi
             if [ "$STALL" -gt 1000 ]; then
               echo "progress stalled; terminating for partial artifacts"
+              STALLED=1
               pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
               sleep 3; break
             fi
           done
+          if [ "$STALLED" = "0" ] && kill -0 $GRADLE_PID 2>/dev/null; then
+            echo "runClient still running after the 900-poll budget; terminating"
+            STALLED=1
+            pkill -f 'GradleWrapperMain runClient' || kill $GRADLE_PID || true
+            sleep 2
+          fi
           pkill -9 -f 'GradleWrapperMain runClient' 2>/dev/null || true
           echo "=== phase25.json ==="
           cat $OUT 2>/dev/null || { echo "no phase25 output"; tail -100 /tmp/client-phase25.log; exit 1; }
+          if [ "$STALLED" = "1" ]; then
+            echo "PHASE-34: phase25 client was terminated before completion; artifacts are uploaded, job fails"
+            exit 1
+          fi
+      - name: Validate phase25 scenario results (PHASE-34)
+        run: python3 tools/check_acceptance_json.py --file fabric-adapter/build/phase25.json --suite phase25
       - name: Upload Phase 25 acceptance artifacts
         if: always()
         uses: actions/upload-artifact@v4

@@ -28,6 +28,8 @@ jobs:
           fetch-depth: 0
       - name: Unit-test the incremental test selector
         run: python3 tools/test_test_selector.py
+      - name: Unit-test the acceptance JSON validator (PHASE-34)
+        run: python3 tools/test_check_acceptance_json.py
       - name: Compute incremental test scope
         id: sel
         run: |

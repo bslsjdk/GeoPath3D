@@ -177,7 +177,9 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                         for (int dx = 2; dx <= 6; dx++)
                             for (int dz = -2; dz <= 2; dz++) {
                                 sw.setBlockState(new BlockPos(bx + dx, by - 1, bz + dz), air);
-                                sw.setBlockState(new BlockPos(bx + dx, by - 2, bz + dz), stone);
+                                sw.setBlockState(new BlockPos(bx + dx, by - 2, bz + dz), air);
+                                sw.setBlockState(new BlockPos(bx + dx, by - 3, bz + dz), air);
+                                sw.setBlockState(new BlockPos(bx + dx, by - 4, bz + dz), stone);
                             }
                     }
                 });
@@ -221,6 +223,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
     @Override protected void submitPlan(MinecraftClient client) {
         planAttempts++;
         if (scenario == 3) { startWaitPlan(client); return; }
+        if (scenario == 13 || scenario == 14) { startFallPlan(client); return; }
         final long epoch = FabricNavigationExecution.sessionEpoch();
         final long nowTick = TickClock.current();
         if (scenario == 16 && !refreshDuringPlanSent) {
@@ -317,6 +320,44 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         }
     }
 
+    /** PHASE-36 scenarios 13/14: real verified WALK + 3-block FALL timed path. */
+    private void startFallPlan(MinecraftClient client) {
+        try {
+            var snapshot = collection.buildResult().snapshot();
+            var profile = MinecraftPlayerProfiles.fromState(startPlayer,
+                    MinecraftMotionParameters.fromPlayer(client.player, client.world));
+            var cw = new CollisionWorld(snapshot);
+            ActionGenerator gen = new ActionGenerator(profile, cw);
+            Vector3 p0 = new Vector3(startPlayer.x(), startPlayer.y(), startPlayer.z());
+            Vector3 p1 = new Vector3(centerX + 1.0, centerY, centerZ);
+            Action w1 = gen.generate(p0, p1, false).action();
+            Vector3 p2 = new Vector3(centerX + 4.5, centerY - 3.0, centerZ);
+            Action fall = w1 == null ? null : gen.generateFall(w1.end(), p2).action();
+            if (w1 == null || fall == null) {
+                failScenario(client, "fall-plan-action-null w1=" + (w1 != null) + " fall=" + (fall != null));
+                return;
+            }
+            Path path = Path.fromSegments(List.of(PathSegment.ofAction(w1), PathSegment.ofAction(fall)),
+                    profile, collection.contentRevision())
+                    .withValidationStatus(Path.ValidationStatus.VALID, List.of());
+            long now = TickClock.current();
+            TimedPath tp = TimedPath.of(path, now, now + w1.ticks() + fall.ticks(),
+                    DynamicRevision.current());
+            RegionVersion live = service.currentRegionVersion(collection);
+            boolean ok = execution.start(client.player, path, 9013L, source, live,
+                    collection.coverage(), collection.contentRevision(), tp, DynamicRevision.current());
+            event("fall-plan start=" + ok + " " + execution.status() + " walk=" + w1.ticks()
+                    + " fall=" + fall.ticks() + " fallEnd=" + fall.end());
+            if (!ok) { failScenario(client, "fall-start-rejected:" + execution.status()); return; }
+            execTicks = 0;
+            lastX = client.player.getX(); lastY = client.player.getY(); lastZ = client.player.getZ();
+            startSpeed = Math.hypot(client.player.getVelocity().x, client.player.getVelocity().z);
+            phase = 5;
+        } catch (RuntimeException e) {
+            failScenario(client, "fall-plan-error:" + e);
+        }
+    }
+
     @Override protected void executing(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         execTicks++;
         if (execTicks > 3000) { failScenario(client, "exec-timeout:" + execution.status()); return; }
@@ -385,15 +426,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                 }
             }
             case 12, 13, 15 -> { // chunk refresh while airborne (JUMP / FALL)
-                if (scenario == 13) {
-                    var ca = execution.currentAction();
-                    if (!injected && ca != null && ca.kind() == io.geopath3d.action.ActionKind.FALL
-                            && execution.state() == NavigationExecutionController.State.RUNNING) {
-                        injected = true;
-                        refreshChunk(client, arenaChunkX, arenaChunkZ);
-                        event("sent chunk refresh at FALL start y=" + round(player.getY()));
-                    }
-                } else if (!injected && !player.isOnGround()
+                if (!injected && !player.isOnGround()
                         && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
                     refreshChunk(client, arenaChunkX, arenaChunkZ);
@@ -646,7 +679,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                         + failureAtEnd + " state=" + st + " note=" + execution.status();
             }
             case 12, 13 -> {
-                double wantY = scenario == 12 ? centerY + 1.0 : centerY - 2.0;
+                double wantY = scenario == 12 ? centerY + 1.0 : centerY - 3.0;
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && released && sawAirborne
                         && rec && client.player != null && Math.abs(client.player.getY() - wantY) < 0.25;
                 scenarioDetail = "airborneRecovery=" + sawAirborne + " episodes="

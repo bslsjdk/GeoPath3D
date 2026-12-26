@@ -293,7 +293,9 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
 - 第一轮（当前）：阶段 0 审计报告 + 阶段 1 接口契约（本文件 rev3）+ 能力/测试证据；**不做大规模
   重构**；完成 `ProtocolVersion` 常量、GitHub Release 打包（0.1.0 制品 + SHA-256）与契约互审。
 - 阶段 5（集成）：`Capabilities`、`PlanOutput`、版本/能力校验、与 mc-ai 适配器联调；首轮端到端
-  通过后发 1.0.0。
+  通过后发 1.0.0。**实现进度**：0.2.0 已实现 `Capabilities`、`GoalSpec`/`GoalResolver`（§11）与
+  `PlanOutput`（§13 基础字段），详见 `docs/STAGE5-ENGINE-APIS.md`；`TimedPath`/`RegionVersion`
+  在 `PlanOutput` 中的映射待后续补齐。
 - 阶段 6（复杂动作/任务程序/交互）：`GoalSpec`/`GoalResolver`、`SPRINT`/`SNEAK` 评估、
   `ProgramCompiler`/`ConditionEvaluator`、`InteractionPlanner` 及对应测试；`SWIM`/`CLIMB` 保持
   `UNSUPPORTED` 直到有真实能力与验证。

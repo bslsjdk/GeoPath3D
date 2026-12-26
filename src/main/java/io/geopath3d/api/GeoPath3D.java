@@ -15,6 +15,19 @@ import io.geopath3d.trajectory.*;
 import io.geopath3d.motion.MotionState;
 import io.geopath3d.validation.PathValidator;
 import io.geopath3d.validation.ProfileMotionChecker;
+import io.geopath3d.api.goal.GoalContext;
+import io.geopath3d.api.goal.GoalResolution;
+import io.geopath3d.api.goal.GoalResolver;
+import io.geopath3d.api.goal.GoalSpec;
+import io.geopath3d.api.goal.ResolvedGoal;
+import io.geopath3d.action.ActionKind;
+import io.geopath3d.action.Action;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Unified public entry point. Stable facade over the planning stack. Callers supply a move
@@ -23,11 +36,111 @@ import io.geopath3d.validation.ProfileMotionChecker;
  */
 public final class GeoPath3D {
     private final ContactPolicy policy;
+    private final AtomicLong planIds = new AtomicLong();
+
+    private static final Capabilities CAPABILITIES = new Capabilities(
+            ProtocolVersion.VERSION,
+            EnumSet.allOf(io.geopath3d.api.goal.GoalType.class),
+            EnumSet.of(MovementMode.WALK, MovementMode.STEP_UP, MovementMode.STEP_DOWN,
+                    MovementMode.JUMP, MovementMode.FALL, MovementMode.WAIT,
+                    MovementMode.STOP, MovementMode.LOOK_AT),
+            EnumSet.allOf(ActionKind.class),
+            Set.of("PATH", "TIMED_ACTION_PATH", "SIPP_ACTION_PATH", "GOAL_RESOLUTION"),
+            new Capabilities.Limits(20000, 200, 600, 0.003, 16, 10000, 4096, 1024, 4.5, 1.62),
+            "ground_per_tick_discrete (WALK/STEP_UP/STEP_DOWN/JUMP/FALL/LAND/WAIT); SPRINT/SNEAK/SWIM/CLIMB unsupported",
+            "constant_velocity/bounded_acceleration/UNKNOWN with error inflation; expired=UNKNOWN",
+            Set.of("chunk_state", "collision_shapes", "surface_properties", "environment_version",
+                    "chunk_version", "chunk_lifecycle_version", "world_identity", "dimension",
+                    "change_history", "player_state", "entity_observations", "session_tick"));
 
     public GeoPath3D() { this(ContactPolicy.ALLOW_TOUCHING); }
     public GeoPath3D(ContactPolicy policy) { this.policy = policy; }
 
     public PlannerRequestBuilder request() { return new PlannerRequestBuilder(policy); }
+
+    /** Capability report for integration adapters (contract §12). */
+    public Capabilities capabilities() { return CAPABILITIES; }
+
+    /** Resolves a precise GoalSpec into standable candidates (contract §11). */
+    public GoalResolution resolveGoal(GoalSpec spec, GoalContext ctx) {
+        return new GoalResolver(policy).resolve(spec, ctx);
+    }
+
+    /** Plans and wraps the result in the unified adapter envelope (contract §13). */
+    public PlanOutput planOutput(PlannerRequest request) {
+        if (request == null) throw new IllegalArgumentException("request required");
+        PathResult result = plan(request);
+        return toOutput(planIds.incrementAndGet(), 0L, result, null, request.snapshot().revision());
+    }
+
+    /**
+     * Resolves a precise goal first, then plans to the best resolved feet position. Refused goal
+     * resolution is reported as an explicit PlanOutput without planning.
+     */
+    public PlanOutput planOutput(PlannerRequest request, GoalSpec spec, GoalContext ctx, long requestId) {
+        if (request == null || spec == null || ctx == null) throw new IllegalArgumentException("request, spec and context required");
+        GoalResolution resolution = resolveGoal(spec, ctx);
+        long planId = planIds.incrementAndGet();
+        if (!resolution.resolved()) {
+            PlanStatus status = switch (resolution.status()) {
+                case UNREACHABLE -> PlanStatus.UNREACHABLE;
+                case GOAL_BLOCKED -> PlanStatus.GOAL_BLOCKED;
+                case UNLOADED -> PlanStatus.STALE;
+                case UNSUPPORTED -> PlanStatus.UNSUPPORTED;
+                case UNKNOWN_ENTITY -> PlanStatus.UNREACHABLE;
+                case RESOLVED -> PlanStatus.INTERNAL_ERROR;
+            };
+            List<String> diagnostics = new ArrayList<>(resolution.diagnostics());
+            diagnostics.add("goal resolution status=" + resolution.status());
+            return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, null, List.of(), null, null,
+                    null, List.of(), null, request.snapshot().revision(), null, -1L, null, diagnostics);
+        }
+        ResolvedGoal goal = resolution.best();
+        PlannerRequest withGoal = request.withGoal(goal.feetPosition());
+        PathResult result = plan(withGoal);
+        return toOutput(planId, requestId, result, goal, request.snapshot().revision());
+    }
+
+    private static PlanOutput toOutput(long planId, long requestId, PathResult result, ResolvedGoal goal,
+                                       long environmentVersion) {
+        PlanStatus status = mapStatus(result.status());
+        List<PlanOutput.Precondition> preconditions = new ArrayList<>();
+        if (goal != null) preconditions.add(new PlanOutput.Precondition("goal_resolved",
+                "feet=" + goal.feetPosition() + " tolH=" + goal.horizontalTolerance(), true));
+        boolean startOk = result.status() != PathStatus.START_BLOCKED;
+        preconditions.add(new PlanOutput.Precondition("start_standable", "start is not blocked", startOk));
+        List<Action> actions = new ArrayList<>();
+        if (result.path() != null) {
+            for (io.geopath3d.path.PathSegment seg : result.path().segments()) {
+                if (seg.hasAction()) actions.add(seg.action());
+            }
+        }
+        io.geopath3d.action.ActionTrajectory trajectory = null;
+        if (!actions.isEmpty()) trajectory = actions.get(0).trajectory();
+        PlanOutput.ExpectedMotionState expected = null;
+        if (result.path() != null) {
+            io.geopath3d.math.Vector3 end = result.path().goal();
+            float yaw = goal != null && !Float.isNaN(goal.yawDegrees()) ? goal.yawDegrees() : Float.NaN;
+            expected = new PlanOutput.ExpectedMotionState(end, io.geopath3d.math.Vector3.ZERO, true, yaw);
+        }
+        return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, result.path(),
+                actions, null, trajectory, goal, preconditions, expected, environmentVersion, null, -1L,
+                result.statistics(), result.diagnostics());
+    }
+
+    private static PlanStatus mapStatus(PathStatus status) {
+        return switch (status) {
+            case SUCCESS -> PlanStatus.SUCCESS;
+            case PARTIAL -> PlanStatus.PARTIAL;
+            case NO_PATH -> PlanStatus.NO_PATH;
+            case START_BLOCKED -> PlanStatus.START_BLOCKED;
+            case GOAL_BLOCKED -> PlanStatus.GOAL_BLOCKED;
+            case INVALID_INPUT -> PlanStatus.INVALID_INPUT;
+            case CANCELLED -> PlanStatus.CANCELLED;
+            case BUDGET_EXCEEDED -> PlanStatus.BUDGET_EXCEEDED;
+            case INTERNAL_ERROR -> PlanStatus.INTERNAL_ERROR;
+        };
+    }
 
     /** Direct-path fast check only. */
     public PathResult direct(PlannerRequest request) {

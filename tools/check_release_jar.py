@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Validates a GeoPath3D release jar: protocol manifest, core classes, sources jar."""
+import os
+import re
 import sys
 import zipfile
 
@@ -40,8 +42,10 @@ def main():
     if proto != "1.0":
         fail(f"unexpected protocol version in manifest: {proto}")
     impl = attrs.get("Implementation-Version")
-    if not impl or not impl.startswith("0.1.0"):
-        fail(f"unexpected implementation version: {impl}")
+    m = re.search(r"geopath3d-(.+)\.jar$", os.path.basename(jar))
+    expected = m.group(1) if m else None
+    if not impl or (expected is not None and impl != expected):
+        fail(f"implementation version {impl} does not match jar file version {expected}")
     if not any(n.endswith(".java") for n in s.namelist()):
         fail("sources jar contains no .java files")
     print(f"OK: {jar} entries={len(names)} protocol={proto} impl={impl} "

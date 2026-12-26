@@ -51,6 +51,12 @@ public final class PlannerRequest {
 
     public Vector3 start() { return start; }
     public Vector3 goal() { return goal; }
+
+    /** Returns a copy of this request with a different goal (same profile/snapshot/grid/budget). */
+    public PlannerRequest withGoal(Vector3 newGoal) {
+        if (newGoal == null) throw new IllegalArgumentException("newGoal required");
+        return new PlannerRequest(start, newGoal, profile, snapshot, grid, algorithm, budget, cancellation, policy, useOctile);
+    }
     public MovementProfile profile() { return profile; }
     public EnvironmentSnapshot snapshot() { return snapshot; }
     public GridSpec grid() { return grid; }

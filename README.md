@@ -28,8 +28,11 @@
 - **已移除**原仓库内的 `mc-adapter/` 与 `fabric-adapter/` 两个含 Minecraft/Fabric 依赖的独立
   子工程及对应 CI workflow；完整快照归档在分支 `archive/mc-fabric-adapters-20261227`。
   审计记录见 `docs/ADAPTER_AUDIT.md`。
-- 与 mc-ai 的标准化接口契约见 `docs/INTEGRATION_CONTRACT.md`（草案 v1.0 rev2，待 mc-ai 评审）。
+- 与 mc-ai 的标准化接口契约见 `docs/INTEGRATION_CONTRACT.md`（v1.0 rev3，已与 mc-ai 互审）。
   mc-ai 直接依赖 GeoPath3D 发布的固定版本 jar，GeoPath3D 不反向依赖 mc-ai 或游戏代码。
+- 0.2.0 已实现契约 §11/§12/§13：`Capabilities`、`GoalSpec`/`GoalResolver`（10 种精确目标）、
+  `PlanOutput`；详见 `docs/STAGE5-ENGINE-APIS.md`。`ProgramCompiler`/`ConditionEvaluator`（§15）
+  与 `InteractionPlanner`（§16）留待阶段 6。
 - Minecraft 相关的方块/碰撞/玩家/实体采集与输入执行全部由 mc-ai 侧适配层实现。
 
 ## 文档

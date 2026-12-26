@@ -20,7 +20,7 @@
 | 最近 Actions | 全部在 `60aebf10fb` 上 success：`fabric-adapter` 51967107424、`benchmark-phase2` 51967107418、`benchmark` 51967107373、`fabric-client-autonav` 51967107370、`fabric-client-selftest` 51967107367（另有 build 等） |
 | 根构建 | 纯 Java 21 + JUnit 6.1.3；`settings.gradle` 只含根工程 |
 | 源码规模 | `src/main/java` 171 个 Java 文件；`src/test/java` 119 个测试文件 |
-| 核心测试 | 本地重跑（移除旧适配子工程后，javac + junit-console，`-Xmx512m`）：**640/640 通过，0 失败**（耗时约 363s） |
+| 核心测试 | 本地重跑（移除旧适配子工程后，javac + junit-console，`-Xmx512m`）：**640/640 通过，0 失败**（耗时约 363s）；新增 `ProtocolVersionTest` 2/2 通过（合计 642） |
 
 ### Phase34 之后实际发生的变化（核对结果）
 
@@ -117,5 +117,9 @@ GoalSpec、移动模式与能力查询、PlanOutput、恢复 Ports、复杂程�
 2. `docs/INTEGRATION_CONTRACT.md` rev3：低层 + 高层接口协议。
 3. `docs/ADAPTER_AUDIT.md`：旧适配审计与归档移除记录。
 4. 归档分支 + `joint/interface-v1` 分支提交（待 mc-ai 评审后合并）。
-5. 下一步（待审查通过）：发布 `0.1.0` 制品（jar + sources.jar + SHA256SUMS + `ProtocolVersion`），
-   再按阶段 5/6 实现 `Capabilities`、`PlanOutput`、`GoalSpec`、程序编译/求值、`InteractionPlanner`。
+5. 制品准备（已完成代码，待审查通过后打 tag 发布）：`ProtocolVersion` 常量（MAJOR=1, MINOR=0,
+   `GeoPath3D-Protocol-Version` 写入 jar MANIFEST）、`withSourcesJar()`、`archivesName=geopath3d`、
+   `tools/check_release_jar.py` 与 `.github/workflows/release.yml`（tag `v*` 触发，产出
+   `geopath3d-0.1.0.jar` + `geopath3d-0.1.0-sources.jar` + `SHA256SUMS` 到 GitHub Release）。
+6. 下一步（待审查通过）：打 `v0.1.0` 发布制品，再按阶段 5/6 实现 `Capabilities`、`PlanOutput`、
+   `GoalSpec`、程序编译/求值、`InteractionPlanner`。

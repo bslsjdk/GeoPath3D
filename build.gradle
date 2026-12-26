@@ -5,9 +5,23 @@ plugins {
 group = 'io.geopath3d'
 version = '0.1.0'
 
+base {
+    archivesName = 'geopath3d'
+}
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21)
+    }
+    withSourcesJar()
+}
+
+tasks.named('jar') {
+    manifest {
+        attributes(
+            'GeoPath3D-Protocol-Version': '1.0',
+            'Implementation-Version': project.version
+        )
     }
 }
 

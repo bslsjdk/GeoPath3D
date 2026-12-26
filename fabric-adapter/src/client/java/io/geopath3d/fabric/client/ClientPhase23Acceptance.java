@@ -125,6 +125,18 @@ public final class ClientPhase23Acceptance extends ClientPhase20Acceptance {
                     sw.getGameRules().get(net.minecraft.world.GameRules.DO_WEATHER_CYCLE).set(false, server);
                     sw.getGameRules().get(net.minecraft.world.GameRules.DO_DAYLIGHT_CYCLE).set(false, server);
                     sw.setTimeOfDay(6000);
+                    // PHASE-34: the recovery observation source (3,900,0.02) also sees natural
+                    // passive mobs / bats in the arena ROI. A wandering mob on the path made the
+                    // dynamic recovery plan fail ("collides ... action=WALK"), and a mob pushing
+                    // the standing player made it fail with PLAYER_STATE_UNSTABLE ("player moved
+                    // during planning") in run 51904938336. Discard ambient mobs at the scenario
+                    // boundary (Phase23 spawns none of its own).
+                    var box = new net.minecraft.util.math.Box(centerX - 14, centerY - 4, centerZ - 14,
+                            centerX + 14, centerY + 8, centerZ + 14);
+                    for (var e : sw.getOtherEntities(null, box)) {
+                        if (e instanceof net.minecraft.entity.mob.MobEntity
+                                || e instanceof net.minecraft.entity.passive.PassiveEntity) e.discard();
+                    }
                 });
             }
             if (scenario == 0) flattenRecoveryRegion(client);

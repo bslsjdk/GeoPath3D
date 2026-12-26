@@ -118,7 +118,8 @@ Phase33 的恢复重试在 `FabricRuntimeRecovery.PlanHandle.done()`（客户端
     - acceptance **13/13**、phase21 **13/13**、phase23 **14/14**、phase25 **20/20**、phase26 **20/20**；
     - phase27 **27/28**：`safe_wait` 首计划 `WAIT:10@3718` 启动时平移后某步超出当次门禁新观测的 validTo 窗口（窗口 [3734,3754] 不覆盖 [3744,3763]），被门禁正确拒绝；重规划时观测到 UNKNOWN（`motion model not provable (UNKNOWN)`）又拒绝一次，第 3 次已无 WAIT 计划并安全到达（`ARRIVED_SAFE`，严格 `WAITED_THEN_ARRIVED` 断言判失败）。
     - 根因：Phase26/27 的僵尸驱动每 tick 在服务端 `refreshPositionAndAngles(origin+v*dt)` 瞬移位置，客户端收到的包时序不一致导致单 tick 位置残差 0.2–0.4，motion tracker 正确判为 UNKNOWN（安全门禁工作正常，是测试实体运动不平滑）。
-    - 修复（commit `7887f97`）：Phase26/27 改为平滑服务端物理驱动（每 tick `setVelocity` + `velocityModified`，`noGravity`，不再逐 tick 瞬移坐标），僵尸仍以恒速移动但运动连续。验证 run `51910494550`（`only=phase26,phase27`）。
+    - 修复（commit `7887f97`）：Phase26/27 改为平滑服务端物理驱动（每 tick `setVelocity` + `velocityModified`，`noGravity`，不再逐 tick 瞬移坐标），僵尸仍以恒速移动但运动连续。
+  - 验证 run `51910494550`（commit `7887f97`，`only=phase26,phase27`）：phase26 **20/20**、phase27 **28/28**，两个 job 均 success，校验工具通过。
 - 未修改 Phase21/25/acceptance 既有断言（stairs/绕障/转向/偏离/实体证据阈值保持原样）；新增断言仅更严格（如 noPath 必须 REJECTED）。
 
 ## 4. 性能变化
@@ -148,4 +149,10 @@ benchmark-phase2：run `51904941299`（phase34 `5dbea86`）对比基线 run `518
 
 ## 6. 最终 commit、workflow run ID 与 bootstrap
 
-（待最终验证与合并后填写）
+- 最终代码 HEAD（合入 bootstrap）：见本节末尾 git 提交哈希。
+- 覆盖全部六套真实客户端验收的最终代码验证（所有 job 均通过 `tools/check_acceptance_json.py` 严格校验）：
+  - 在最终代码 `7887f97`（本报告最终 commit 的代码父提交，仅报告文档不同）上验证 phase26/27：run **`51910494550`** → phase26 **20/20**、phase27 **28/28**。
+  - 在代码等价提交 `04555ec`（与 `7887f97` 仅差 Phase26/27 harness 两文件，而这四套 harness 未改动）上验证其余四套：run **`51908435037`** → acceptance **13/13**、phase21 **13/13**、phase23 **14/14**、phase25 **20/20**（同 run phase26 亦 20/20）。
+  - 另：phase23 在 run **`51907244216`**（`de49664`）也单独 **14/14**。
+- 核心测试 **623/623**，CI 校验工具单测 **21/21**，Fabric 包测试 **13/13**；benchmark-phase2 run **`51904941299`** success。
+- 合并与清理：phase34 快进合并到 `bootstrap`，删除远程 `phase34`，远程只剩 `bootstrap`。

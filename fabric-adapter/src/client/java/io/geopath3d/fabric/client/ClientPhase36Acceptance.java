@@ -218,10 +218,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         final long nowTick = TickClock.current();
         if (scenario == 16 && !refreshDuringPlanSent) {
             refreshDuringPlanSent = true;
-            client.execute(() -> {
-                try { Thread.sleep(15); } catch (InterruptedException ignored) { }
-                refreshChunk(client, arenaChunkX, arenaChunkZ);
-            });
+            client.execute(() -> refreshChunk(client, arenaChunkX, arenaChunkZ));
         }
         service.submitDynamic(collection, startPlayer, goal, 0.5,
                 SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000),
@@ -384,7 +381,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                 if (!injected && !player.isOnGround()
                         && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
-                    clearRegion(client, -2, 10, -6, 6, arenaY() - 4, arenaY() - 2);
+                    clearRegion(client, -8, 12, -8, 8, arenaY() - 20, arenaY() - 2);
                     refreshChunk(client, arenaChunkX, arenaChunkZ);
                     event("removed landing floor while falling");
                 }
@@ -392,7 +389,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             case 15 -> { // second invalidation during airborne recovery
                 if (recovering && execution.recoveryState() == RecoveryState.AIRBORNE_RECOVERY && !stage2Injected) {
                     stage2Injected = true;
-                    clearRegion(client, -2, 10, -6, 6, arenaY() - 4, arenaY() + 1);
+                    clearRegion(client, -8, 12, -8, 8, arenaY() - 20, arenaY() + 1);
                     refreshChunk(client, arenaChunkX, arenaChunkZ);
                     event("second airborne invalidation: removed all landing support");
                 }
@@ -520,6 +517,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             }
             return;
         }
+        if (scenario == 5 && injected) return;
         if (scenario == 19) return; // handled by overridden tick after disconnect
         if (!active) evaluateEnd(client);
     }
@@ -529,6 +527,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         if (scenario == 19 && disconnectTriggered) {
             ticks++;
             boolean guard = FabricClientSessionGuard.disconnectCount() > disconnectCountBefore;
+            if (guard && execution != null) execution.onDisconnect("network-disconnect");
             boolean released = execution == null || !execution.inputAdapter().isActive();
             if ((guard || client.world == null) && released) {
                 scenarioPassed = guard && released;

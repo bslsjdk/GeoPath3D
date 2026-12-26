@@ -49,7 +49,9 @@ public final class GeoPath3D {
                     MovementMode.JUMP, MovementMode.FALL, MovementMode.WAIT,
                     MovementMode.STOP, MovementMode.LOOK_AT),
             EnumSet.allOf(ActionKind.class),
-            Set.of("PATH", "TIMED_ACTION_PATH", "SIPP_ACTION_PATH", "GOAL_RESOLUTION"),
+            Set.of("PATH", "TIMED_ACTION_PATH", "SIPP_ACTION_PATH", "GOAL_RESOLUTION",
+                    "PROGRAM_COMPILE", "INTERACTION_PLACE", "INTERACTION_BREAK",
+                    "INTERACTION_CONTAINER", "INTERACTION_ENTITY"),
             new Capabilities.Limits(20000, 200, 600, 0.003, 16, 10000, 4096, 1_000_000L, 1024, 4.5, 1.62),
             "ground_per_tick_discrete (WALK/STEP_UP/STEP_DOWN/JUMP/FALL/LAND/WAIT); SPRINT/SNEAK/SWIM/CLIMB unsupported",
             "constant_velocity/bounded_acceleration/UNKNOWN with error inflation; expired=UNKNOWN",
@@ -102,8 +104,15 @@ public final class GeoPath3D {
                                  RegionVersion regionVersion, TimedPath timedPath, long validUntilTick) {
         if (request == null || spec == null || ctx == null)
             throw new IllegalArgumentException("request, spec and context required");
-        GoalResolution resolution = resolveGoal(spec, ctx);
         long planId = planIds.incrementAndGet();
+        if (ctx.snapshot().revision() != request.snapshot().revision()) {
+            return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, PlanStatus.STALE, null,
+                    List.of(), null, null, null, List.of(), null, request.snapshot().revision(),
+                    regionVersion, -1L, null,
+                    List.of("goal context snapshot revision " + ctx.snapshot().revision()
+                            + " does not match request snapshot revision " + request.snapshot().revision()));
+        }
+        GoalResolution resolution = resolveGoal(spec, ctx);
         if (!resolution.resolved()) {
             PlanStatus status = switch (resolution.status()) {
                 case UNREACHABLE -> PlanStatus.UNREACHABLE;
@@ -176,6 +185,15 @@ public final class GeoPath3D {
                     "reliable=" + regionVersion.reliable() + " chunks=" + regionVersion.chunkCount()
                             + " envVersion=" + regionVersion.environmentVersion(),
                     regionVersion.reliable()));
+            if (!regionVersion.reliable() && status == PlanStatus.SUCCESS) {
+                status = PlanStatus.STALE;
+                diagnostics.add("regionVersion is not reliable (conservative STALE)");
+            }
+        }
+        if (timedPath != null && path != null && timedPath.path().environmentRevision() != path.environmentRevision()) {
+            status = PlanStatus.STALE;
+            diagnostics.add("timedPath environmentRevision " + timedPath.path().environmentRevision()
+                    + " does not match path environmentRevision " + path.environmentRevision());
         }
         return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, path, actions, timedPath,
                 trajectory, null, preconditions, expected, envVersion, regionVersion, until, null, diagnostics);
@@ -187,16 +205,20 @@ public final class GeoPath3D {
         PlanStatus status = mapStatus(result.status());
         List<String> diagnostics = new ArrayList<>(result.diagnostics());
         if (timedPath != null && result.path() != null
-                && timedPath.path().environmentRevision() != result.path().environmentRevision()) {
+                && (timedPath.path().environmentRevision() != result.path().environmentRevision()
+                || !timedPath.path().waypoints().equals(result.path().waypoints()))) {
             status = PlanStatus.STALE;
-            diagnostics.add("timedPath environmentRevision " + timedPath.path().environmentRevision()
-                    + " does not match path environmentRevision " + result.path().environmentRevision());
+            diagnostics.add("timedPath path does not match the planned path (revision or waypoints differ)");
         }
         if (regionVersion != null && result.path() != null
                 && regionVersion.environmentVersion() != result.path().environmentRevision()) {
             status = PlanStatus.STALE;
             diagnostics.add("regionVersion environmentVersion " + regionVersion.environmentVersion()
                     + " does not match path environmentRevision " + result.path().environmentRevision());
+        }
+        if (regionVersion != null && !regionVersion.reliable()) {
+            status = PlanStatus.STALE;
+            diagnostics.add("regionVersion is not reliable (conservative STALE)");
         }
         List<PlanOutput.Precondition> preconditions = new ArrayList<>();
         if (goal != null) preconditions.add(new PlanOutput.Precondition("goal_resolved",

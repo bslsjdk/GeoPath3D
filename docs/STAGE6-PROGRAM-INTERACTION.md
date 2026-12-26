@@ -3,7 +3,7 @@
 日期：2026-12-27
 仓库：`bslsjdk/GeoPath3D`（`bootstrap`）
 协议版本：`1.0`（契约 rev3，无协议变更）
-制品版本：`0.3.0`（`geopath3d-0.3.0.jar` + `geopath3d-0.3.0-sources.jar` + `SHA256SUMS`）
+制品版本：`0.3.1`（`geopath3d-0.3.1.jar` + `geopath3d-0.3.1-sources.jar` + `SHA256SUMS`；0.3.0 后的门禁加固补丁）
 
 ## 1. `PlanOutput` 执行门禁字段（契约 §13 补齐）
 
@@ -25,6 +25,11 @@
   失败按原因映射 `CANCELLED` / `BUDGET_EXCEEDED` / `NO_PATH`；
 - `preconditions` 增加 `timed_path`（含 planStartTick/arrivalTick/dynamicRevision）与 `region_version`
   （reliable/chunks/envVersion）；
+- 门禁加固（0.3.1）：`regionVersion.reliable() == false` → `STALE`（静态与时序结果两条路径都拒绝）；
+  `timedPath` 路径 revision 或 waypoints 与规划路径不一致 → `STALE`；带 `GoalSpec` 重载中
+  `ctx.snapshot().revision() != request.snapshot().revision()` → `STALE`；
+- `Capabilities.supportedPlanKinds` 增加 `PROGRAM_COMPILE`、`INTERACTION_PLACE`、`INTERACTION_BREAK`、
+  `INTERACTION_CONTAINER`、`INTERACTION_ENTITY`；
 - `actions`/`trajectory` 从路径段动作提取；`expectedMotionState` 取路径终点、零速度、onGround=true、
   朝向取 `resolvedGoal.yawDegrees()`（无则 NaN）。
 

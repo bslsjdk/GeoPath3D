@@ -128,6 +128,11 @@ class CapabilitiesPlanOutputTest {
         assertNotNull(caps.motionModel());
         assertNotNull(caps.dynamicEntityModel());
         assertFalse(caps.worldStateRequirements().isEmpty());
+        assertTrue(caps.supportedPlanKinds().contains("PROGRAM_COMPILE"));
+        assertTrue(caps.supportedPlanKinds().contains("INTERACTION_PLACE"));
+        assertTrue(caps.supportedPlanKinds().contains("INTERACTION_BREAK"));
+        assertTrue(caps.supportedPlanKinds().contains("INTERACTION_CONTAINER"));
+        assertTrue(caps.supportedPlanKinds().contains("INTERACTION_ENTITY"));
     }
 
     @Test
@@ -231,7 +236,7 @@ class CapabilitiesPlanOutputTest {
         PlanOutput staleTimed = api.planOutput(req7, 2L, null, timed8, -1L);
         assertEquals(PlanStatus.STALE, staleTimed.status());
         assertFalse(staleTimed.executable());
-        assertTrue(staleTimed.diagnostics().stream().anyMatch(d -> d.contains("timedPath environmentRevision 8")));
+        assertTrue(staleTimed.diagnostics().stream().anyMatch(d -> d.contains("timedPath path does not match")));
     }
 
     @Test
@@ -265,6 +270,43 @@ class CapabilitiesPlanOutputTest {
         assertEquals(PlanStatus.INTERNAL_ERROR, invalidOut.status());
         assertFalse(invalidOut.executable());
         assertThrows(IllegalArgumentException.class, () -> api.planOutput((TemporalActionPlanner.Result) null, 1L, null, -1L));
+    }
+
+    @Test
+    void planOutputRefusesUnreliableRegionAndMismatchedContextOrTimedPath() {
+        GeoPath3D api = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);
+        EnvironmentSnapshot env = flat(7, 8);
+        PlannerRequest req = request(api, env, new Vector3(0, 0, 0), new Vector3(2, 0, 0));
+        Path fixture = actionPath(7, new Vector3(0, 0, 0), new Vector3(2, 0, 0));
+        TimedPath timed = TimedPath.of(fixture, 100L, 101L, 0L);
+
+        RegionVersion unreliable = region(7, false, 0, new Vector3(0, 0, 0), new Vector3(2, 0, 0));
+        PlanOutput stale = api.planOutput(req, 1L, unreliable, timed, -1L);
+        assertEquals(PlanStatus.STALE, stale.status());
+        assertFalse(stale.executable());
+        assertTrue(stale.diagnostics().stream().anyMatch(d -> d.contains("not reliable")));
+
+        TemporalActionPlanner.Result temporalOk = new TemporalActionPlanner.Result(fixture, 101L, true, null, null, timed);
+        PlanOutput staleTemporal = api.planOutput(temporalOk, 2L, unreliable, -1L);
+        assertEquals(PlanStatus.STALE, staleTemporal.status());
+        assertFalse(staleTemporal.executable());
+
+        // timedPath with a different path (same revision) is refused
+        Path other = actionPath(7, new Vector3(0, 0, 0), new Vector3(3, 0, 0));
+        TimedPath otherTimed = TimedPath.of(other, 100L, 101L, 0L);
+        PlanOutput mismatch = api.planOutput(req, 3L, null, otherTimed, -1L);
+        assertEquals(PlanStatus.STALE, mismatch.status());
+        assertFalse(mismatch.executable());
+        assertTrue(mismatch.diagnostics().stream().anyMatch(d -> d.contains("waypoints differ")));
+
+        // goal context snapshot revision must match the request snapshot
+        EnvironmentSnapshot env8 = flat(8, 8);
+        GoalContext ctx8 = new GoalContext(env8, player(0, 0, 0), 0f, 12L, Map.of(),
+                MinecraftPlayerProfiles.standing(), 4.5, 1.62);
+        PlanOutput ctxMismatch = api.planOutput(req, new GoalSpec.WorldPosition(new Vector3(1, 0, 0)),
+                ctx8, 4L, null, null, -1L);
+        assertEquals(PlanStatus.STALE, ctxMismatch.status());
+        assertTrue(ctxMismatch.diagnostics().stream().anyMatch(d -> d.contains("does not match request snapshot revision")));
     }
 
     @Test

@@ -77,6 +77,19 @@ public final class FabricEntityObservationSource {
     private int failureCount;
     private String lastFailure = "";
     private long observationCount;
+    /**
+     * PHASE-35: one observation per client tick. The plan submit, the start gate, the running
+     * execution and the acceptance harness can all observe in the same tick; re-reading the
+     * world after the integrated server ticked once more produced a same-tick duplicate with
+     * a different position, which the motion tracker correctly flagged UNKNOWN and which made
+     * the start gate reject a plan whose shifted schedule was then beyond the 20-tick UNKNOWN
+     * horizon. Repeating the same tick + ROI now returns the observation already taken for
+     * that tick, so the tracker sees a consistent tick-indexed stream.
+     */
+    private long cachedTick = Long.MIN_VALUE;
+    private String cachedDimension;
+    private io.geopath3d.geometry.AABB cachedRoi;
+    private ObservationResult cachedResult;
 
     public FabricEntityObservationSource(int minHistoryTicks, int horizonTicks, double maxErrorPerTick) {
         this(minHistoryTicks, horizonTicks, maxErrorPerTick, EntityMotionTrackerConfig.defaults(minHistoryTicks, maxErrorPerTick));
@@ -126,6 +139,11 @@ public final class FabricEntityObservationSource {
                 dimensionIds.clear();
             }
             lastDimension = dim;
+            if (nowTick == cachedTick && dim.equals(cachedDimension)
+                    && regionOfInterest.equals(cachedRoi) && cachedResult != null) {
+                lastResult = cachedResult;
+                return cachedResult;
+            }
             List<EntityObservation> out = new ArrayList<>();
             presentIds.clear();
             presentLongIds.clear();
@@ -162,15 +180,24 @@ public final class FabricEntityObservationSource {
             tracker.retainOnly(keep);
             if (out.isEmpty()) {
                 lastResult = ObservationResult.noEntities(nowTick, lastRevision());
+                cache(nowTick, dim, regionOfInterest, lastResult);
                 return lastResult;
             }
             lastResult = ObservationResult.withEntities(out, nowTick, lastRevision());
+            cache(nowTick, dim, regionOfInterest, lastResult);
             return lastResult;
         } catch (RuntimeException ex) {
             failureCount++;
             lastFailure = ex.getClass().getSimpleName() + ": " + ex.getMessage();
             return fail(lastFailure);
         }
+    }
+
+    private void cache(long tick, String dim, io.geopath3d.geometry.AABB roi, ObservationResult result) {
+        cachedTick = tick;
+        cachedDimension = dim;
+        cachedRoi = roi;
+        cachedResult = result;
     }
 
     private ObservationResult fail(String reason) {

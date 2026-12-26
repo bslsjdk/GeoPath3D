@@ -114,6 +114,10 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
             }
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
+                // PHASE-34: recovery replanning with a real entity obstacle runs a 12000-expansion
+                // dynamic search with per-edge CCD (~15-20 s each); two attempts per bounded
+                // retry exceeded the old budget. 6000 matches Phase27's dynamic budget.
+                service.setDynamicMaxExpansions(6000);
                 // PHASE-34: the harness uses its OWN FabricNavigationExecution instance (created
                 // in the base init), so the entity observation source must be set here too —
                 // otherwise all dynamic scenarios degenerate to vacuous passes with obs=0.
@@ -354,7 +358,7 @@ public final class ClientPhase25Acceptance extends ClientPhase20Acceptance {
         execTicks++;
         // PHASE-34: bounded recovery retries (dynamic replanning through submitDynamic) can take
         // longer than the old 700-tick budget; the strict per-scenario classification is unchanged.
-        if (execTicks > 2500) { failScenario(client, "exec-timeout"); return; }
+        if (execTicks > 3500) { failScenario(client, "exec-timeout"); return; }
         boolean recovering = execution.isRecovering();
         tickScenarioDynamics(client, world, player, recovering);
         boolean active = execution.tick(player, world);

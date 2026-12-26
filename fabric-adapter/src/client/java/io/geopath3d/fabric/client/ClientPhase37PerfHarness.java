@@ -151,7 +151,7 @@ public final class ClientPhase37PerfHarness {
         executions = 0; injected = false; heapPeak = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
         gcCountStart = gcCount(); gcTimeStart = gcTime();
         phase = 0; rep = 0; quietTicks = 0; quietVersion = -1; observeTicks = 0;
-        if (source == null) {
+        if (service == null) {
             source = new FabricWorldStateSource(client.world);
             service = new FabricNavigationService();
             execution = new FabricNavigationExecution();
@@ -160,6 +160,7 @@ public final class ClientPhase37PerfHarness {
             execution.setEntityObservationSource(obs);
             service.setEntityObservationSource(obs);
         }
+        if (service != null) service.setDynamicMaxExpansions(scenario == 3 ? 30000 : 12000);
         if (scenario == 1 || scenario == 2 || scenario == 3 || scenario == 4 || scenario == 5
                 || scenario == 6 || scenario == 7 || scenario == 8 || scenario == 9 || scenario == 10) {
             // execution is created so "mod loaded, not navigating" includes allocation but no tick work

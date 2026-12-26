@@ -268,10 +268,10 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                     z.setVelocity(Vec3d.ZERO);
                     continue;
                 }
-                long now = z.getWorld().getTime();
-                double dt = now - t0;
-                z.refreshPositionAndAngles(origin[0] + vel[0] * dt, origin[2], origin[1] + vel[1] * dt,
-                        z.getYaw(), 0f);
+                // PHASE-34: same smooth server-physics drive as Phase27 (no per-tick position
+                // teleport): the velocity is set every server tick before the entity tick, so
+                // the zombie moves at the configured constant velocity without packet-timing
+                // position jumps that the motion tracker would correctly classify UNKNOWN.
                 z.setVelocity(new Vec3d(vel[0], 0, vel[1]));
                 z.velocityModified = true;
             }

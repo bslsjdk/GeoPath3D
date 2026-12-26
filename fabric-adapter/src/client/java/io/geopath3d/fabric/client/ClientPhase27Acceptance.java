@@ -311,11 +311,14 @@ public final class ClientPhase27Acceptance extends ClientPhase20Acceptance {
                     z.setVelocity(Vec3d.ZERO);
                     continue;
                 }
-                long now = z.getWorld().getTime();
-                double dt = now - t0;
-                double nx = origin[0] + vel[0] * dt;
-                double nz = origin[1] + vel[1] * dt;
-                z.refreshPositionAndAngles(nx, origin[2], nz, z.getYaw(), 0f);
+                // PHASE-34: drive the zombie through the server's own entity physics (velocity
+                // set every server tick, noGravity) instead of a per-tick position teleport.
+                // Teleporting every tick produced packet-timing position jumps on the client
+                // (observed residual 0.2-0.4 in one tick) that the motion tracker correctly
+                // classified UNKNOWN, which intermittently broke safe_wait (run 51908435037:
+                // "motion model not provable (UNKNOWN)" at the start gate). The velocity is
+                // reset every tick before the entity tick, so the zombie still moves at the
+                // configured constant velocity, but smoothly.
                 z.setVelocity(new Vec3d(vel[0], 0, vel[1]));
                 z.velocityModified = true;
             }

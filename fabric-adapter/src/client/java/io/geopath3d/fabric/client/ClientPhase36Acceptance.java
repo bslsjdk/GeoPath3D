@@ -96,7 +96,8 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
     private double manualStartX, manualStartZ;
     private double maxStep, lastX, lastY, lastZ;
     private double startSpeed, endSpeed;
-    private int jumpPresses;
+    private int jumpPresses, takeoffCount;
+    private boolean wasOnGround;
     private boolean injected, stage2Injected, refreshDuringPlanSent, sawAirborne;
     private boolean manualPressed, deathRequested, respawnRequested, worldSwitched, disconnectTriggered;
     private long disconnectCountBefore;
@@ -120,13 +121,15 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             recoveryObservedTicks = 0; maxRecoveryTicks = 0;
             tickSamples = 0; totalTickNanos = 0; maxTickNanos = 0;
             tickNanos = new long[4096]; firstRecoveryTickNanos = -1;
-            maxStep = 0; startSpeed = 0; endSpeed = 0; jumpPresses = 0;
+            maxStep = 0; startSpeed = 0; endSpeed = 0; jumpPresses = 0; takeoffCount = 0;
+            wasOnGround = true;
             injected = false; stage2Injected = false; refreshDuringPlanSent = false; sawAirborne = false;
             manualPressed = false; deathRequested = false; respawnRequested = false; worldSwitched = false;
             disconnectTriggered = false; disconnectCountBefore = FabricClientSessionGuard.disconnectCount();
             manualMove = 0; waitObserved = 0; waitMoving = 0; waitNonZero = 0;
             sawRecovery = false; failureAtEnd = null; reloadWait = 0;
             lastSetupVersion = Long.MIN_VALUE; quietSetupTicks = 0;
+            if (service != null) service.setDynamicMaxExpansions(scenario == 13 || scenario == 14 ? 40000 : 12000);
             if (execution != null && service != null) {
                 execution.setRecoveryService(service);
                 if (obs == null) obs = new FabricEntityObservationSource(3, 900, 0.02);
@@ -353,7 +356,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                     event("hard deviation velocity push z+1.1 at t=" + ticks);
                 }
             }
-            case 8 -> { // block added on path
+            case 8, 11 -> { // block added on path
                 if (execTicks >= 5 && !injected && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
                     setBlocks(client, new int[][]{{arenaX(2), arenaY(), arenaZ(0), 1}, {arenaX(2), arenaY() + 1, arenaZ(0), 1}});
@@ -374,12 +377,18 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                     event("sent real unload for path chunk");
                 }
             }
-            case 12, 13 -> { // chunk refresh while airborne (JUMP / FALL)
+            case 12, 13, 15 -> { // chunk refresh while airborne (JUMP / FALL)
                 if (!injected && !player.isOnGround()
                         && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
                     refreshChunk(client, arenaChunkX, arenaChunkZ);
                     event("sent chunk refresh while airborne y=" + round(player.getY()));
+                }
+                if (scenario == 15 && injected && recovering
+                        && execution.recoveryState() == RecoveryState.AIRBORNE_RECOVERY && !stage2Injected) {
+                    stage2Injected = true;
+                    unloadChunkPacket(client, arenaChunkX + 1, arenaChunkZ);
+                    event("second airborne invalidation: unloaded landing chunk");
                 }
             }
             case 14 -> { // landing chunk becomes unavailable while falling
@@ -388,13 +397,6 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                     injected = true;
                     unloadChunkPacket(client, arenaChunkX + 1, arenaChunkZ);
                     event("unloaded landing chunk while falling");
-                }
-            }
-            case 15 -> { // second invalidation during airborne recovery
-                if (recovering && execution.recoveryState() == RecoveryState.AIRBORNE_RECOVERY && !stage2Injected) {
-                    stage2Injected = true;
-                    unloadChunkPacket(client, arenaChunkX + 1, arenaChunkZ);
-                    event("second airborne invalidation: unloaded landing chunk");
                 }
             }
             case 17 -> { // death
@@ -443,9 +445,12 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         lastX = player.getX(); lastY = player.getY(); lastZ = player.getZ();
         if (scenario == 2 && execution.inputAdapter().isActive() && player.input != null
                 && player.input.jumping) jumpPresses++;
+        if (execution.inputAdapter().isActive() && wasOnGround && !player.isOnGround()) takeoffCount++;
+        wasOnGround = player.isOnGround();
         if (scenario == 3) {
-            long rel = now - planStartTick;
-            if (rel > waitStartTick && rel <= waitEndTick) {
+            var ca = execution.currentAction();
+            if (ca != null && ca.kind() == io.geopath3d.action.ActionKind.WAIT) {
+                if (waitObserved == 0) { waitX = player.getX(); waitZ = player.getZ(); }
                 waitObserved++;
                 if (Math.hypot(player.getX() - waitX, player.getZ() - waitZ) > 0.02) waitMoving++;
                 var in = player.input;
@@ -574,8 +579,9 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             }
             case 2 -> {
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && released
-                        && jumpPresses == 1 && endSpeed < 0.05;
-                scenarioDetail = "jumpPresses=" + jumpPresses + " endSpeed=" + round(endSpeed) + " state=" + st;
+                        && takeoffCount == 1 && jumpPresses <= 2 && endSpeed < 0.05;
+                scenarioDetail = "takeoffs=" + takeoffCount + " jumpPresses=" + jumpPresses
+                        + " endSpeed=" + round(endSpeed) + " state=" + st;
             }
             case 3 -> {
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && released

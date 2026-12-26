@@ -136,18 +136,18 @@ FabricNavigationService.submitDynamic
 
 **A* 的 `waitSafe` 同样重复膨胀，但本次保留（保守）。** 去掉 A* `waitSafe` 的二次膨胀后，A* 会生成更长的初始 WAIT；真实客户端 Phase-26 的 start gate 在新观测为 UNKNOWN（20 tick 有效期）时正确地拒绝这种平移后的时间表：`crossing_path`、`entity_leaves_path` 报 `start-rejected`，phase26 18/20（其余五套通过）。因此 `TemporalActionPlanner`/`CompactTemporalActionPlanner.waitSafe` 保持原样，只修 SIPP；这是"保守但正确"与"更优但会改变计划形状"之间的取舍，已在此记录。
 
-**Phase-26 start-gate 抖动（真实客户端测试稳定性修复，非规划器改动）。** 回退 A* `waitSafe` 后，phase26 仍间歇性 `start-rejected`（run 51923569114：19/20，`different_departure_time`；run 51924852003：17/20，`crossing_path`/`entity_leaves_path`/`different_departure_time`），detail 为 `shifted schedule unsafe: step WALK ... prediction expired and bounds unknown` 或 `motion model not provable (UNKNOWN)`。加入诊断后拿到真实原因：**`same-tick duplicate contradicts the previous sample`**。
+**Phase-26/27 start-gate 抖动（真实客户端测试稳定性修复，非规划器改动）。** 回退 A* `waitSafe` 后，phase26 仍间歇性 `start-rejected`（run 51923569114：19/20；run 51924852003：17/20），detail 为 `shifted schedule unsafe: step WALK ... prediction expired and bounds unknown` 或 `motion model not provable (UNKNOWN)`。诊断事件给出真实原因：fresh 观测被 `EntityMotionTracker` 判为 UNKNOWN（`prediction expired and bounds unknown` 即该观测只有 20 tick 有效期），而计划开头的 WAIT 让首个 WALK 超过这 20 tick，start gate 按安全契约正确拒绝；原重试循环每 ~2 tick 重规划一次，6 次在历史重建前耗尽。
 
-根因链：Phase35 让规划显著变快，计划可能在同一客户端 tick 内完成；`submitDynamic` 的观测与 start gate 的 fresh 观测因此可能落在同一个 `TickClock` tick。若集成服务端在这两次调用之间推进了一 tick，观测源会读到不同的实体位置；`EntityMotionTracker` 对同一 tick 的两次矛盾样本正确地判 UNKNOWN 并清空历史（有效期只有 20 tick）。计划开头的 WAIT 让首个 WALK 超过这 20 tick，start gate 按安全契约正确拒绝；原重试循环每 ~2 tick 重规划一次，6 次在历史重建前耗尽。
+根因与规划器无关：Phase34 的僵尸由客户端 tick 的 `server.execute(...)` 驱动，与服务端实体 tick 竞态；客户端看到的速度包与位置增量不一致，tracker 持续 UNKNOWN（Phase27 诊断：`position residual 0.196 > bound 0.14`）。Phase35 让规划变快后，plan/gate 更早落在这种窗口里。
 
-修复（均为 harness/观测源层，start gate、规划器、UNKNOWN 语义、重试上限、场景断言均未改）：
-- `FabricEntityObservationSource` 改为每个客户端 tick 对**所有相关实体**只记录一次（每个实体一个 tracker 样本），各调用方按自己的 ROI 过滤该 tick 的快照（`4f6b8fd` 先做同 `(tick,dimension,ROI)` 去重，`05b508b` 进一步改为 per-tick 全量快照，因为 Phase27 的 collect/plan/gate ROI 略有差异，仅按 ROI 去重仍会重复观测）；
-- Phase26 harness 在等待规划/重试期间每 tick 向观测源喂样本，避免多 tick 间隔（`8090f6b`）；
+修复（`c7f2ff8`、`8090f6b`、`2dffef2`，均为 harness 层；start gate、规划器、UNKNOWN 语义、重试上限、场景断言均未改）：
 - Phase26 僵尸改为在服务端 `START_WORLD_TICK` 固定相位驱动（`c7f2ff8`），消除 client tick `server.execute` 与服务端实体 tick 的竞态；
-- start-rejected 后等待 8 tick 再继续有界重试（`2dffef2`）；
+- Phase26 harness 在等待规划/重试期间每 tick 向观测源喂样本（`8090f6b`），并在 start-rejected 后等 8 tick 再继续有界重试（`2dffef2`）；诊断事件记录 gate 观测的 model/reason；
 - AutoNav acceptance 的 STALE 重试在 `beginCollect` 重新捕获当前 `startPlayer`（`c7f2ff8`）；此前重试仍用旧起点，会反复触发同一 `player moved during planning` 门禁（run 51924852003 detour_wall 12/13）。
 
-证据：run 51927255717（`8090f6b`）phase26 **20/20**；`4f6b8fd`（run 51928129040）acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase26 20/20，但 phase27 24/28（4 个 WAIT 场景 start-rejected，ROI 不同导致同 tick 重复观测）；`05b508b` 改为 per-tick 全量实体快照后 phase27 25/28（仍为 start-rejected：safe_wait/wait_node_execution 的 gate 观测 UNKNOWN，different_departure_time 平移后真实碰撞）。随后给 Phase27 加上与 Phase26 相同的"等待期间每 tick 喂观测 + start-rejected 后等 8 tick 再有界重试"（`e455314`），run 51930500648 仍为 21/28；gate 诊断给出真实原因：`position residual 0.196 > bound 0.14 (position inconsistent with velocity)`。Phase27 的僵尸仍由客户端 tick 的 `server.execute` 驱动，与服务端实体 tick 竞态，客户端看到的速度包与位置增量不一致 → tracker 持续 UNKNOWN。改为与 Phase26 相同的服务端 `START_WORLD_TICK` 固定相位驱动（`ec18638`）。
+尝试过但**已回退**：让 `FabricEntityObservationSource` 每 tick 只记录一次（同 `(tick,ROI)` 去重或 per-tick 全量实体快照）并把 Phase27 harness 也改成同样的驱动/等待逻辑。它们在本地逻辑上合理，但真实客户端把 phase27 从 28/28（`a4744f3`、`8090f6b`）退化为 21–25/28（tracker 在 gate 处仍出现 residual/UNKNOWN），且改动扩大到了所有套件的观测流。最终保留 `a4744f3` 的观测源与 Phase27 harness，只保留 Phase26/AutoNav 的上述修复。
+
+证据：run 51927255717（`8090f6b`）phase26 **20/20**；run 51925963481（`c7f2ff8`）acceptance **13/13**；`a4744f3`（run 51923569114）phase27 **28/28**、phase25 **20/20**、phase23 **14/14**、phase21 **13/13**。最终提交 `a976862`（= `8090f6b` 源码 + 报告）的六套结果见第 9 节。
 
 修复后：
 
@@ -251,10 +251,12 @@ FabricNavigationService.submitDynamic
 | build（phase35，`2dffef2`，全量核心 + 校验工具） | 51924849094 | success |
 | build（`a4744f3`，全量核心） | 51923566326 | success |
 | build（`2b79573`，全量核心） | 51921596813 | success |
-| fabric-client-autonav（六套，`4f6b8fd`） | 51928129040 | failure（phase27 24/28；其余五套通过） |
-| fabric-client-autonav（phase27 only，`05b508b`） | 51929454369 | failure（phase27 25/28） |
-| fabric-client-autonav（phase27 only，`e455314`） | 51930500648 | failure（phase27 21/28） |
-| fabric-client-autonav（phase27 only，`ec18638`） | 51931913285 | 见第 9 节 |
+| fabric-client-autonav（六套，`4f6b8fd`） | 51928129040 | failure（phase27 24/28；其余五套通过；已回退该观测源改动） |
+| fabric-client-autonav（phase27 only，`05b508b`） | 51929454369 | failure（phase27 25/28；已回退） |
+| fabric-client-autonav（phase27 only，`e455314`） | 51930500648 | failure（phase27 21/28；已回退） |
+| fabric-client-autonav（phase27 only，`ec18638`） | 51931913285 | failure（phase27 24/28；已回退） |
+| fabric-client-autonav（六套，`a976862`） | 51932975609 | 见第 9 节 |
+| build（`a976862`，全量核心 + 校验工具） | 51932972984 | 见第 9 节 |
 | fabric-client-autonav（phase26 only，`8090f6b`） | 51927255717 | success（phase26 20/20） |
 | fabric-client-autonav（acceptance+phase26，`c7f2ff8`） | 51925963481 | acceptance 13/13；phase26 17/20 |
 | fabric-client-autonav（acceptance+phase26，`2dffef2`） | 51924852003 | acceptance 12/13；phase26 17/20 |

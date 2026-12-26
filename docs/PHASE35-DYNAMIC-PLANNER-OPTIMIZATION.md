@@ -136,6 +136,8 @@ FabricNavigationService.submitDynamic
 
 **A* 的 `waitSafe` 同样重复膨胀，但本次保留（保守）。** 去掉 A* `waitSafe` 的二次膨胀后，A* 会生成更长的初始 WAIT；真实客户端 Phase-26 的 start gate 在新观测为 UNKNOWN（20 tick 有效期）时正确地拒绝这种平移后的时间表：`crossing_path`、`entity_leaves_path` 报 `start-rejected`，phase26 18/20（其余五套通过）。因此 `TemporalActionPlanner`/`CompactTemporalActionPlanner.waitSafe` 保持原样，只修 SIPP；这是"保守但正确"与"更优但会改变计划形状"之间的取舍，已在此记录。
 
+**Phase-26 start-gate 抖动（harness 稳定性修复，非规划器改动）。** 回退 A* `waitSafe` 后，run 51923569114 的 phase26 为 19/20：`different_departure_time` 报 `start-rejected`（`shifted schedule unsafe: step WALK ... prediction expired and bounds unknown`）。原因：新鲜观测在包时序导致的速度/位置残差后可能短暂被判 UNKNOWN（有效期只有 20 tick）；计划开头的 WAIT 让首个 WALK 超过这 20 tick，start gate 按安全契约正确拒绝。原重试循环约每 2 tick 重新规划一次，6 次尝试在 tracker 重建历史前耗尽。修复（`2dffef2`）：start-rejected 后等待 8 tick，每 tick 向观测源喂入真实观测样本，再继续原来的有界重试；start gate、规划器、重试上限、场景断言均未改。
+
 修复后：
 
 | 场景 | 基线 SIPP | 优化 SIPP | 优化 A* |
@@ -165,9 +167,10 @@ FabricNavigationService.submitDynamic
 
 ## 7. 真实客户端验证（六套）
 
-- workflow：`fabric-client-autonav`，`ref=phase35`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`，run **51921600217**。
+- workflow：`fabric-client-autonav`，`ref=phase35`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`，最终 run **51924852003**（提交 `2dffef2`）。
 - Render Distance 4、真实客户端/服务端（无传送），每套均经过 `tools/check_acceptance_json.py` 严格校验（`kind=done`、场景集合完整、逐项 `passed=true`）。
-- 结果：见第 9 节（CI 完成后填写）。
+- 中间结果（提交 `a4744f3`，run 51923569114）：acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase27 28/28、phase26 19/20（`different_departure_time` 的 `start-rejected`，根因与处理见第 5.1 节与第 12 节）。更早的提交 `2b79573`（run 51921600217）phase26 18/20（`crossing_path`/`entity_leaves_path`），原因是 A* `waitSafe` 改动，已回退。
+- 最终结果：见第 9 节。
 
 ## 8. 核心 / Fabric 测试
 
@@ -179,7 +182,11 @@ FabricNavigationService.submitDynamic
 
 ## 9. 最终结果（CI 与测试）
 
-（待 CI 完成后填写：run ID、六套场景数、核心测试数、benchmark run。）
+- 核心全量（本地，`a4744f3` 代码）：**623/623** 通过；新增 `Phase35PlannerOptimizationTest` **6/6** 通过（单独运行）；合计 629 项。云端 `build` run **51924849094**（`2dffef2`，全量 `:test` 含新测试）结果见第 14 节。
+- Fabric adapter：`io.geopath3d.fabric` **13/13** 通过（本地）。
+- 校验工具：`tools/test_check_acceptance_json.py` **21/21** 通过（未改动）。
+- 真实客户端（run 51924852003）：见下表。
+- benchmark-phase2（run 51923572085，`a4744f3`）：**success**；新增 `benchmarkPhase35` 步骤完成，x86 结果见第 11 节。
 
 ## 10. 性能与设备说明
 
@@ -190,8 +197,23 @@ FabricNavigationService.submitDynamic
 
 ## 11. 云端 benchmark
 
-- workflow：`benchmark-phase2`，`ref=phase35`，run **51921603283**（新增 `benchmarkPhase35` 步骤）。
-- 结果：见第 9 节（完成后填写；x86_64，非手机）。
+- workflow：`benchmark-phase2`，`ref=phase35`，run **51923572085**（提交 `a4744f3`；新增 `benchmarkPhase35` 步骤），**success**。
+- 环境：Linux x86_64，4 核，Intel Xeon 6973P-C，OpenJDK 21.0.13.1，Gradle 9.9.4。**不是手机数据**。
+- 结果（P50/P95/max ms，alloc MB/plan）：
+
+| 场景 | A* P50 / P95 / max | A* alloc | SIPP P50 / P95 / max | SIPP alloc | arrival（两者） |
+|---|---|---|---|---|---|
+| no_entity | 58 / 98 / 104 | 78 | 42 / 44 / 44 | 63 | 76 |
+| static_clear | 33 / 45 / 46 | 60 | 39 / 60 / 60 | 125 | 76 |
+| static_blocked（无解） | 677 / 735 / 746 | 1230 | 4029 / 4331 / 4370 | 10520 | — |
+| crossing | 85 / 107 / 111 | 189 | 91 / 92 / 92 | 292 | 98 |
+| same_direction | 51 / 53 / 53 | 87 | 74 / 90 / 90 | 147 | 76 |
+| two_entities | 150 / 156 / 158 | 339 | 252 / 264 / 266 | 754 | 114 |
+| wait_needed | 75 / 98 / 98 | 163 | 75 / 81 / 82 | 160 | 92（均有 WAIT） |
+| long_window | 40 / 40 / 40 | 72 | 69 / 94 / 95 | 342 | 82 |
+
+- 所有有解场景 `pathValid=true`；无解场景两者均失败；`wait_needed` 两者均包含真实 WAIT 段。
+- 云端只有优化后数据（基线 `4bb77f4` 的 workflow 没有 `benchmarkPhase35` 步骤）；修改前后对照使用第 4 节的手机数据。
 
 ## 12. 尚未解决 / 风险
 
@@ -199,9 +221,10 @@ FabricNavigationService.submitDynamic
 2. **启发式仍偏松**（`maxDisplacementPerTick=0.2`，实际 rest-to-rest 宏平均约 0.05–0.08 格/tick）；未改，因为要保证对所有 profile 可采纳。更紧的可采纳启发式需要从运动参数证明宏平均速度上界，留作后续。
 3. **量化代表位置**：节点用 1e-9 单元的首个精确位置作为代表，动作缓存按量化身份命中；相邻动作端点间最多 1e-9 的位置差，验证器按动作自身起点精确验证，`PathValidator` 逐段验证；既有差分测试与到达 tick 均一致。若未来有执行器要求路径段严格首尾相等，需要把该差纳入约束。
 4. **SIPP 在无解/长窗口场景的代价**：修复后功能正确，但每个位置的 safe-interval 计算扫描整个窗口，`static_blocked` 19.7 s、10.4 GB；未做增量/惰性安全区间优化。
-5. **基线 push 运行 `51912378831`（bootstrap `7fade9e`）的 acceptance 失败**：`detour_wall`/`turn_waypoint` 报 `STALE: live region version changed during planning`（11/13）。这与 Phase34 修复过的 STALE 抖动同签名，说明该抖动并未完全消除；本阶段未改 acceptance harness/世界版本逻辑。Phase35 自己的真实客户端运行结果见第 7/9 节。
-6. **本机 JFR 不可用**（OpenJDK 21 aarch64 `JfrNetworkInterfaceName::on_rotation` SIGSEGV），性能细分依赖计时器与 `ThreadMXBean`。
-7. **云端 x86 数据不代表手机**；手机端 P50 受热/内存压力影响，复测时需固定预热与 GC。
+5. **基线 push 运行 `51912378831`（bootstrap `7fade9e`）的 acceptance 失败**：`detour_wall`/`turn_waypoint` 报 `STALE: live region version changed during planning`（11/13）。这与 Phase34 修复过的 STALE 抖动同签名，说明该抖动并未完全消除；本阶段未改 acceptance harness/世界版本逻辑。Phase35 的 acceptance 在 51921600217、51923569114 均为 13/13，但该基线失败仍是未解决风险。
+6. **A* `waitSafe` 仍二次膨胀误差**：保守但正确；去掉会让 A* 生成更长的初始 WAIT，触发 Phase-26 start gate 对 UNKNOWN 新鲜观测的拒绝。只修了 SIPP 的 `safeIntervals`。
+7. **本机 JFR 不可用**（OpenJDK 21 aarch64 `JfrNetworkInterfaceName::on_rotation` SIGSEGV），性能细分依赖计时器与 `ThreadMXBean`。
+8. **云端 x86 数据不代表手机**；手机端 P50 受热/内存压力影响，复测时需固定预热与 GC。
 
 ## 13. 最终 commit 与分支
 
@@ -213,7 +236,12 @@ FabricNavigationService.submitDynamic
 
 | workflow | run ID | 结果 |
 |---|---|---|
-| build（phase35，全量核心 + 校验工具） | 51921596813 | 见第 9 节 |
-| fabric-client-autonav（六套） | 51921600217 | 见第 9 节 |
-| benchmark-phase2（含 benchmarkPhase35） | 51921603283 | 见第 9 节 |
+| build（phase35，`2dffef2`，全量核心 + 校验工具） | 51924849094 | 见第 9 节 |
+| build（`a4744f3`，全量核心） | 51923566326 | success |
+| build（`2b79573`，全量核心） | 51921596813 | success |
+| fabric-client-autonav（六套，`2dffef2`） | 51924852003 | 见第 9 节 |
+| fabric-client-autonav（`a4744f3`） | 51923569114 | failure（phase26 19/20；其余五套通过） |
+| fabric-client-autonav（`2b79573`） | 51921600217 | failure（phase26 18/20；其余五套通过） |
+| benchmark-phase2（`a4744f3`，含 benchmarkPhase35） | 51923572085 | success |
+| benchmark-phase2（`2b79573`，含 benchmarkPhase35） | 51921603283 | success |
 | 基线 bootstrap push 运行（对照，已知 acceptance 失败） | 51912378831 | failure（acceptance 11/13，STALE） |

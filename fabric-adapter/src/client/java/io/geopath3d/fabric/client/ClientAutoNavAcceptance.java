@@ -352,6 +352,10 @@ public final class ClientAutoNavAcceptance {
 
     private void beginCollect(MinecraftClient client, ClientPlayerEntity player) {
         PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        // PHASE-35: a retry after a transient STALE must plan from the player's CURRENT rest
+        // position. Keeping the old startPlayer made every retry fail the same
+        // "player moved during planning" gate until the attempt budget was gone.
+        startPlayer = ps;
         int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
         int minX = px - 8, maxX = px + 10, minZ = pz - 8, maxZ = pz + 8;
         int minY = (int) Math.floor(ps.y()) - 3, maxY = (int) Math.floor(ps.y()) + 4;

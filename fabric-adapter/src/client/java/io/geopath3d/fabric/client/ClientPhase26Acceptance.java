@@ -150,7 +150,6 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
         if (client.player != null && (client.player.isDead() || client.player.getHealth() <= 0f)) {
             client.player.requestRespawn();
         }
-        if (isEnabled() && !finished && (p26ZombieVx != 0 || p26ZombieVz != 0)) driveZombies(client);
         // PHASE-35: after a start-gate rejection, feed a few real observation samples so the
         // motion tracker can rebuild history after a packet-timing UNKNOWN before replanning.
         // The safety gate and the scenario assertions are unchanged.
@@ -173,6 +172,9 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
     private int p26QuietTicks;
     /** PHASE-35: bounded wait before replanning after a start-gate rejection. */
     private int p26RetryWait;
+    /** PHASE-35: deterministic server-tick zombie drive (no client/server tick race). */
+    private static ClientPhase26Acceptance activeDrive;
+    private static boolean driveHookRegistered;
 
     private void resetScenarioCounters() {
         p26ExecTicks = 0; p26PlanAttempts = 0; p26RetryWait = 0;
@@ -197,6 +199,14 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
     /** PHASE-33: setup only builds the static structure; zombies spawn after collection. */
     private void buildScenario(MinecraftClient client, ClientPlayerEntity player) {
         if (client.getServer() == null) return;
+        activeDrive = this;
+        if (!driveHookRegistered) {
+            driveHookRegistered = true;
+            net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.START_WORLD_TICK.register(world -> {
+                ClientPhase26Acceptance a = activeDrive;
+                if (a != null) a.driveZombiesOnServer(world);
+            });
+        }
         var server = client.getServer();
         final double bx = arenaBaseX + 0.5, by = arenaBaseY, bz = arenaBaseZ + 0.5;
         server.execute(() -> {
@@ -271,28 +281,26 @@ public final class ClientPhase26Acceptance extends ClientPhase20Acceptance {
                 placeBlock(client, arenaX(dx), arenaY(), arenaZ(dz), "stone");
     }
 
-    private void driveZombies(MinecraftClient client) {
-        if (client.getServer() == null) return;
-        var server = client.getServer();
-        server.execute(() -> {
-            for (ZombieEntity z : spawned) {
-                if (z.isRemoved() || !z.isAlive()) continue;
-                double[] vel = p26ZombieVel.get(z);
-                double[] origin = p26ZombieOrigin.get(z);
-                Long t0 = p26ZombieT0.get(z);
-                if (vel == null || origin == null || t0 == null) continue;
-                if (vel[0] == 0 && vel[1] == 0) {
-                    z.setVelocity(Vec3d.ZERO);
-                    continue;
-                }
-                // PHASE-34: same smooth server-physics drive as Phase27 (no per-tick position
-                // teleport): the velocity is set every server tick before the entity tick, so
-                // the zombie moves at the configured constant velocity without packet-timing
-                // position jumps that the motion tracker would correctly classify UNKNOWN.
-                z.setVelocity(new Vec3d(vel[0], 0, vel[1]));
-                z.velocityModified = true;
+    /**
+     * PHASE-35: drive zombies at the START of the server world tick. Phase-34 used
+     * {@code server.execute(...)} from the client tick, which races with the server entity
+     * tick: depending on which side won, the client could observe a velocity packet that did
+     * not match the position delta and the tracker correctly reported UNKNOWN for the whole
+     * run (phase26 start-gate rejections). A fixed tick phase makes the drive deterministic.
+     */
+    private void driveZombiesOnServer(ServerWorld world) {
+        if (!isEnabled() || finished) return;
+        for (ZombieEntity z : spawned) {
+            if (z.isRemoved() || !z.isAlive() || z.getWorld() != world) continue;
+            double[] vel = p26ZombieVel.get(z);
+            if (vel == null) continue;
+            if (vel[0] == 0 && vel[1] == 0) {
+                z.setVelocity(Vec3d.ZERO);
+                continue;
             }
-        });
+            z.setVelocity(new Vec3d(vel[0], 0, vel[1]));
+            z.velocityModified = true;
+        }
     }
 
     /** Applies a new velocity anchored at the current position and server tick (continuous). */

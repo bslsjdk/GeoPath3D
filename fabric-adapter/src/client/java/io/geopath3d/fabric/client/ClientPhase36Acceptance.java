@@ -175,8 +175,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                         for (int dx = 2; dx <= 6; dx++)
                             for (int dz = -2; dz <= 2; dz++) {
                                 sw.setBlockState(new BlockPos(bx + dx, by - 1, bz + dz), air);
-                                sw.setBlockState(new BlockPos(bx + dx, by - 2, bz + dz), air);
-                                sw.setBlockState(new BlockPos(bx + dx, by - 3, bz + dz), stone);
+                                sw.setBlockState(new BlockPos(bx + dx, by - 2, bz + dz), stone);
                             }
                     }
                 });
@@ -192,8 +191,9 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
 
     private Vector3 goalFor() {
         return switch (scenario) {
-            case 1, 2, 12, 15 -> new Vector3(centerX + 4.5, centerY + 1.0, centerZ);
-            case 13, 14 -> new Vector3(centerX + 4.5, centerY - 2.0, centerZ);
+            case 2 -> new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
+            case 1, 12, 15 -> new Vector3(centerX + 4.5, centerY + 1.0, centerZ);
+            case 13, 14 -> new Vector3(centerX + 4.5, centerY - 1.0, centerZ);
             default -> new Vector3(centerX + 4.5, centerY, centerZ);
         };
     }
@@ -248,7 +248,11 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                     boolean ok = execution.start(client.player, accepted.path(), accepted.requestId(),
                             source, live, collection.coverage(), collection.contentRevision(),
                             accepted.timedPath(), accepted.dynamicRevision());
-                    event("start=" + ok + " " + execution.status());
+                    StringBuilder kinds = new StringBuilder();
+                    for (var seg : accepted.path().segments())
+                        kinds.append(seg.action() == null ? "null" : seg.action().kind()).append(':')
+                             .append(seg.action() == null ? 0 : seg.action().ticks()).append(' ');
+                    event("start=" + ok + " " + execution.status() + " kinds=" + kinds);
                     if (!ok) {
                         String st = execution.status() == null ? "" : execution.status();
                         boolean retryable = planAttempts < 8 && (st.contains("shifted schedule")
@@ -277,13 +281,14 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             Vector3 p1 = new Vector3(centerX + 2.5, centerY, centerZ);
             Vector3 p2 = new Vector3(centerX + 4.5, centerY, centerZ);
             Action w1 = gen.generate(p0, p1, false).action();
-            Action wait = WaitAction.build(profile, cw, p1, 20);
-            Action w2 = gen.generate(p1, p2, false).action();
+            Vector3 p1Actual = w1 == null ? p1 : w1.end();
+            Action wait = WaitAction.build(profile, cw, p1Actual, 20);
+            Action w2 = gen.generate(p1Actual, p2, false).action();
             if (w1 == null || wait == null || w2 == null) {
                 failScenario(client, "wait-plan-action-null w1=" + (w1 != null) + " wait=" + (wait != null) + " w2=" + (w2 != null));
                 return;
             }
-            Path path = Path.ofWithSegments(List.of(p0, p1, p1, p2),
+            Path path = Path.ofWithSegments(List.of(p0, p1Actual, p1Actual, p2),
                     List.of(PathSegment.ofAction(w1), PathSegment.ofAction(wait), PathSegment.ofAction(w2)),
                     profile, collection.contentRevision())
                     .withValidationStatus(Path.ValidationStatus.VALID, List.of());
@@ -444,8 +449,18 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         maxStep = Math.max(maxStep, step);
         lastX = player.getX(); lastY = player.getY(); lastZ = player.getZ();
         if (scenario == 2 && execution.inputAdapter().isActive() && player.input != null
-                && player.input.jumping) jumpPresses++;
-        if (execution.inputAdapter().isActive() && wasOnGround && !player.isOnGround()) takeoffCount++;
+                && player.input.jumping) {
+            jumpPresses++;
+            event("jumpPress#" + jumpPresses + " execTick=" + execTicks + " action="
+                    + (execution.currentAction() == null ? "null" : execution.currentAction().kind())
+                    + " onGround=" + player.isOnGround() + " y=" + round(player.getY()));
+        }
+        if (execution.inputAdapter().isActive() && wasOnGround && !player.isOnGround()) {
+            takeoffCount++;
+            if (scenario == 2) event("takeoff#" + takeoffCount + " execTick=" + execTicks + " action="
+                    + (execution.currentAction() == null ? "null" : execution.currentAction().kind())
+                    + " y=" + round(player.getY()));
+        }
         wasOnGround = player.isOnGround();
         if (scenario == 3) {
             var ca = execution.currentAction();
@@ -579,7 +594,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
             }
             case 2 -> {
                 scenarioPassed = st == NavigationExecutionController.State.ARRIVED && released
-                        && takeoffCount == 1 && jumpPresses <= 2 && endSpeed < 0.05;
+                        && takeoffCount == 1 && jumpPresses == 1 && endSpeed < 0.05;
                 scenarioDetail = "takeoffs=" + takeoffCount + " jumpPresses=" + jumpPresses
                         + " endSpeed=" + round(endSpeed) + " state=" + st;
             }

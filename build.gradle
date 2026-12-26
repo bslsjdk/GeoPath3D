@@ -125,6 +125,14 @@ tasks.register('benchmarkPhase23', JavaExec) {
     jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
 }
 
+tasks.register('benchmarkPhase37Stability', JavaExec) {
+    group = 'verification'
+    description = 'Run PHASE-37 stability / low-memory stress benchmark (400 rounds).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Phase37StabilityBenchmark'
+    args = ['reports/benchmark/phase37-stability']
+}
+
 tasks.register('benchmark', JavaExec) {
     group = 'verification'
     description = 'Run A* benchmark (64x64x64, 100 AABB).'

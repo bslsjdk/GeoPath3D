@@ -167,10 +167,12 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                             for (int dy = -1; dy >= -4; dy--)
                                 sw.setBlockState(new BlockPos(bx + dx, by + dy, bz + dz), stone);
                         }
-                    if (sc == 1 || sc == 2 || sc == 12 || sc == 15) {
+                    if (sc == 1 || sc == 12 || sc == 15) {
                         for (int dx = 2; dx <= 6; dx++)
                             for (int dz = -2; dz <= 2; dz++)
                                 sw.setBlockState(new BlockPos(bx + dx, by, bz + dz), stone);
+                    } else if (sc == 2) {
+                        sw.setBlockState(new BlockPos(bx + 2, by, bz), stone);
                     } else if (sc == 13 || sc == 14) {
                         for (int dx = 2; dx <= 6; dx++)
                             for (int dz = -2; dz <= 2; dz++) {
@@ -191,7 +193,7 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
 
     private Vector3 goalFor() {
         return switch (scenario) {
-            case 2 -> new Vector3(centerX + 2.5, centerY + 1.0, centerZ);
+            case 2 -> new Vector3(centerX + 2.0, centerY + 1.0, centerZ);
             case 1, 12, 15 -> new Vector3(centerX + 4.5, centerY + 1.0, centerZ);
             case 13, 14 -> new Vector3(centerX + 4.5, centerY - 1.0, centerZ);
             default -> new Vector3(centerX + 4.5, centerY, centerZ);
@@ -383,7 +385,15 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
                 }
             }
             case 12, 13, 15 -> { // chunk refresh while airborne (JUMP / FALL)
-                if (!injected && !player.isOnGround()
+                if (scenario == 13) {
+                    var ca = execution.currentAction();
+                    if (!injected && ca != null && ca.kind() == io.geopath3d.action.ActionKind.FALL
+                            && execution.state() == NavigationExecutionController.State.RUNNING) {
+                        injected = true;
+                        refreshChunk(client, arenaChunkX, arenaChunkZ);
+                        event("sent chunk refresh at FALL start y=" + round(player.getY()));
+                    }
+                } else if (!injected && !player.isOnGround()
                         && execution.state() == NavigationExecutionController.State.RUNNING) {
                     injected = true;
                     refreshChunk(client, arenaChunkX, arenaChunkZ);

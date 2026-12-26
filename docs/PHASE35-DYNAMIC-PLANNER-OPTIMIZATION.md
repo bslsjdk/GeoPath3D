@@ -136,7 +136,18 @@ FabricNavigationService.submitDynamic
 
 **A* 的 `waitSafe` 同样重复膨胀，但本次保留（保守）。** 去掉 A* `waitSafe` 的二次膨胀后，A* 会生成更长的初始 WAIT；真实客户端 Phase-26 的 start gate 在新观测为 UNKNOWN（20 tick 有效期）时正确地拒绝这种平移后的时间表：`crossing_path`、`entity_leaves_path` 报 `start-rejected`，phase26 18/20（其余五套通过）。因此 `TemporalActionPlanner`/`CompactTemporalActionPlanner.waitSafe` 保持原样，只修 SIPP；这是"保守但正确"与"更优但会改变计划形状"之间的取舍，已在此记录。
 
-**Phase-26 start-gate 抖动（harness 稳定性修复，非规划器改动）。** 回退 A* `waitSafe` 后，run 51923569114 的 phase26 为 19/20：`different_departure_time` 报 `start-rejected`（`shifted schedule unsafe: step WALK ... prediction expired and bounds unknown`）。原因：新鲜观测在包时序导致的速度/位置残差后可能短暂被判 UNKNOWN（有效期只有 20 tick）；计划开头的 WAIT 让首个 WALK 超过这 20 tick，start gate 按安全契约正确拒绝。原重试循环约每 2 tick 重新规划一次，6 次尝试在 tracker 重建历史前耗尽。修复（`2dffef2`）：start-rejected 后等待 8 tick，每 tick 向观测源喂入真实观测样本，再继续原来的有界重试；start gate、规划器、重试上限、场景断言均未改。
+**Phase-26 start-gate 抖动（真实客户端测试稳定性修复，非规划器改动）。** 回退 A* `waitSafe` 后，phase26 仍间歇性 `start-rejected`（run 51923569114：19/20，`different_departure_time`；run 51924852003：17/20，`crossing_path`/`entity_leaves_path`/`different_departure_time`），detail 为 `shifted schedule unsafe: step WALK ... prediction expired and bounds unknown` 或 `motion model not provable (UNKNOWN)`。加入诊断后拿到真实原因：**`same-tick duplicate contradicts the previous sample`**。
+
+根因链：Phase35 让规划显著变快，计划可能在同一客户端 tick 内完成；`submitDynamic` 的观测与 start gate 的 fresh 观测因此可能落在同一个 `TickClock` tick。若集成服务端在这两次调用之间推进了一 tick，观测源会读到不同的实体位置；`EntityMotionTracker` 对同一 tick 的两次矛盾样本正确地判 UNKNOWN 并清空历史（有效期只有 20 tick）。计划开头的 WAIT 让首个 WALK 超过这 20 tick，start gate 按安全契约正确拒绝；原重试循环每 ~2 tick 重规划一次，6 次在历史重建前耗尽。
+
+修复（均为 harness/观测源层，start gate、规划器、UNKNOWN 语义、重试上限、场景断言均未改）：
+- `FabricEntityObservationSource` 对相同 `(tick, dimension, ROI)` 的重复调用返回该 tick 已采集的观测（`4f6b8fd`），使 tracker 看到与 tick 索引一致的观测流；
+- Phase26 harness 在等待规划/重试期间每 tick 向观测源喂样本，避免多 tick 间隔（`8090f6b`）；
+- Phase26 僵尸改为在服务端 `START_WORLD_TICK` 固定相位驱动（`c7f2ff8`），消除 client tick `server.execute` 与服务端实体 tick 的竞态；
+- start-rejected 后等待 8 tick 再继续有界重试（`2dffef2`）；
+- AutoNav acceptance 的 STALE 重试在 `beginCollect` 重新捕获当前 `startPlayer`（`c7f2ff8`）；此前重试仍用旧起点，会反复触发同一 `player moved during planning` 门禁（run 51924852003 detour_wall 12/13）。
+
+证据：run 51927255717（`8090f6b`）phase26 **20/20**；诊断事件在个别 tick 仍记录到一次同 tick 矛盾，但重试可恢复；最终 `4f6b8fd` 加入 per-tick 去重后重新跑六套，结果见第 9 节。
 
 修复后：
 
@@ -167,14 +178,14 @@ FabricNavigationService.submitDynamic
 
 ## 7. 真实客户端验证（六套）
 
-- workflow：`fabric-client-autonav`，`ref=phase35`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`，最终 run **51924852003**（提交 `2dffef2`）。
+- workflow：`fabric-client-autonav`，`ref=phase35`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`，最终 run **51928129040**（提交 `4f6b8fd`）。
 - Render Distance 4、真实客户端/服务端（无传送），每套均经过 `tools/check_acceptance_json.py` 严格校验（`kind=done`、场景集合完整、逐项 `passed=true`）。
-- 中间结果（提交 `a4744f3`，run 51923569114）：acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase27 28/28、phase26 19/20（`different_departure_time` 的 `start-rejected`，根因与处理见第 5.1 节与第 12 节）。更早的提交 `2b79573`（run 51921600217）phase26 18/20（`crossing_path`/`entity_leaves_path`），原因是 A* `waitSafe` 改动，已回退。
+- 中间结果：`a4744f3`（run 51923569114）acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase27 28/28、phase26 19/20（`different_departure_time`）；`2dffef2`（run 51924852003）acceptance 12/13（`detour_wall`，STALE `player moved during planning`）、phase26 17/20；`8090f6b`（run 51927255717）phase26 **20/20**；`c7f2ff8`（run 51925963481）acceptance **13/13**。根因与处理见第 5.1 节。更早的提交 `2b79573`（run 51921600217）phase26 18/20（`crossing_path`/`entity_leaves_path`），原因是 A* `waitSafe` 改动，已回退。
 - 最终结果：见第 9 节。
 
 ## 8. 核心 / Fabric 测试
 
-- 核心全量（本地 `2b79573`）：见第 9 节。
+- 核心全量：本地 **623/623**（`2b79573` 代码）；回退 A* `waitSafe` 后受影响的 51 项（Phase26/27/30/31/32 差分与 SIPP）重跑 **51/51** 通过；最终核心代码在云端 `build` run **51928185734**（`4f6b8fd`）全量通过。
 - 新增 `Phase35PlannerOptimizationTest` 6 项：取消（2）、`firstBlocking` 与 `testCollision` 在 box/compound/sphere × 两种 ContactPolicy 下逐点一致、`collectColliders` 空间遍历与 `queryAabb` 结果集合一致 + scratch step 等价、动作级 broad-phase 仍拒绝撞墙轨迹、compact A*/reference A*/compact SIPP 到达一致（含误差增长静态实体回归）。
 - Fabric adapter：编译通过，`io.geopath3d.fabric` 13/13 通过。
 - 校验工具 `tools/test_check_acceptance_json.py` 21/21（未改动）。
@@ -185,7 +196,7 @@ FabricNavigationService.submitDynamic
 - 核心全量（本地，`a4744f3` 代码）：**623/623** 通过；新增 `Phase35PlannerOptimizationTest` **6/6** 通过（单独运行）；合计 629 项。云端 `build` run **51924849094**（`2dffef2`，全量 `:test` 含新测试）结果见第 14 节。
 - Fabric adapter：`io.geopath3d.fabric` **13/13** 通过（本地）。
 - 校验工具：`tools/test_check_acceptance_json.py` **21/21** 通过（未改动）。
-- 真实客户端（run 51924852003）：见下表。
+- 真实客户端（最终 run 51928129040，提交 `4f6b8fd`）：见下表。
 - benchmark-phase2（run 51923572085，`a4744f3`）：**success**；新增 `benchmarkPhase35` 步骤完成，x86 结果见第 11 节。
 
 ## 10. 性能与设备说明
@@ -217,7 +228,7 @@ FabricNavigationService.submitDynamic
 
 ## 12. 尚未解决 / 风险
 
-1. **无解/预算耗尽场景仍固定消耗 6000 次展开**：P50 3.4 s（优化后）仍明显高于有解场景；根本原因是 A* 必须耗尽预算才能证明预算内无解，且每个唯一位置生成约 24 条边并完整验证。后续可考虑静态可达性预检（忽略动态实体）或按障碍相关性收紧邻居，但不能用放松安全语义换取速度。
+1. **无解/预算耗尽场景仍固定消耗 6000 次展开**：本地 P50 2.6 s、云端 677 ms（优化后）仍明显高于有解场景；根本原因是 A* 必须耗尽预算才能证明预算内无解，且每个唯一位置生成约 24 条边并完整验证。后续可考虑静态可达性预检（忽略动态实体）或按障碍相关性收紧邻居，但不能用放松安全语义换取速度。
 2. **启发式仍偏松**（`maxDisplacementPerTick=0.2`，实际 rest-to-rest 宏平均约 0.05–0.08 格/tick）；未改，因为要保证对所有 profile 可采纳。更紧的可采纳启发式需要从运动参数证明宏平均速度上界，留作后续。
 3. **量化代表位置**：节点用 1e-9 单元的首个精确位置作为代表，动作缓存按量化身份命中；相邻动作端点间最多 1e-9 的位置差，验证器按动作自身起点精确验证，`PathValidator` 逐段验证；既有差分测试与到达 tick 均一致。若未来有执行器要求路径段严格首尾相等，需要把该差纳入约束。
 4. **SIPP 在无解/长窗口场景的代价**：修复后功能正确，但每个位置的 safe-interval 计算扫描整个窗口，`static_blocked` 19.7 s、10.4 GB；未做增量/惰性安全区间优化。
@@ -236,10 +247,14 @@ FabricNavigationService.submitDynamic
 
 | workflow | run ID | 结果 |
 |---|---|---|
-| build（phase35，`2dffef2`，全量核心 + 校验工具） | 51924849094 | 见第 9 节 |
+| build（phase35，`4f6b8fd`，全量核心 + 校验工具） | 51928185734 | 见第 9 节 |
+| build（phase35，`2dffef2`，全量核心 + 校验工具） | 51924849094 | success |
 | build（`a4744f3`，全量核心） | 51923566326 | success |
 | build（`2b79573`，全量核心） | 51921596813 | success |
-| fabric-client-autonav（六套，`2dffef2`） | 51924852003 | 见第 9 节 |
+| fabric-client-autonav（六套，`4f6b8fd`） | 51928129040 | 见第 9 节 |
+| fabric-client-autonav（phase26 only，`8090f6b`） | 51927255717 | success（phase26 20/20） |
+| fabric-client-autonav（acceptance+phase26，`c7f2ff8`） | 51925963481 | acceptance 13/13；phase26 17/20 |
+| fabric-client-autonav（acceptance+phase26，`2dffef2`） | 51924852003 | acceptance 12/13；phase26 17/20 |
 | fabric-client-autonav（`a4744f3`） | 51923569114 | failure（phase26 19/20；其余五套通过） |
 | fabric-client-autonav（`2b79573`） | 51921600217 | failure（phase26 18/20；其余五套通过） |
 | benchmark-phase2（`a4744f3`，含 benchmarkPhase35） | 51923572085 | success |

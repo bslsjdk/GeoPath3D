@@ -78,18 +78,19 @@ public final class FabricEntityObservationSource {
     private String lastFailure = "";
     private long observationCount;
     /**
-     * PHASE-35: one observation per client tick. The plan submit, the start gate, the running
-     * execution and the acceptance harness can all observe in the same tick; re-reading the
-     * world after the integrated server ticked once more produced a same-tick duplicate with
-     * a different position, which the motion tracker correctly flagged UNKNOWN and which made
-     * the start gate reject a plan whose shifted schedule was then beyond the 20-tick UNKNOWN
-     * horizon. Repeating the same tick + ROI now returns the observation already taken for
-     * that tick, so the tracker sees a consistent tick-indexed stream.
+     * PHASE-35: one entity snapshot per client tick. The plan submit, the start gate, the
+     * running execution and the acceptance harness can all observe in the same tick, with
+     * slightly different ROIs. Re-reading the world after the integrated server ticked once
+     * more produced a same-tick duplicate with a different position, which the motion tracker
+     * correctly flagged UNKNOWN and which made the start gate reject a plan whose shifted
+     * schedule was then beyond the 20-tick UNKNOWN horizon. Every relevant entity is now
+     * recorded once per tick; each call only filters that tick's snapshot by its own ROI.
      */
-    private long cachedTick = Long.MIN_VALUE;
-    private String cachedDimension;
-    private io.geopath3d.geometry.AABB cachedRoi;
-    private ObservationResult cachedResult;
+    private long snapshotTick = Long.MIN_VALUE;
+    private String snapshotDimension;
+    private List<SnapshotEntity> snapshot;
+
+    private record SnapshotEntity(EntityObservation observation, io.geopath3d.geometry.AABB worldBox) {}
 
     public FabricEntityObservationSource(int minHistoryTicks, int horizonTicks, double maxErrorPerTick) {
         this(minHistoryTicks, horizonTicks, maxErrorPerTick, EntityMotionTrackerConfig.defaults(minHistoryTicks, maxErrorPerTick));
@@ -123,8 +124,8 @@ public final class FabricEntityObservationSource {
     }
 
     /**
-     * Client thread: reads relevant entities INSIDE the ROI and converts them to immutable
-     * observations. Never throws: failures are captured in the ObservationResult.
+     * Client thread: returns the relevant entities INSIDE the ROI from this tick's snapshot.
+     * Never throws: failures are captured in the ObservationResult.
      */
     public ObservationResult observeResult(ClientWorld world, long nowTick, AABB regionOfInterest) {
         observationCount++;
@@ -137,54 +138,23 @@ public final class FabricEntityObservationSource {
                 tracker.clear();
                 presentIds.clear();
                 dimensionIds.clear();
+                snapshot = null;
+                snapshotTick = Long.MIN_VALUE;
             }
             lastDimension = dim;
-            if (nowTick == cachedTick && dim.equals(cachedDimension)
-                    && regionOfInterest.equals(cachedRoi) && cachedResult != null) {
-                lastResult = cachedResult;
-                return cachedResult;
+            if (snapshot == null || nowTick != snapshotTick || !dim.equals(snapshotDimension)) {
+                snapshot = buildSnapshot(world, nowTick, dim);
+                snapshotTick = nowTick;
+                snapshotDimension = dim;
             }
             List<EntityObservation> out = new ArrayList<>();
-            presentIds.clear();
-            presentLongIds.clear();
-            for (Entity e : world.getEntities()) {
-                if (!isNavigationRelevant(e)) continue;
-                if (!selfIds.isEmpty() && selfIds.contains(e.getUuid())) continue;
-                var box = e.getBoundingBox();
-                // ROI filter BEFORE any history/prediction work
-                if (!roiIntersects(regionOfInterest, box)) continue;
-                presentIds.add(e.getUuid());
-                presentLongIds.add(entityId(e));
-                dimensionIds.add(e.getUuid());
-                var vel = e.getVelocity();
-                Vector3 centre = new Vector3(box.getCenter().x, box.minY, box.getCenter().z);
-                Vector3 v = new Vector3(vel.x, vel.y, vel.z);
-                BoxShape shape = new BoxShape(AABB.of(
-                        -(box.getLengthX() / 2.0), 0, -(box.getLengthZ() / 2.0),
-                        box.getLengthX() / 2.0, box.getLengthY(), box.getLengthZ() / 2.0));
-                long id = entityId(e);
-                var c = tracker.record(id, nowTick, centre, v);
-                out.add(EntityObservation.fromClassification(id, e.getType().toString(), shape, centre, v,
-                        nowTick, world, dim, nowTick + horizonTicks, c));
-            }
-            // PHASE-33 lifecycle: never evict an entity's motion history merely because one
-            // caller's ROI (e.g. a narrower start-gate box) excluded it while it is still alive
-            // nearby — that caused spurious UNKNOWN ("insufficient history") on the next
-            // planning/gate call. Drop history only for entities whose position no longer moves
-            // relative to the world (removed entities disappear from world.getEntities() and
-            // are aged out after horizonTicks) or that have not been seen for horizonTicks.
-            for (long pid : presentLongIds) lastSeenTick.put(pid, nowTick);
-            lastSeenTick.entrySet().removeIf(e -> nowTick - e.getValue() > horizonTicks);
-            java.util.Set<Long> keep = new java.util.HashSet<>(presentLongIds);
-            keep.addAll(lastSeenTick.keySet());
-            tracker.retainOnly(keep);
+            for (SnapshotEntity se : snapshot)
+                if (roiIntersects(regionOfInterest, se.worldBox)) out.add(se.observation);
             if (out.isEmpty()) {
                 lastResult = ObservationResult.noEntities(nowTick, lastRevision());
-                cache(nowTick, dim, regionOfInterest, lastResult);
-                return lastResult;
+            } else {
+                lastResult = ObservationResult.withEntities(out, nowTick, lastRevision());
             }
-            lastResult = ObservationResult.withEntities(out, nowTick, lastRevision());
-            cache(nowTick, dim, regionOfInterest, lastResult);
             return lastResult;
         } catch (RuntimeException ex) {
             failureCount++;
@@ -193,11 +163,44 @@ public final class FabricEntityObservationSource {
         }
     }
 
-    private void cache(long tick, String dim, io.geopath3d.geometry.AABB roi, ObservationResult result) {
-        cachedTick = tick;
-        cachedDimension = dim;
-        cachedRoi = roi;
-        cachedResult = result;
+    /** One tracker sample per relevant entity per tick; ROI filtering happens per caller. */
+    private List<SnapshotEntity> buildSnapshot(ClientWorld world, long nowTick, String dim) {
+        List<SnapshotEntity> all = new ArrayList<>();
+        presentIds.clear();
+        presentLongIds.clear();
+        for (Entity e : world.getEntities()) {
+            if (!isNavigationRelevant(e)) continue;
+            if (!selfIds.isEmpty() && selfIds.contains(e.getUuid())) continue;
+            var box = e.getBoundingBox();
+            presentIds.add(e.getUuid());
+            presentLongIds.add(entityId(e));
+            dimensionIds.add(e.getUuid());
+            var vel = e.getVelocity();
+            Vector3 centre = new Vector3(box.getCenter().x, box.minY, box.getCenter().z);
+            Vector3 v = new Vector3(vel.x, vel.y, vel.z);
+            BoxShape shape = new BoxShape(AABB.of(
+                    -(box.getLengthX() / 2.0), 0, -(box.getLengthZ() / 2.0),
+                    box.getLengthX() / 2.0, box.getLengthY(), box.getLengthZ() / 2.0));
+            long id = entityId(e);
+            var c = tracker.record(id, nowTick, centre, v);
+            EntityObservation obs = EntityObservation.fromClassification(id, e.getType().toString(), shape,
+                    centre, v, nowTick, world, dim, nowTick + horizonTicks, c);
+            io.geopath3d.geometry.AABB worldBox = AABB.of(
+                    box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ);
+            all.add(new SnapshotEntity(obs, worldBox));
+        }
+        // PHASE-33 lifecycle: never evict an entity's motion history merely because one
+        // caller's ROI (e.g. a narrower start-gate box) excluded it while it is still alive
+        // nearby — that caused spurious UNKNOWN ("insufficient history") on the next
+        // planning/gate call. Drop history only for entities whose position no longer moves
+        // relative to the world (removed entities disappear from world.getEntities() and
+        // are aged out after horizonTicks) or that have not been seen for horizonTicks.
+        for (long pid : presentLongIds) lastSeenTick.put(pid, nowTick);
+        lastSeenTick.entrySet().removeIf(e -> nowTick - e.getValue() > horizonTicks);
+        java.util.Set<Long> keep = new java.util.HashSet<>(presentLongIds);
+        keep.addAll(lastSeenTick.keySet());
+        tracker.retainOnly(keep);
+        return all;
     }
 
     private ObservationResult fail(String reason) {
@@ -216,6 +219,12 @@ public final class FabricEntityObservationSource {
         return box.maxX >= roi.minX() && box.minX <= roi.maxX()
                 && box.maxY >= roi.minY() && box.minY <= roi.maxY()
                 && box.maxZ >= roi.minZ() && box.minZ <= roi.maxZ();
+    }
+
+    private static boolean roiIntersects(AABB roi, AABB box) {
+        return box.maxX() >= roi.minX() && box.minX() <= roi.maxX()
+                && box.maxY() >= roi.minY() && box.minY() <= roi.maxY()
+                && box.maxZ() >= roi.minZ() && box.minZ() <= roi.maxZ();
     }
 
     /** Stable per-entity id (UUID mixed to a long, never sequential per tick). */

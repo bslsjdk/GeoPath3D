@@ -145,9 +145,9 @@ FabricNavigationService.submitDynamic
 - Phase26 harness 在等待规划/重试期间每 tick 向观测源喂样本（`8090f6b`），并在 start-rejected 后等 8 tick 再继续有界重试（`2dffef2`）；诊断事件记录 gate 观测的 model/reason；
 - AutoNav acceptance 的 STALE 重试在 `beginCollect` 重新捕获当前 `startPlayer`（`c7f2ff8`）；此前重试仍用旧起点，会反复触发同一 `player moved during planning` 门禁（run 51924852003 detour_wall 12/13）。
 
-尝试过但**已回退**：让 `FabricEntityObservationSource` 每 tick 只记录一次（同 `(tick,ROI)` 去重或 per-tick 全量实体快照）并把 Phase27 harness 也改成同样的驱动/等待逻辑。它们在本地逻辑上合理，但真实客户端把 phase27 从 28/28（`a4744f3`、`8090f6b`）退化为 21–25/28（tracker 在 gate 处仍出现 residual/UNKNOWN），且改动扩大到了所有套件的观测流。最终保留 `a4744f3` 的观测源与 Phase27 harness，只保留 Phase26/AutoNav 的上述修复。
+尝试过但**已回退**：让 `FabricEntityObservationSource` 每 tick 只记录一次（同 `(tick,ROI)` 去重或 per-tick 全量实体快照）并把 Phase27 harness 也改成同样的驱动/等待逻辑。它们在本地逻辑上合理，但真实客户端把 phase27 从 28/28（`a4744f3`、`8090f6b`）退化为 21–25/28（tracker 在 gate 处仍出现 residual/UNKNOWN），且改动扩大到了所有套件的观测流。最终回退了观测源与 Phase27 驱动改动；Phase27 只保留"等待期间每 tick 喂观测 + start-rejected 后等 8 tick 再有界重试"（`d4835f3`）。
 
-证据：run 51927255717（`8090f6b`）phase26 **20/20**；run 51925963481（`c7f2ff8`）acceptance **13/13**；`a4744f3`（run 51923569114）phase27 **28/28**、phase25 **20/20**、phase23 **14/14**、phase21 **13/13**。最终提交 `a976862`（= `8090f6b` 源码 + 报告）的六套结果见第 9 节。
+证据：run 51927255717（`8090f6b`）phase26 **20/20**；run 51925963481（`c7f2ff8`）acceptance **13/13**；`a4744f3`（run 51923569114）phase27 **28/28**、phase25 **20/20**、phase23 **14/14**、phase21 **13/13**；最终提交 `d4835f3`（run 51935201108）六套全部通过（第 9 节）。
 
 修复后：
 
@@ -178,10 +178,10 @@ FabricNavigationService.submitDynamic
 
 ## 7. 真实客户端验证（六套）
 
-- workflow：`fabric-client-autonav`，`ref=phase35`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`，最终 run **51928129040**（提交 `4f6b8fd`）。
+- workflow：`fabric-client-autonav`，`ref=phase35`，`only=acceptance,phase21,phase23,phase25,phase26,phase27`，最终 run **51935201108**（提交 `d4835f3`）。
 - Render Distance 4、真实客户端/服务端（无传送），每套均经过 `tools/check_acceptance_json.py` 严格校验（`kind=done`、场景集合完整、逐项 `passed=true`）。
 - 中间结果：`a4744f3`（run 51923569114）acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase27 28/28、phase26 19/20（`different_departure_time`）；`2dffef2`（run 51924852003）acceptance 12/13（`detour_wall`，STALE `player moved during planning`）、phase26 17/20；`8090f6b`（run 51927255717）phase26 **20/20**；`c7f2ff8`（run 51925963481）acceptance **13/13**。根因与处理见第 5.1 节。更早的提交 `2b79573`（run 51921600217）phase26 18/20（`crossing_path`/`entity_leaves_path`），原因是 A* `waitSafe` 改动，已回退。
-- 最终结果：见第 9 节。
+- 最终结果（run 51935201108，提交 `d4835f3`）：**acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase26 20/20、phase27 28/28**，六套全部通过严格 JSON 校验，均 `kind=done`、无失败场景。
 
 ## 8. 核心 / Fabric 测试
 
@@ -196,7 +196,7 @@ FabricNavigationService.submitDynamic
 - 核心全量（本地，`a4744f3` 代码）：**623/623** 通过；新增 `Phase35PlannerOptimizationTest` **6/6** 通过（单独运行）；合计 629 项。云端 `build` run **51924849094**（`2dffef2`，全量 `:test` 含新测试）结果见第 14 节。
 - Fabric adapter：`io.geopath3d.fabric` **13/13** 通过（本地）。
 - 校验工具：`tools/test_check_acceptance_json.py` **21/21** 通过（未改动）。
-- 真实客户端（最终 run 51928129040，提交 `4f6b8fd`）：见下表。
+- 真实客户端（最终 run 51935201108，提交 `d4835f3`）：acceptance 13/13、phase21 13/13、phase23 14/14、phase25 20/20、phase26 20/20、phase27 28/28；六套全部通过 `tools/check_acceptance_json.py` 严格校验。
 - benchmark-phase2（run 51923572085，`a4744f3`）：**success**；新增 `benchmarkPhase35` 步骤完成，x86 结果见第 11 节。
 
 ## 10. 性能与设备说明
@@ -234,20 +234,21 @@ FabricNavigationService.submitDynamic
 4. **SIPP 在无解/长窗口场景的代价**：修复后功能正确，但每个位置的 safe-interval 计算扫描整个窗口，`static_blocked` 19.7 s、10.4 GB；未做增量/惰性安全区间优化。
 5. **基线 push 运行 `51912378831`（bootstrap `7fade9e`）的 acceptance 失败**：`detour_wall`/`turn_waypoint` 报 `STALE: live region version changed during planning`（11/13）。这与 Phase34 修复过的 STALE 抖动同签名，说明该抖动并未完全消除；本阶段未改 acceptance harness/世界版本逻辑。Phase35 的 acceptance 在 51921600217、51923569114 均为 13/13，但该基线失败仍是未解决风险。
 6. **A* `waitSafe` 仍二次膨胀误差**：保守但正确；去掉会让 A* 生成更长的初始 WAIT，触发 Phase-26 start gate 对 UNKNOWN 新鲜观测的拒绝。只修了 SIPP 的 `safeIntervals`。
+9. **Phase26/27 真实客户端仍有间歇性 UNKNOWN 风险**：僵尸由服务端物理驱动，客户端 tick 与服务端 tick 偶尔不同步，tracker 会按契约判 UNKNOWN（20 tick 有效期）；最终 harness 用 `START_WORLD_TICK` 驱动（Phase26）、等待期间每 tick 喂观测、start-rejected 后等 8 tick 再有界重试（Phase26/27）。最终 run 六套全绿，但该机制本质上是时序敏感的；若 CI 负载变化，仍可能偶发 start-rejected。没有放松 tracker 的 UNKNOWN 语义或 start gate。
 7. **本机 JFR 不可用**（OpenJDK 21 aarch64 `JfrNetworkInterfaceName::on_rotation` SIGSEGV），性能细分依赖计时器与 `ThreadMXBean`。
 8. **云端 x86 数据不代表手机**；手机端 P50 受热/内存压力影响，复测时需固定预热与 GC。
 
 ## 13. 最终 commit 与分支
 
-- 代码提交：`2b79573`（`phase35`）。
-- 报告提交：见本节末尾（report-only commit，随后快进 `bootstrap`）。
-- 交付：`bootstrap` 快进到本阶段最终提交；删除远程 `phase35`；远程仅保留 `bootstrap`；不自动开始 Phase36。
+- 代码提交：`2b79573`（优化主体）、`a4744f3`（保留 A* `waitSafe` 保守语义）、`2dffef2`/`c7f2ff8`/`8090f6b`/`d4835f3`（真实客户端 harness 稳定性修复；中间 4 个观测源/Phase27 实验提交已由 `a976862` 回退）。
+- 最终代码提交：`d4835f3`（`phase35`）；随后追加一条 report-only 提交（本文件）。
+- 交付：`bootstrap` 快进到最终提交；删除远程 `phase35`；远程仅保留 `bootstrap`；不自动开始 Phase36。
 
 ## 14. Actions run ID 汇总
 
 | workflow | run ID | 结果 |
 |---|---|---|
-| build（phase35，`4f6b8fd`，全量核心 + 校验工具） | 51928185734 | 见第 9 节 |
+| build（phase35，`4f6b8fd`，全量核心 + 校验工具） | 51928185734 | success |
 | build（phase35，`2dffef2`，全量核心 + 校验工具） | 51924849094 | success |
 | build（`a4744f3`，全量核心） | 51923566326 | success |
 | build（`2b79573`，全量核心） | 51921596813 | success |
@@ -255,8 +256,11 @@ FabricNavigationService.submitDynamic
 | fabric-client-autonav（phase27 only，`05b508b`） | 51929454369 | failure（phase27 25/28；已回退） |
 | fabric-client-autonav（phase27 only，`e455314`） | 51930500648 | failure（phase27 21/28；已回退） |
 | fabric-client-autonav（phase27 only，`ec18638`） | 51931913285 | failure（phase27 24/28；已回退） |
-| fabric-client-autonav（六套，`a976862`） | 51932975609 | 见第 9 节 |
-| build（`a976862`，全量核心 + 校验工具） | 51932972984 | 见第 9 节 |
+| fabric-client-autonav（六套，`a976862`） | 51932975609 | failure（phase27 27/28，entity_leaves_path 瞬时 UNKNOWN；其余五套通过） |
+| build（`a976862`，全量核心 + 校验工具） | 51932972984 | success |
+| fabric-client-autonav（phase27 only，`d4835f3`） | 51934220848 | success（phase27 28/28） |
+| fabric-client-autonav（六套，`d4835f3`） | 51935201108 | success（13/13、13/13、14/14、20/20、20/20、28/28） |
+| build（`d4835f3`，全量核心 + 校验工具） | 51935197991 | success |
 | fabric-client-autonav（phase26 only，`8090f6b`） | 51927255717 | success（phase26 20/20） |
 | fabric-client-autonav（acceptance+phase26，`c7f2ff8`） | 51925963481 | acceptance 13/13；phase26 17/20 |
 | fabric-client-autonav（acceptance+phase26，`2dffef2`） | 51924852003 | acceptance 12/13；phase26 17/20 |

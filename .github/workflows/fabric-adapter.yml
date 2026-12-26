@@ -27,6 +27,13 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew -p fabric-adapter build --no-daemon --info
+      - name: Upload fabric-adapter jar
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabric-adapter-jar
+          path: fabric-adapter/build/libs/*.jar
+          if-no-files-found: ignore
       - name: Summarize fabric-adapter test results
         if: always()
         run: |

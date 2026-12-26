@@ -224,7 +224,16 @@ public final class ClientPhase37PerfHarness {
                 sw.getGameRules().get(net.minecraft.world.GameRules.DO_WEATHER_CYCLE).set(false, server);
                 sw.getGameRules().get(net.minecraft.world.GameRules.DO_DAYLIGHT_CYCLE).set(false, server);
                 sw.setTimeOfDay(6000);
+                discardAmbientMobs(sw, ax, ay, az);
             });
+        }
+    }
+
+    private static void discardAmbientMobs(ServerWorld sw, int ax, int ay, int az) {
+        var box = new net.minecraft.util.math.Box(ax - 20, ay - 6, az - 20, ax + 24, ay + 12, az + 20);
+        for (var e : sw.getOtherEntities(null, box)) {
+            if (e instanceof net.minecraft.entity.mob.MobEntity
+                    || e instanceof net.minecraft.entity.passive.PassiveEntity) e.discard();
         }
     }
 
@@ -255,6 +264,7 @@ public final class ClientPhase37PerfHarness {
                             sw.setBlockState(new BlockPos(ax + dx, ay + dy, az + dz), air);
                         sw.setBlockState(new BlockPos(ax + dx, ay - 1, az + dz), stone);
                     }
+                discardAmbientMobs(sw, ax, ay, az);
                 var sp = server.getPlayerManager().getPlayer(uuid);
                 if (sp != null) sp.teleport(sw, ax + 0.5, ay, az + 0.5, 0f, 0f);
             });

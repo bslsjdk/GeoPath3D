@@ -838,12 +838,20 @@ public final class RecoverySession {
             return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
                     "landing trajectory ended while still airborne");
         }
-        ActionTrajectory.Sample sample = continuation.get(continuationIndex);
-        double err = real.player().feet().distance(sample.position());
-        if (continuationIndex > 0 && err > 0.5) {
-            return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
-                    "airborne recovery deviated by " + err + " at sample " + sample.tick());
+        // PHASE-36: continuation[k] is the state AFTER applying continuation[k].control() from
+        // the previous state (or the real state at recovery start for k == 0). At the start of
+        // this tick the real player is at continuation[continuationIndex - 1], not at the next
+        // sample; comparing against continuation[continuationIndex] was off by one tick and
+        // accumulated a false "deviated by ..." failure during real airborne FALL recovery.
+        if (continuationIndex > 0) {
+            ActionTrajectory.Sample expected = continuation.get(continuationIndex - 1);
+            double err = real.player().feet().distance(expected.position());
+            if (err > 0.5) {
+                return fail(ReplanFailureReason.AIRBORNE_RECOVERY_UNSAFE,
+                        "airborne recovery deviated by " + err + " at sample " + expected.tick());
+            }
         }
+        ActionTrajectory.Sample sample = continuation.get(continuationIndex);
         var ctl = sample.control();
         continuationIndex++;
         if (envelope != null && continuationIndex < continuation.size()) {

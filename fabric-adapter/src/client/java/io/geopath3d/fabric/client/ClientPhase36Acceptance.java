@@ -202,6 +202,17 @@ public final class ClientPhase36Acceptance extends ClientPhase20Acceptance {
         };
     }
 
+    @Override protected void beginPlan(MinecraftClient client, ClientPlayerEntity player) {
+        PlayerState ps = FabricPlayerStateAdapter.capture(player);
+        startPlayer = ps;
+        int px = (int) Math.floor(ps.x()), pz = (int) Math.floor(ps.z());
+        int fy = (int) Math.floor(ps.y());
+        int minY = (scenario == 13 || scenario == 14) ? fy - 8 : fy - 3;
+        collection = service.startCollection(source, px - 8, minY, pz - 8,
+                px + 10, fy + 4, pz + 8, 0.5, 512, player);
+        phase = 3;
+    }
+
     @Override protected void extra(MinecraftClient client, ClientWorld world, ClientPlayerEntity player) {
         if (!arenaBuilt) { arenaWait(client, player); return; }
     }

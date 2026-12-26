@@ -17,6 +17,7 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 
 import java.io.FileWriter;
 import java.io.PrintWriter;
@@ -60,6 +61,7 @@ public final class ClientAutoNavAcceptance {
     };
 
     private int scenario;
+    private int planAttempts; // PHASE-34: per-scenario plan attempts (transient race retry)
     private int phase; // 0=init, 1=settle/reset, 2=collect, 3=waiting plan, 4=execute, 5=done, 6=arena
     private int ticks;
     private int scenarioTicks;
@@ -171,6 +173,7 @@ public final class ClientAutoNavAcceptance {
             execution = new FabricNavigationExecution();
         }
         stage = 0;
+        planAttempts = 0;
         wallPlaced = false;
         manualPressTicks = 0;
         scenarioDetail = "";
@@ -370,6 +373,7 @@ public final class ClientAutoNavAcceptance {
     }
 
     private void submitPlan(MinecraftClient client) {
+        planAttempts++;
         long planStart = System.nanoTime();
         service.submit(collection, startPlayer, goal, 0.5,
                 SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
@@ -382,6 +386,25 @@ public final class ClientAutoNavAcceptance {
                     event("plan " + (System.nanoTime() - planStart) / 1e6 + "ms -> "
                             + accepted.status() + " (" + accepted.note() + ")");
                     if (!accepted.usable()) {
+                        // PHASE-34: a transient version race (the client world is still
+                        // receiving block/chunk updates while the snapshot is planned) must
+                        // re-collect and retry the SAME goal. Falling back to the next
+                        // candidate changed detour_wall/turn_waypoint into a different, unobstructed
+                        // goal (straight 4.0 path, yawChange 0) and bypassed the scenario's wall.
+                        String note = accepted.note() == null ? "" : accepted.note();
+                        boolean transientRace = note.contains("live region version")
+                                || note.contains("newer request")
+                                || note.contains("player moved during planning");
+                        if (transientRace && planAttempts < 4) {
+                            event("transient plan race; retrying the same goal (attempt " + planAttempts + "): " + note);
+                            beginCollect(client, client.player);
+                            return;
+                        }
+                        if (scenario == 1 || scenario == 2) {
+                            // fixed wall/corner scenarios: another candidate would bypass the obstacle
+                            failScenario(client, "not-usable:" + accepted.status() + ":" + note);
+                            return;
+                        }
                         if (candidateIndex + 1 < candidates.size()) {
                             candidateIndex++;
                             goal = candidates.get(candidateIndex);
@@ -455,8 +478,16 @@ public final class ClientAutoNavAcceptance {
             }
             case 6 -> {
                 if (stage == 0 && execution.ticks() >= 5) {
-                    player.setPosition(player.getX(), player.getY(), player.getZ() + 1.6);
-                    event("moved player 1.6 off path at t=" + ticks);
+                    // PHASE-34: a controlled REAL physical perturbation (sideways velocity
+                    // impulse), never a coordinate teleport. With ground friction the 0.75
+                    // blocks/tick impulse slides the player ~1.6 blocks off the path: beyond
+                    // maxDeviation (1.0) and below hardDeviation (2.0) -> the controller must
+                    // detect the deviation, release input and PAUSE for revalidation.
+                    float yawRad = (float) Math.toRadians(player.getYaw());
+                    double fx = -Math.sin(yawRad), fz = Math.cos(yawRad);
+                    var v = player.getVelocity();
+                    player.setVelocity(new Vec3d(v.x - fz * 0.75, v.y, v.z + fx * 0.75));
+                    event("applied sideways velocity impulse 0.75 (real physics) at t=" + ticks);
                     stage = 1;
                 }
             }

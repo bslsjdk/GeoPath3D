@@ -597,8 +597,20 @@ public final class NavigationExecutionController {
         double deviation = distanceToAction(action, p.x(), p.y(), p.z());
         if (deviation > ACTION_DEVIATION_TOLERANCE) {
             actionFailTicks++;
-            if (actionFailTicks >= ACTION_DEVIATION_FAIL_TICKS) {
+            if (deviation > hardDeviation) {
+                // PHASE-34: beyond hardDeviation (2.0) the deviation is unrecoverable -> FAILED.
                 fail(State.FAILED, "action trajectory deviation=" + round(deviation));
+                return out();
+            }
+            if (actionFailTicks >= ACTION_DEVIATION_FAIL_TICKS) {
+                // PHASE-34: a soft deviation (maxDeviation..hardDeviation) is recoverable: the
+                // state-machine contract says RUNNING -> PAUSED on deviation for revalidation,
+                // release input and let the caller revalidate/resume. Previously the action
+                // trajectory check FAILED every deviation > 0.9 after 12 ticks, which
+                // contradicted the polyline contract (deviation 1.0..2.0 pauses, > 2.0 fails)
+                // and broke the real-client deviation acceptance (1.6-block push -> FAILED).
+                pause();
+                lastNote = "action trajectory deviation; paused for revalidation: deviation=" + round(deviation);
                 return out();
             }
         } else {

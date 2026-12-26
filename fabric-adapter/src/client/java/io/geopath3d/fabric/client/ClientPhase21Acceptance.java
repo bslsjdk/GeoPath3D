@@ -220,6 +220,15 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
         submitPlan(client);
     }
 
+    /** PHASE-34: transient planning race (not a real NO_PATH / blocked verdict). */
+    private static boolean isTransientRace(io.geopath3d.fabric.FabricNavigationService.Result accepted) {
+        if (accepted == null || accepted.usable()) return false;
+        if (accepted.status() == io.geopath3d.runtime.NavigationCoordinator.Status.STALE) return true;
+        String note = accepted.note() == null ? "" : accepted.note();
+        return note.contains("live region version") || note.contains("newer request")
+                || note.contains("player moved during planning");
+    }
+
     @Override
     protected void submitPlan(MinecraftClient client) {
         planAttempts++;
@@ -233,7 +242,18 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                             String.valueOf(client.world.getRegistryKey()));
                     event("plan -> " + accepted.status() + " (" + accepted.note() + ")");
                     if (expectNoPath) {
-                        boolean rejected = !accepted.usable() || accepted.path() == null;
+                        // PHASE-34: a transient STALE (live region version changed during
+                        // planning) is NOT proof that the goal has no path: retry the same goal
+                        // first, and only a genuine planner REJECTION counts as noPathSeen.
+                        // The baseline run passed pillar_too_high_unreachable on a STALE result.
+                        if (isTransientRace(accepted) && planAttempts < 4) {
+                            event("transient plan race, retrying same goal: " + accepted.note());
+                            beginPlan(client, client.player);
+                            return;
+                        }
+                        boolean rejected = accepted.status()
+                                == io.geopath3d.runtime.NavigationCoordinator.Status.REJECTED
+                                && accepted.path() == null;
                         noPathSeen = rejected;
                         scenarioPassed = rejected;
                         scenarioDetail = "status=" + accepted.status() + " note=" + accepted.note()
@@ -243,20 +263,16 @@ public final class ClientPhase21Acceptance extends ClientPhase20Acceptance {
                         return;
                     }
                     if (!accepted.usable()) {
-                        // a live-region-version race is transient: re-collect and retry the SAME
-                        // goal instead of silently falling back to a different candidate
-                        boolean transientRace = planAttempts < 4
-                                && (accepted.status() == io.geopath3d.runtime.NavigationCoordinator.Status.REJECTED
-                                && accepted.note() != null
-                                && accepted.note().contains("live region version"));
-                        if (transientRace) {
+                        // PHASE-34: a live-region-version race (STALE) is transient: re-collect
+                        // and retry the SAME goal. Every Phase21 scenario has a fixed geometry
+                        // and goal (goalFor()); falling back to another candidate silently
+                        // bypassed the stairs/wall geometry (stairs_up walked to +z instead).
+                        if (isTransientRace(accepted) && planAttempts < 4) {
                             event("transient plan race, retrying same goal: " + accepted.note());
                             beginPlan(client, client.player);
-                        } else if (candidateIndex + 1 < candidates.size()) {
-                            candidateIndex++;
-                            goal = candidates.get(candidateIndex);
-                            beginPlan(client, client.player);
-                        } else failScenario(client, "not-usable:" + accepted.status());
+                            return;
+                        }
+                        failScenario(client, "not-usable:" + accepted.status() + ":" + accepted.note());
                         return;
                     }
                     plannedPath = accepted.path();

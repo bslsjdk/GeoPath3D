@@ -194,3 +194,45 @@ if (place.executable()) {
 7. `PlanOutput.executable()` 为 false 时绝不能执行；目标解析失败不要“就近凑合”。
 8. 玩家不满足 `groundNavigationEligible()`（水中/熔岩/飞行/游泳/骑乘）时规划/解析会拒绝或抛异常。
 9. 规划/验证在后台线程只读不可变快照；主线程只做有界采集和输入应用。
+
+## 10. Bridge 数据 → GeoPath3D 字段清单（阶段 4 协议设计参考）
+
+mc-ai Bridge IPC 至少需要提供以下字段，才能无损实现 `WorldStateSource` / `EntityObservation` /
+`PlayerState`（字段名可不同，语义需一致）：
+
+**会话/身份**：`worldToken`（每个世界会话唯一，切换世界/维度必须变化）、`dimension`（如
+`minecraft:overworld`）、`sessionTick`（mc-ai 维护的会话内单调 tick，不随世界时间跳变）、
+`minY`/`maxY`。
+
+**区块**（每列）：`state` = LOADED（存在且 FULL）/ UNLOADED / UPDATING（可选）；
+`chunkVersion`（区块内容变化递增）；`chunkLifecycleVersion`（加载/卸载/替换/整包刷新递增）；
+`reliable`（钩子是否覆盖所有碰撞相关变化；覆盖不全时明确 `false`）。
+
+**方块碰撞形状**（每个非空方块）：方块坐标 + 多盒列表（每盒相对方块坐标或世界坐标的 6 个界；
+空碰撞不发送，接收方映射为 `null`；楼梯/半砖/栅栏/门/活板门等必须保留真实多盒，不能合并外接盒）。
+建议按 `ShapeTable` 去重 + 每方块引用 shapeId，减少流量。
+
+**表面属性**（每个移动相关方块）：`slipperiness`、`velocityMultiplier`、`jumpVelocityMultiplier`、
+`stepHeight`；读不到/模组方块/流体 → UNKNOWN（不要发默认值）。
+
+**变更事件**：方块更新（原坐标 + 受影响区域 min/max + 版本号 + kind；栅栏/墙/楼梯等邻接形状变化要把
+邻居或整列纳入区域）、区块加载/卸载/刷新事件、世界/维度切换事件；带 `complete`/`incomplete` 标记
+（历史截断、版本跳变、背压丢事件时必须标记不完整，触发保守 STALE 或全量重同步）；重同步后给出完整
+快照 + 新版本号。
+
+**玩家状态**（每 tick）：脚底中心 x,y,z；width/height；onGround/inWater/inLava/flying/swimming/passenger；
+速度 vx,vy,vz（方块/tick）；yaw/pitch（度）；同一 `sessionTick`。
+
+**实体观测**（每 tick，可见/已加载实体）：entityId、entityType、形状（以位置为中心的局部 AABB）、
+position（观测 tick 的脚底中心）、velocity（方块/tick）、observedTick、worldToken、dimension、
+validToTick（预测窗口上界，过期即不可用）；运动模型分类（CONSTANT_VELOCITY / BOUNDED_ACCELERATION /
+UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.record(...)` +
+`EntityObservation.fromClassification(...)` 生成；无法证明模型时用 `EntityObservation.unknownMotion(...)`，
+不要清零速度或伪造静止）。
+
+**动态 revision**：实体集合/观测变化时递增（`DynamicRevision` 语义）；`RunningDynamicMonitor` 与
+`PlanScheduleGate` 依赖动态 revision 与 `TimedPath.dynamicRevision` 一致。
+
+**执行反馈**：`NavigationExecutionController.Output` 的 forward/sideways/yaw/jump 由 Bridge 写入客户端
+输入；`releaseInput=true` 或非 RUNNING 立即释放并恢复原输入；输入应用结果/玩家实际状态在下一 tick
+状态流中回传。

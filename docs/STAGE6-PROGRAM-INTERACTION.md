@@ -148,6 +148,10 @@ GeoPath3D 固定 0.3.8：
   与 `blockIdAt`（`96b7076`：`blockId=minecraft:stone`）。
 - **程序运行时**：`GeoPathProgramRunner` 递归执行 `CompiledProgram.root`（`30d35f2`）；`InteractionVerifier`
   选站位与 `verifyMethod` 校验（`714cb40`）。
+- **Host 接线与程序运行时实机**（`7ade0c0`）：`GeoPathBridgeHost` 实现 `GeoPathProgramRunner.Host`
+  （`moveTo` 新建导航会话、`waitTicks`/`lookAt` 释放输入、`state()` 从最新 `player_state` + `blockIdAt`
+  重建 `ProgramState`）；程序 `Move(东 4 格) → Wait(5) → LookAt(90,0) → Move(回起点)` 在真实客户端
+  跑通：`GEO_PROGRAM_PROBE_RESULT ok=true note=program complete`、`GEO_PROGRAM_PROBE_OK`。
 - **端到端放置 + 验证**（`e109cd6`，run `52096411438`）：
   `GEO_PLACE_PROBE_PLAN status=OK stands=8 target=-4,-60,-10` →
   `GEO_PLACE_PROBE_STAND feet=-3.025,-60.0,-8.677 yaw=150 pitch=59.61 eye=1.878` →
@@ -155,8 +159,8 @@ GeoPath3D 固定 0.3.8：
   `GEO_PLACE_PROBE_DELTA pos=-4,-60,-10 stateId=5` →
   `GEO_PLACE_PROBE_VERIFY blockId=minecraft:stone expected=minecraft:stone blockOk=true` →
   `GEO_PLACE_PROBE_INV_DIFF {minecraft:stone=-1}` → `GEO_PLACE_PROBE_OK`。
-- CI run `52096405318` / `52096411438`：build、`geopath-place-probe`、`geopath-blockchange/nav/state/
-  delta-probe`、`bridge-ipc-experiment` 全部成功。
+- CI run `52096405318` / `52096411438` 与 `52098870663` / `52098876990`：build、`geopath-place-probe`、
+  `geopath-program-probe`、`geopath-blockchange/nav/state/delta-probe`、`bridge-ipc-experiment` 全部成功。
 
 引擎侧在阶段 6 修掉的问题：`planPlace` 站位必须不与目标格相交（0.3.8，原版服务端拒绝在玩家碰撞箱内
 放方块；通用 BlockFace 解析被最近 8 个候选截断，过滤后为空）。

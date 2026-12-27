@@ -76,3 +76,29 @@ Gradle 任务 `benchmarkStage8`，CI workflow `benchmark-stage8.yml`。
 远未达到 10 MB 量级的目标；耗时两轮 runner CPU 型号不同（9V45 vs 9V74），不可直接比较。
 数值语义不变（693/693 测试通过）。真正要降一个数量级，需要更彻底的零分配改造（可变盒/状态缓冲、
 Sample 缓冲、避免每 tick 的 `Surface`/`Vector3`/`AABB` 分配），留待下一轮。
+
+## 6. 零分配改造方案（下一轮，设计已定）
+
+动态规划分配的大头按来源拆（8 格空障碍约 186 MB / 次）：
+
+1. `JumpDynamics.step` 每 tick 的临时对象：`box = localBox.translate(pos)`、`box.stretch(...)`、
+   `resolve` 内的 AABB/Vector3/`stepColliders`/`stepHeights`/`Double` 装箱、`State`/`StepResult`/
+   速度与位移 `Vector3`、`SnapshotMotionQuery` 的 `Surface`（已加单条目缓存）。
+2. `collectColliders`：每次调用创建捕获 lambda（`forEach(query, id -> ...)`）并对每个相交碰撞体
+   通过 `appendBoxes` 分配一个世界 AABB（translation-only 变换也会 `translate` 新建）。
+3. 输出本身：每个成功候选动作构造 `Sample`（位置/速度 `Vector3` + `Control`）约 20 个/tick，
+   且 `ActionTrajectoryVerifier` 会重放一遍轨迹。**这部分是必须保留的输出**，不能算进"可省"。
+
+改造方案：
+- `resolve`/`resolveAxes`/`clipAxis` 增加 double 盒（6 double）与 double[3] 输出重载，`step` 内部走
+  无分配版本；旧 public `resolve(...)` 保留（测试比较 fast/ref 用）。数值运算顺序与现有实现逐行一致。
+- `collectColliders` 改为不捕获的迭代（SpatialIndex 暴露可复用 id 缓冲/LongConsumer 对象）+
+  translation-only 世界 AABB 按碰撞对象缓存（快照不可变，缓存按 snapshot revision 失效）。
+- `ActionGenerator`/`ActionTrajectoryVerifier` 的逐步模拟用 double 缓冲记录状态，成功时再构造
+  `Sample`/`State`；`StepResult` 的 requested/adjusted 只在调试/测试用（外部无调用方），可改为不填充。
+- `Surface` 保留单条目位置缓存；`Sample` 的 Vector3 必须值拷贝。
+
+现实目标：把**临时对象**降到接近零，分配只剩输出轨迹（每成功动作约 20 个 `Sample`）。按 8 格路径
+约 3.8k 状态、每状态 ~12 个成功候选估算，动态规划分配可望从 ~186 MB 降到 ~60–100 MB（-50~70%）；
+降到 10 MB 量级不现实，除非改变"为每个候选生成完整轨迹"的算法。改造后需 693 测试全过、同一
+`benchmarkStage8` 基准对比，并尽量在同一 CPU 型号的 runner 上比较耗时。

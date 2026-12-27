@@ -2,6 +2,15 @@ name: benchmark-stage8
 
 on:
   workflow_dispatch:
+    inputs:
+      reps:
+        description: 'REPS for timed operations'
+        required: false
+        default: '5'
+      rounds:
+        description: 'Long-run stability rounds'
+        required: false
+        default: '12'
   push:
     branches: [bootstrap]
 
@@ -17,7 +26,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Run stage 8 baseline benchmark
-        run: ./gradlew benchmarkStage8 -Pstage8Commit=${{ github.sha }} -Pstage8Reps=5 -Pstage8Rounds=12 --no-daemon
+        run: ./gradlew benchmarkStage8 -Pstage8Commit=${{ github.sha }} -Pstage8Reps=${{ github.event.inputs.reps || '5' }} -Pstage8Rounds=${{ github.event.inputs.rounds || '12' }} --no-daemon
       - name: Collect environment
         run: |
           {

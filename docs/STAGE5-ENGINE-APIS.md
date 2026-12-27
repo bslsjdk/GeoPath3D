@@ -84,3 +84,32 @@
 
 - 0.2.0 保持协议版本 `1.0`，相对 0.1.0 为向后兼容新增；mc-ai 可在阶段 5 升级固定版本到 0.2.0
 - 所有新增 API 均为纯 Java，无 Minecraft/Fabric 依赖；核心 `src/main/java` 仍无任何 MC/Fabric import
+
+## 阶段 5 联调实机证据（mc-ai 侧，2026-12-27）
+
+以下结果由 mc-ai（Agent B，PR #120 系列）在真实原版 1.21.1 客户端 + Bridge Agent + 常驻专用服务器上跑出，
+GeoPath3D 固定 0.3.6；引擎侧对应 0.3.0–0.3.6 的接口/门禁修复。证据行摘自 mc-ai 探针输出与 CI：
+
+- **WorldStateSource 适配器**（mc-ai `a0c0afb`，PR #119）：`GEO_STATE_PROBE_OK`
+  （chunk=LOADED、groundY=138、shape=BoxShape、surfaceKnown=true、env=24、reliable=true）。
+- **采集 → GoalResolver → PlanOutput → controller**（`GeoPathNavigationSession`）：真实客户端
+  `GEO_NAV_PROBE_RESULT ticks=109 moved=4.531 remaining=0.557`、`GEO_NAV_PROBE_OK`（PR #120）。
+- **超平坦探针**（`8b065a7`）：`GEO_NAV_PROBE_START x=-6.500 y=-60.000 z=5.500 goal=-8.500,-60.000,3.500`
+  → `ticks=46 moved=2.331 remaining=0.498 phase=RUNNING detail=running 2/2` → `GEO_NAV_PROBE_OK`，
+  日志无 `dynamic planning rejected`（动态时间扩展规划直接通过，`predictionWindowEnd=600`）。
+- **真实方块变化与版本门禁**（`81e6282`、`87766b8`）：
+  `GEO_NAV_PROBE_DELTA pos=-7,-60,-8 stateId=4 env=113`；
+  `GEO_NAV_PROBE_DELTA_VERIFY stateMatches=true snapshotState=4 deltaState=4 env=112->113 bumpedChunks=9`；
+  场景 A（走廊外同区块改方块）`GATE ok adopted env=2->3` → `ARRIVED ticks=224`；
+  场景 B（走廊内放墙）`GATE stale block changed in path corridor at 12,-60,4 affected=[11..13,-61..-59,3..5]`
+  → `RECOVERY INVALIDATED → SNAPSHOT_REFRESH → PLANNING → RECOVERED state=RUNNING` → `ARRIVED ticks=348`；
+  场景 C（放墙后 0.3s 撤回，二次失效）→ `ARRIVED ticks=532`；
+  `GEO_NAV_PROBE_FILL_VERIFY deltas=2 env=37->52`（`/fill` 的 chunk_delta_update 路径）。
+- **恢复与屏幕/输入**（`4a35b86`、`5dd3cb0`）：Agent 屏幕打开时恢复原始输入并丢弃排队命令；
+  探针 `controllable=false` 先 release 再处理；探针服务器 `difficulty=peaceful` + `spawn-monsters=false`
+  消除超平坦刷怪导致的死亡屏偶发；`bridge-ipc` 也改用常驻超平坦服务器。
+  CI run `52075356859` / `52075364251` 全部作业（build、blockchange、delta、nav、state、bridge-ipc、
+  headless、launcher-vanilla、fabric）成功。
+
+引擎侧在联调中修掉的问题：`PathVersionGate` 空变更记录放行（0.3.3）、时间扩展规划窗口诊断
+（0.3.4）、jump 启动窗口可配置（0.3.5）、移动中玩家恢复容错（0.3.6）。

@@ -215,3 +215,20 @@ JDK 21.0.13.1；artifact `geopath3d-benchmark-stage8`（`environment.txt` +
   manifest `Implementation-Version: 0.3.9`、`GeoPath3D-Protocol-Version: 1.0`）；sources SHA-256
   `c951e43facf818f27f8c17e5764a6aa029bb115cd11678e969476d036968cc59`；`SHA256SUMS` 用
   `sha256sum -c` 验证通过。mc-ai 确认探针回归前 0.3.8 pin 继续不动。
+
+## 9. 200 轮长稳验证（2026-12-27）
+
+`benchmark-stage8` 工作流加了 `workflow_dispatch` 输入 `reps`/`rounds`（默认仍 5/12，提交
+`c9a6c1d`），云端 dispatch 跑 `reps=5 rounds=200`：run `52135790316`，commit `c9a6c1d`，
+CPU `AMD EPYC 9V74`（4 核），`-Xmx1g -XX:+UseG1GC`，artifact
+`geopath3d-benchmark-stage8`（id `17986408850`）。
+
+- 长稳 200 轮（每轮：快照采集+构建、静态 A*、动态规划空障碍、一次世界变更）：P50 **49.613 ms**，
+  P95 59.488 ms，max 67.764 ms，mean 51.055 ms；合计分配 **4077.97 MB**（20.39 MB/轮）。
+- retained heap（每 33 轮强制 GC 后采样）：11.0 → 10.7 → 10.7 → 10.7 → 10.7 → 10.7 MB，
+  200 轮无增长；线程数始终 6；GC 66 次共 245 ms（G1 约 3.7 ms/次，与轮次线性，无堆积）。
+- 同 run 其他项（EPYC 9V74）：快照采集 6.763 ms / 8.41 MB（5 次）；静态规划 1.242 ms /
+  0.79 MB；动态规划空障碍 82.684 ms / 97.85 MB；1 障碍 384.291 ms / 554.68 MB；
+  controller tick 0.007 ms / 0.13 MB（20 次）。
+- 结论：引擎侧在 200 轮长跑下内存/线程/GC 稳定，无泄漏；剩余待办只有 mc-ai 客户端侧真实长跑
+  内存数据，用于对照 mc-ai + MC + 引擎合计 ~1 GB 预算。

@@ -20,5 +20,15 @@ public final class BruteForceSpatialIndex implements SpatialIndex {
         }
         return out;
     }
+    @Override public void forEachBox(double minX, double minY, double minZ,
+                                     double maxX, double maxY, double maxZ,
+                                     java.util.function.LongConsumer consumer) {
+        for (Map.Entry<Long, AABB> e : entries.entrySet()) {
+            AABB b = e.getValue();
+            if (b.minX() <= maxX && b.maxX() >= minX
+                    && b.minY() <= maxY && b.maxY() >= minY
+                    && b.minZ() <= maxZ && b.maxZ() >= minZ) consumer.accept(e.getKey());
+        }
+    }
     @Override public int size() { return entries.size(); }
 }

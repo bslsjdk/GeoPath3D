@@ -36,4 +36,16 @@ public interface DynamicObstacle {
         double e = errorAt(t1);
         return Double.isFinite(e) ? e : Double.NaN;
     }
+
+    /**
+     * PHASE-38: allocation-free variant of {@link #boundsOver(double, double)} writing
+     * {minX,minY,minZ,maxX,maxY,maxZ} into out[0..5]. Same volume and same exceptions as
+     * boundsOver; the default delegates to boundsOver, implementations should override it to
+     * avoid allocating an AABB per query.
+     */
+    default void boundsOverBox(double t0, double t1, double[] out) {
+        AABB b = boundsOver(t0, t1);
+        out[0] = b.minX(); out[1] = b.minY(); out[2] = b.minZ();
+        out[3] = b.maxX(); out[4] = b.maxY(); out[5] = b.maxZ();
+    }
 }

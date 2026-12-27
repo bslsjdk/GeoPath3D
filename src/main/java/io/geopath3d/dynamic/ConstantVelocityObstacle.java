@@ -1,6 +1,7 @@
 package io.geopath3d.dynamic;
 
 import io.geopath3d.geometry.AABB;
+import io.geopath3d.geometry.BoxShape;
 import io.geopath3d.geometry.Shape3D;
 import io.geopath3d.math.Transform3D;
 import io.geopath3d.math.Vector3;
@@ -51,6 +52,48 @@ public final class ConstantVelocityObstacle implements DynamicObstacle {
         return new AABB(
                 new Vector3(Math.min(b0.minX(), b1.minX()) - err, Math.min(b0.minY(), b1.minY()) - err, Math.min(b0.minZ(), b1.minZ()) - err),
                 new Vector3(Math.max(b0.maxX(), b1.maxX()) + err, Math.max(b0.maxY(), b1.maxY()) + err, Math.max(b0.maxZ(), b1.maxZ()) + err));
+    }
+
+    /**
+     * PHASE-38: allocation-free boundsOver. The obstacle transform is translation-only, so the
+     * world box of a BoxShape at time t is its local box translated by
+     * start.translation + velocity * (t - validFrom); the math and the error expansion are
+     * identical to boundsOver (same operation order). Non-box shapes fall back to the default.
+     */
+    @Override public void boundsOverBox(double t0, double t1, double[] out) {
+        if (!(shape instanceof BoxShape bs) || !isIdentityRotation(start)) {
+            DynamicObstacle.super.boundsOverBox(t0, t1, out);
+            return;
+        }
+        if (t0 > t1 || t0 < validFrom || t1 > validTo) throw new IllegalArgumentException("invalid time range");
+        AABB lb = bs.box();
+        double sx = start.translation().x(), sy = start.translation().y(), sz = start.translation().z();
+        double vx = velocity.x(), vy = velocity.y(), vz = velocity.z();
+        double dt0 = t0 - validFrom, dt1 = t1 - validFrom;
+        double tx0 = sx + vx * dt0, ty0 = sy + vy * dt0, tz0 = sz + vz * dt0;
+        double tx1 = sx + vx * dt1, ty1 = sy + vy * dt1, tz1 = sz + vz * dt1;
+        double err = errorRate * (t1 - validFrom);
+        double minX = Math.min(lb.minX() + tx0, lb.minX() + tx1) - err;
+        double minY = Math.min(lb.minY() + ty0, lb.minY() + ty1) - err;
+        double minZ = Math.min(lb.minZ() + tz0, lb.minZ() + tz1) - err;
+        double maxX = Math.max(lb.maxX() + tx0, lb.maxX() + tx1) + err;
+        double maxY = Math.max(lb.maxY() + ty0, lb.maxY() + ty1) + err;
+        double maxZ = Math.max(lb.maxZ() + tz0, lb.maxZ() + tz1) + err;
+        // Same validation as the AABB/Vector3 construction path of boundsOver: a non-finite
+        // error bound (UNKNOWN) or an overflowing translation must fail loudly, never yield a
+        // box that silently compares as "not intersecting".
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)
+                || minX > maxX || minY > maxY || minZ > maxZ)
+            throw new IllegalArgumentException("non-finite obstacle bounds");
+        out[0] = minX; out[1] = minY; out[2] = minZ;
+        out[3] = maxX; out[4] = maxY; out[5] = maxZ;
+    }
+
+    /** Same identity-rotation rule as BoxShape.worldBounds (rotation is preserved by transformAt). */
+    private static boolean isIdentityRotation(Transform3D t) {
+        var r = t.rotation();
+        return r.x() == 0 && r.y() == 0 && r.z() == 0 && (r.w() == 1 || r.w() == -1);
     }
 
     public Vector3 velocity() { return velocity; }

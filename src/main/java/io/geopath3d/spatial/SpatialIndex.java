@@ -20,6 +20,16 @@ public interface SpatialIndex {
     default void forEach(AABB region, LongConsumer consumer) {
         for (Long id : query(region)) consumer.accept(id);
     }
+
+    /**
+     * PHASE-38: same as {@link #forEach(AABB, LongConsumer)} with the query region given as a
+     * double tuple, so hot callers do not allocate a query AABB. Implementations should
+     * override this to avoid materialising the region; the default delegates to forEach.
+     */
+    default void forEachBox(double minX, double minY, double minZ,
+                            double maxX, double maxY, double maxZ, LongConsumer consumer) {
+        forEach(AABB.of(minX, minY, minZ, maxX, maxY, maxZ), consumer);
+    }
     /** True if this index returns a superset (never misses) of true intersections. */
     default boolean isConservative() { return true; }
 }

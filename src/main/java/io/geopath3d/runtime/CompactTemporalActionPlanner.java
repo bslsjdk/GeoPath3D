@@ -164,8 +164,17 @@ public final class CompactTemporalActionPlanner {
     private final CollisionWorld world;
     private final Config cfg;
     private final DynamicCollisionDetector detector = new DynamicCollisionDetector();
-    /** PHASE-27: WAIT actions per plan, per position: one simulation builds all durations. */
-    private final java.util.Map<Key, Action[]> waitCache = new java.util.HashMap<>();
+    /**
+     * PHASE-38 step 3b: WAIT support caches. The valid duration per position is determined by
+     * one cheap simulation; the WAIT action objects are materialised only for wait edges that
+     * actually enter the open set (the old per-position Action[] of all prefixes allocated
+     * O(maxWaitTicks^2) samples for every rest position, most of them never used).
+     */
+    private final java.util.Map<Key, Integer> waitValidCache = new java.util.HashMap<>();
+    private final java.util.Map<Key, Action> waitActionCache = new java.util.HashMap<>();
+    private final java.util.Map<Key, Boolean> waitStartOkCache = new java.util.HashMap<>();
+    private final java.util.List<DynamicObstacle> relevantScratch = new ArrayList<>();
+    private final double[] obBoundsScratch = new double[6];
     private SupportModel support;
     private String lastDynReason;
 
@@ -193,7 +202,9 @@ public final class CompactTemporalActionPlanner {
                        java.util.function.BooleanSupplier cancelled) {
         PLAN_CALLS.incrementAndGet();
         audit.reset();
-        waitCache.clear();
+        waitValidCache.clear();
+        waitActionCache.clear();
+        waitStartOkCache.clear();
         try {
             return planInternal(start, goal, startTick, obstacles, predictionWindowEnd, cancelled);
         } finally {
@@ -357,12 +368,25 @@ public final class CompactTemporalActionPlanner {
                 // transitions there only multiplies (position, tick) states and exhausts the
                 // expansion budget on medium-length flat paths.
                 if (rest && cfg.maxWaitTicks() > 0 && !obstacles.isEmpty()) {
+                    Key posKey = new Key(cur.key.qx, cur.key.qy, cur.key.qz, 0L);
+                    Boolean startOk = waitStartOkCache.get(posKey);
+                    if (startOk == null) {
+                        var r0 = world.testCollision(profile.collisionShape(), Transform3D.translation(cur.pos));
+                        startOk = r0.supported() && !world.defaultPolicy().isCollision(r0.state());
+                        waitStartOkCache.put(posKey, startOk);
+                    }
+                    int validWait = -1;
                     int wait = cfg.waitGranularity();
                     while (wait <= cfg.maxWaitTicks()) {
                         long tAfter = cur.tick + wait;
                         if (tAfter > predictionWindowEnd) break;
+                        if (!startOk) {
+                            // the old waitSafe returned "start blocked" for the first wait
+                            dynamicChecks++;
+                            break;
+                        }
                         long tw0 = System.nanoTime();
-                        var wres = waitSafe(cur.pos, cur.tick, wait, obstacles, predictionWindowEnd);
+                        var wres = waitSafeObstacles(cur.pos, cur.tick, wait, obstacles, predictionWindowEnd);
                         tWait += System.nanoTime() - tw0;
                         dynamicChecks++;
                         if (wres != null) {
@@ -372,12 +396,12 @@ public final class CompactTemporalActionPlanner {
                         }
                         // PHASE-27: a proven WAIT is a REAL executable action (grounded rest
                         // macro, zero displacement, zero control), never an invisible time jump.
-                        Action[] waits = waitCache.computeIfAbsent(
-                                new Key(cur.key.qx, cur.key.qy, cur.key.qz, 0L),
-                                k -> io.geopath3d.action.WaitAction.buildPrefixes(
-                                        profile, world, cur.pos, cfg.maxWaitTicks()));
-                        Action waitAction = waits != null && wait <= waits.length ? waits[wait - 1] : null;
-                        if (waitAction != null) {
+                        if (validWait < 0) {
+                            validWait = waitValidCache.computeIfAbsent(posKey,
+                                    k -> io.geopath3d.action.WaitAction.validTicks(
+                                            profile, world, cur.pos, cfg.maxWaitTicks()));
+                        }
+                        if (wait <= validWait) {
                             waitTransitions++;
                             double ng = cur.g + wait;
                             Key nk = new Key(cur.key.qx, cur.key.qy, cur.key.qz, tAfter);
@@ -385,9 +409,18 @@ public final class CompactTemporalActionPlanner {
                             audit.generated++;
                             if (old == null || ng < old - 1e-12) {
                                 if (old != null) audit.reopened++;
-                                best.put(nk, ng);
-                                open.add(new Node(nk, ng, tAfter, ng + heuristic(cur.pos, goal), cur.pos, cur, waitAction, wait));
-                                audit.pushes++;
+                                Key wKey = new Key(cur.key.qx, cur.key.qy, cur.key.qz, wait);
+                                Action waitAction = waitActionCache.get(wKey);
+                                if (waitAction == null) {
+                                    waitAction = io.geopath3d.action.WaitAction.buildPrefix(
+                                            profile, world, cur.pos, wait);
+                                    if (waitAction != null) waitActionCache.put(wKey, waitAction);
+                                }
+                                if (waitAction != null) {
+                                    best.put(nk, ng);
+                                    open.add(new Node(nk, ng, tAfter, ng + heuristic(cur.pos, goal), cur.pos, cur, waitAction, wait));
+                                    audit.pushes++;
+                                }
                             } else audit.dominated++;
                         }
                         wait += cfg.waitGranularity();
@@ -452,13 +485,24 @@ public final class CompactTemporalActionPlanner {
                         tGen, tDyn, tWait, overhead, tRev), timed);
     }
 
-    /** Returns null when the WHOLE wait is proven safe, else a reason string. */
-    private String waitSafe(Vector3 pos, long fromTick, int waitTicks, List<DynamicObstacle> obstacles,
-                            long predictionWindowEnd) {
-        if (!support.isSupported(profile, pos)) return "no support";
+    /**
+     * Returns null when the WHOLE wait is proven safe against the dynamic obstacles, else a
+     * reason string. Ground support and the static start-blocked check are done once per
+     * position by the caller (PHASE-38 step 3b); the obstacle math is unchanged.
+     */
+    private String waitSafeObstacles(Vector3 pos, long fromTick, int waitTicks,
+                                     List<DynamicObstacle> obstacles, long predictionWindowEnd) {
         var body = profile.collisionShape();
-        var r0 = world.testCollision(body, Transform3D.translation(pos));
-        if (!r0.supported() || world.defaultPolicy().isCollision(r0.state())) return "start blocked";
+        double bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ;
+        if (body instanceof io.geopath3d.geometry.BoxShape bs) {
+            var lb = bs.box();
+            bMinX = lb.minX() + pos.x(); bMinY = lb.minY() + pos.y(); bMinZ = lb.minZ() + pos.z();
+            bMaxX = lb.maxX() + pos.x(); bMaxY = lb.maxY() + pos.y(); bMaxZ = lb.maxZ() + pos.z();
+        } else {
+            var wb = body.worldBounds(Transform3D.translation(pos));
+            bMinX = wb.minX(); bMinY = wb.minY(); bMinZ = wb.minZ();
+            bMaxX = wb.maxX(); bMaxY = wb.maxY(); bMaxZ = wb.maxZ();
+        }
         for (DynamicObstacle ob : obstacles) {
             if (ob.validTo() < fromTick) {
                 // PHASE-26: expired prediction is not "safe"; last-known inflated volume is risk
@@ -469,10 +513,9 @@ public final class CompactTemporalActionPlanner {
                     double err = ob.errorAt(hi);
                     if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
                     if (last != null && Double.isFinite(err)) {
-                        AABB inflated = new AABB(
-                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
-                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
-                        if (body.worldBounds(Transform3D.translation(pos)).intersects(inflated))
+                        if (last.minX() - err <= bMaxX && last.maxX() + err >= bMinX
+                                && last.minY() - err <= bMaxY && last.maxY() + err >= bMinY
+                                && last.minZ() - err <= bMaxZ && last.maxZ() + err >= bMinZ)
                             return "obstacle prediction expired at wait position";
                     }
                 } catch (RuntimeException ex) {
@@ -482,10 +525,9 @@ public final class CompactTemporalActionPlanner {
             }
             if (ob.validFrom() > fromTick + waitTicks) continue; // irrelevant
             // check every tick of the wait against the obstacle's swept bounds (conservative):
-            AABB obBounds;
-            try { obBounds = ob.boundsOver(fromTick, fromTick + waitTicks); }
+            double[] obBounds = obBoundsScratch;
+            try { ob.boundsOverBox(fromTick, fromTick + waitTicks, obBounds); }
             catch (RuntimeException e) { return "bounds"; }
-            AABB bodyAt = body.worldBounds(Transform3D.translation(pos));
             // PHASE-35: boundsOver already includes the prediction error envelope. The extra
             // inflation below is CONSERVATIVE (counts the error twice). It is kept deliberately:
             // removing it lets the A* planner emit long initial WAITs whose shifted schedule is
@@ -493,10 +535,10 @@ public final class CompactTemporalActionPlanner {
             // horizon). SIPP safe intervals use the single-inflation volume instead.
             double err = ob.maxErrorOver(fromTick, fromTick + waitTicks);
             if (!Double.isFinite(err)) return "error";
-            AABB inflated = new AABB(
-                    new Vector3(obBounds.minX() - err, obBounds.minY() - err, obBounds.minZ() - err),
-                    new Vector3(obBounds.maxX() + err, obBounds.maxY() + err, obBounds.maxZ() + err));
-            if (bodyAt.intersects(inflated)) return "obstacle enters player volume during wait";
+            if (obBounds[0] - err <= bMaxX && obBounds[3] + err >= bMinX
+                    && obBounds[1] - err <= bMaxY && obBounds[4] + err >= bMinY
+                    && obBounds[2] - err <= bMaxZ && obBounds[5] + err >= bMinZ)
+                return "obstacle enters player volume during wait";
         }
         return null;
     }
@@ -513,13 +555,39 @@ public final class CompactTemporalActionPlanner {
         var samples = action.trajectory().samples();
         if (samples.size() < 2) return "short trajectory";
         var body = profile.collisionShape();
-        // broad phase per action: trajectory swept AABB on the absolute time axis
-        AABB trajBounds = null;
-        for (var smp : samples) {
-            AABB b = body.worldBounds(Transform3D.translation(smp.position()));
-            trajBounds = trajBounds == null ? b : trajBounds.union(b);
+        // PHASE-38 step 3b: horizon check before any broad-phase work. The per-interval loop
+        // below rejects the action when any interval end exceeds the prediction window; the
+        // latest interval end is the largest sample tick, so one scan over the ticks is enough.
+        for (int i = 1; i < samples.size(); i++) {
+            if (startTick + samples.get(i).tick() > predictionWindowEnd)
+                return "interval beyond window";
         }
-        List<DynamicObstacle> relevant = new ArrayList<>();
+        // With no dynamic obstacles the per-interval loop below has no obstacle work left, so
+        // the whole trajectory broad phase can be skipped (identical verdict: null).
+        if (obstacles == null || obstacles.isEmpty()) return null;
+        // broad phase per action: trajectory swept AABB on the absolute time axis. Computed in
+        // doubles (no AABB/Vector3 per sample); the box of a BoxShape body at a sample position
+        // is the local box translated by the position.
+        double lMinX, lMinY, lMinZ, lMaxX, lMaxY, lMaxZ;
+        if (body instanceof io.geopath3d.geometry.BoxShape bs) {
+            var lb = bs.box();
+            lMinX = lb.minX(); lMinY = lb.minY(); lMinZ = lb.minZ();
+            lMaxX = lb.maxX(); lMaxY = lb.maxY(); lMaxZ = lb.maxZ();
+        } else {
+            var lb = body.worldBounds(Transform3D.IDENTITY);
+            lMinX = lb.minX(); lMinY = lb.minY(); lMinZ = lb.minZ();
+            lMaxX = lb.maxX(); lMaxY = lb.maxY(); lMaxZ = lb.maxZ();
+        }
+        double tMinX = Double.POSITIVE_INFINITY, tMinY = Double.POSITIVE_INFINITY, tMinZ = Double.POSITIVE_INFINITY;
+        double tMaxX = Double.NEGATIVE_INFINITY, tMaxY = Double.NEGATIVE_INFINITY, tMaxZ = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < samples.size(); i++) {
+            var p = samples.get(i).position();
+            double x = p.x(), y = p.y(), z = p.z();
+            tMinX = Math.min(tMinX, lMinX + x); tMinY = Math.min(tMinY, lMinY + y); tMinZ = Math.min(tMinZ, lMinZ + z);
+            tMaxX = Math.max(tMaxX, lMaxX + x); tMaxY = Math.max(tMaxY, lMaxY + y); tMaxZ = Math.max(tMaxZ, lMaxZ + z);
+        }
+        List<DynamicObstacle> relevant = relevantScratch;
+        relevant.clear();
         long actionEnd = startTick + action.ticks();
         for (DynamicObstacle ob : obstacles) {
             // PHASE-26: an EXPIRED prediction is never extrapolated into "safe". If the obstacle's
@@ -537,10 +605,10 @@ public final class CompactTemporalActionPlanner {
                     double err = ob.errorAt(hi);
                     if (!Double.isFinite(err)) err = ob.maxErrorOver((long) Math.ceil(ob.validFrom()), hi);
                     if (last != null && Double.isFinite(err)) {
-                        AABB inflated = new AABB(
-                                new Vector3(last.minX() - err, last.minY() - err, last.minZ() - err),
-                                new Vector3(last.maxX() + err, last.maxY() + err, last.maxZ() + err));
-                        if (inflated.intersects(trajBounds)) return "obstacle prediction expired before action";
+                        if (last.minX() - err <= tMaxX && last.maxX() + err >= tMinX
+                                && last.minY() - err <= tMaxY && last.maxY() + err >= tMinY
+                                && last.minZ() - err <= tMaxZ && last.maxZ() + err >= tMinZ)
+                            return "obstacle prediction expired before action";
                     }
                 } catch (RuntimeException ex) {
                     return "obstacle expired and bounds unknown";
@@ -549,12 +617,16 @@ public final class CompactTemporalActionPlanner {
             }
             if (ob.validFrom() > actionEnd) continue; // not yet relevant
             try {
-                AABB obB = ob.boundsOver(Math.max(ob.validFrom(), startTick),
-                        Math.min(ob.validTo(), actionEnd));
-                if (obB != null && !obB.intersects(trajBounds)) continue; // spatially irrelevant
+                double[] obB = obBoundsScratch;
+                ob.boundsOverBox(Math.max(ob.validFrom(), startTick),
+                        Math.min(ob.validTo(), actionEnd), obB);
+                if (!(obB[0] <= tMaxX && obB[3] >= tMinX
+                        && obB[1] <= tMaxY && obB[4] >= tMinY
+                        && obB[2] <= tMaxZ && obB[5] >= tMinZ)) continue; // spatially irrelevant
             } catch (RuntimeException ignored) { }
             relevant.add(ob);
         }
+        if (relevant.isEmpty()) return null;
         for (int i = 0; i + 1 < samples.size(); i++) {
             long t0 = startTick + samples.get(i).tick();
             long t1 = startTick + samples.get(i + 1).tick();

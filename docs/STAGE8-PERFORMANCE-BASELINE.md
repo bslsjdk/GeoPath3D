@@ -117,3 +117,69 @@ Sample 缓冲、避免每 tick 的 `Surface`/`Vector3`/`AABB` 分配），留待
   `ActionGenerator`/`ActionTrajectoryVerifier` 需要时构造 `State`/`StepResult`/`Sample`；`collectColliders`
   的 query 改用 double 六元组（避免 `AABB.of`）；`Surface` 用缓存。做完再跑同一 `benchmarkStage8`
   基准对比（注明 CPU 型号）。
+
+### Step 3b（2026-12-27）：零分配 step / 验证器 / 规划器热路径
+
+改动（未发新版本，0.3.8 的 API/协议/门禁/语义不变；仅新增向后兼容的 default/重载方法）：
+
+1. **`JumpDynamics`**：新增 `FastStep`（每线程可变结果缓冲）与 `ColliderBuffer`（扁平 double
+   碰撞盒缓冲，6 double/盒）。`stepFast(...)` 以原始类型进出、零分配；public `step(...)` 改为
+   委托同一核心 `stepCore` 并在边界构造 `State`/`StepResult`。旧实现冻结为包内
+   `stepReference(...)` 仅供对拍测试。`resolveFast`/`resolveAxesFast`/`clipAxisFast`/
+   `collectStepHeightsFast` 全部改操作扁平 double 碰撞盒；自动上台阶候选列表/高度表用每线程
+   缓冲（无 `AABB`/`Double` 装箱）。
+2. **`collectCollidersFast`**：`SpatialIndex` 增加 default `forEachBox(double×6, LongConsumer)`
+   （`UniformGridSpatialIndex`/`BruteForceSpatialIndex` 覆盖），查询不再构造 `AABB`；消费者是
+   每线程 `BoxCollector` 对象（无捕获 lambda）；网格单元改用原始 long 键开放寻址表 + 数组值
+   （无 `CellKey`/`Long` 装箱、无 `HashSet` 迭代器分配）；世界盒直接写 double（translation-only
+   变换与旧 `AABB.translate` 运算一致，旋转/非盒仍 UNSUPPORTED）。
+3. **`EnvironmentMotionQuery`**：新增 `atFeet(double,double,double)` /
+   `velocityMultiplierAt(double,double,double)` default 重载；`SnapshotMotionQuery` 覆盖为
+   1024 槽直接映射块坐标缓存（`Surface` 只在块坐标首次出现时创建），`constant(p)` 直接返回
+   同一 `Surface`。
+4. **`ActionGenerator`**：`walk`/`jump` 用 `stepFast` + 每生成器 `double[]` 轨迹缓冲记录
+   `(px,py,pz,vx,vy,vz,forward,sideways,jumping,onGround)`，只在候选成功进入 `finish` 时物化
+   `Sample`/`Control`（被拒候选不再分配任何 Sample）；`computeTargetSupport` 的 5×5×3 到达网格
+   探测改原始坐标（无逐点 `Vector3`/数组）。
+5. **`ActionTrajectoryVerifier`**：回放改用 `stepFast`；整动作宽相位碰撞盒用 `ColliderBuffer`
+   扁平 double；逐样本身体重叠判定、逐 tick 位移 sweep 改用 `ContinuousCollisionDetector.
+   sweepAabbFast(...)`（与 `sweepAabb` 同一套 slab/穿透区间/初始接触分类数学，返回
+   NO_HIT/HIT_NOT_COLLISION/COLLIDES/UNSUPPORTED 代码 + tContact，零分配）。
+6. **`SupportModel`/`SupportSurfaceIndex`**：`isSupported` 的 BoxShape 足迹直接用本地盒
+   （不构造 `AABB`），索引查询改 `anyMatch(double×6, Predicate)` + 原始 long 键单元表；用每线程
+   `SupportProbe` 替代捕获 lambda；新增 public `isSupported(profile, double x, double y, double z)`
+   重载。
+7. **`CompactTemporalActionPlanner`**：`validateDynamic` 在无动态障碍时跳过整条轨迹宽相位
+   （窗口判定语义不变）；轨迹宽相位/障碍相交判定用 double 与 `DynamicObstacle.boundsOverBox`
+   （`ConstantVelocityObstacle` 覆盖为无分配实现，保留与 `boundsOver` 相同的非法时间/非有限
+   误差抛错语义）；WAIT 改为每位置一次 `WaitAction.validTicks`（同样的最长等待模拟+验证）+
+   仅在等待边真正进入 open 集时 `WaitAction.buildPrefix` 物化该时长动作（旧 `buildPrefixes`
+   每位置物化 0..maxWaitTicks 全部前缀，O(maxWaitTicks²) 个 Sample）。
+
+**正确性证据**：
+
+- 测试 697/697 通过（694 + 新增 `StepFastEquivalenceTest`（2 项，2400 组随机 step 输入与
+  `stepReference` 逐位对拍：位置/速度/requested/adjusted/标志/原因）+
+  `ActionGeneratorEquivalenceTest`（1 项：63 个接受动作、>500 tick 用 `stepReference` 重放
+  逐位对拍，覆盖 WALK/JUMP/STEP_UP/FALL 与 167 个被拒候选））。
+- **新旧版本逐位对拍**：用 `dec2bf8`（step 3a）编译旧构建、与本次新构建在同一场景集上导出
+  动作/TimedPath 文本（动作类型/ticks/cost/start/end/初始与终端速度/params/每个 Sample 的
+  位置·速度·onGround·control 的 double 位模式；63 个接受动作 + 167 个拒绝 + 空障碍动态规划
+  TimedPath + 移动障碍预算耗尽规划），两版输出 1317 行完全一致（`diff` 无差异）。
+
+**本地基准（同一台 aarch64 手机，`-Xmx512m`，reps=5，`Stage8BaselineBenchmark`）**：
+
+| 指标 | 旧 `dec2bf8` | step 3b | 变化 |
+|---|---|---|---|
+| 动态规划空障碍 分配 | 851.5 MB / 5 次（170.3 MB/次） | 98.1 MB / 5 次（19.6 MB/次） | **-88.5%** |
+| 动态规划 1 障碍 分配 | 6403.8 MB / 5 次（1280.8 MB/次） | 557.3 MB / 5 次（111.5 MB/次） | **-91.3%** |
+| 静态规划 分配 | 0.85 MB / 5 次 | 0.79 MB / 5 次 | -7% |
+| 快照采集 分配 | 8.95 MB / 5 次 | 8.41 MB / 5 次 | -6% |
+| 动态规划空障碍 P50 | 565.4 ms | 473.4 ms | 约 -16%（同机可比，噪声大） |
+| 动态规划 1 障碍 P50 | 3191.5 ms | 1779.9 ms | 约 -44%（同机可比，噪声大） |
+| retained heap（长稳） | 10.5–11.2 MB | 10.5–10.8 MB，6 轮稳定 | 无泄漏 |
+
+剩余分配主要是**输出本身**（每个接受动作的 `Sample`/`Vector3`/`Control`/`Action`/params 与
+规划器节点/Key/Map 条目），临时对象已基本归零（微探针：`stepFast` 0.0 B/tick、
+`collectCollidersFast` 0.0 B/次、`SupportModel.isSupported` 48 B/次来自快照支撑索引 supplier
+lambda）。云端 `benchmark-stage8` 结果见 §8。

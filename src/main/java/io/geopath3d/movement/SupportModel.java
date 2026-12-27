@@ -115,49 +115,83 @@ public final class SupportModel {
         });
     }
 
+    /**
+     * PHASE-38: reusable per-thread predicate for the indexed support scan. Holds the query
+     * parameters of the current call so the hot path allocates no capturing lambda.
+     */
+    private static final class SupportProbe implements java.util.function.Predicate<SupportSurface> {
+        SupportModel model;
+        double minX, maxX, minZ, maxZ, footY, probe, maxSlopeCos;
+
+        @Override public boolean test(SupportSurface s) {
+            CANDIDATES_EXAMINED.incrementAndGet();
+            AABB b = s.bounds();
+            if (!(b.minX() <= maxX && b.maxX() >= minX
+                    && b.minY() <= footY && b.maxY() >= footY - probe
+                    && b.minZ() <= maxZ && b.maxZ() >= minZ)) return false;
+            if (s instanceof BoxTopSurface top) {
+                AABB tb = top.bounds();
+                if (tb.minX() <= minX && tb.maxX() >= maxX && tb.minZ() <= minZ && tb.maxZ() >= maxZ) {
+                    double gap = footY - tb.maxY();
+                    double eps = model.tol.lengthEpsilon(footY);
+                    if (gap <= probe + eps && gap >= -eps
+                            && (maxX - minX) * (maxZ - minZ) >= model.minContactArea)
+                        return true;
+                }
+            }
+            Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, model.tol);
+            if (!c.touching()) return false;
+            if (c.contactArea() < model.minContactArea) return false;
+            return c.surfaceNormal() == null || c.surfaceNormal().y() >= maxSlopeCos - model.tol.angularTolerance();
+        }
+    }
+
+    private static final ThreadLocal<SupportProbe> SUPPORT_PROBE = ThreadLocal.withInitial(SupportProbe::new);
+
     /** Effective support: contact with enough area and an upward-compatible normal. */
     public boolean isSupported(MovementProfile profile, Vector3 position) {
+        return isSupported(profile, position.x(), position.y(), position.z());
+    }
+
+    /**
+     * PHASE-38: primitive-coordinate variant of {@link #isSupported(MovementProfile, Vector3)};
+     * same result without allocating a Vector3 per probe point.
+     */
+    public boolean isSupported(MovementProfile profile, double x, double y, double z) {
         if (!profile.requiresGroundSupport()) return true;
-        AABB local = footprintLocal(profile.collisionShape());
-        double footY = position.y() + local.minY();
+        Shape3D shape = profile.collisionShape();
+        // PHASE-38: a BoxShape's local box is already the footprint in the local frame
+        // (worldBounds(IDENTITY) is the same box translated by zero), so no AABB is allocated.
+        AABB local = shape instanceof BoxShape boxShape ? boxShape.box() : footprintLocal(shape);
+        double footY = y + local.minY();
         double probe = profile.groundSupportProbe();
-        double minX = position.x() + local.minX(), maxX = position.x() + local.maxX();
-        double minZ = position.z() + local.minZ(), maxZ = position.z() + local.maxZ();
+        double minX = x + local.minX(), maxX = x + local.maxX();
+        double minZ = z + local.minZ(), maxZ = z + local.maxZ();
         double maxSlopeCos = Math.cos(profile.maxSlopeRadians());
-        AABB query = AABB.of(minX, footY - probe, minZ, maxX, footY, maxZ);
         SUPPORT_QUERIES.incrementAndGet();
 
         EnvironmentSnapshot snapshot = world.snapshot();
         SupportSurfaceIndex index = cachedIndex(snapshot);
         if (index != null) {
             INDEX_QUERIES.incrementAndGet();
-            // PHASE-35: no candidate list / id set allocation; stop at the first supported surface.
-            return index.anyMatch(query, s -> {
-                CANDIDATES_EXAMINED.incrementAndGet();
-                if (!s.bounds().intersects(query)) return false;
-                if (s instanceof BoxTopSurface top) {
-                    AABB b = top.bounds();
-                    if (b.minX() <= minX && b.maxX() >= maxX && b.minZ() <= minZ && b.maxZ() >= maxZ) {
-                        double gap = footY - b.maxY();
-                        double eps = tol.lengthEpsilon(footY);
-                        if (gap <= probe + eps && gap >= -eps
-                                && (maxX - minX) * (maxZ - minZ) >= minContactArea)
-                            return true;
-                    }
-                }
-                Contact c = s.contact(minX, maxX, minZ, maxZ, footY, probe, tol);
-                if (!c.touching()) return false;
-                if (c.contactArea() < minContactArea) return false;
-                return c.surfaceNormal() == null || c.surfaceNormal().y() >= maxSlopeCos - tol.angularTolerance();
-            });
+            // PHASE-35/38: no candidate list, no id set and no query AABB; stop at the first
+            // supported surface.
+            SupportProbe p = SUPPORT_PROBE.get();
+            p.model = this;
+            p.minX = minX; p.maxX = maxX; p.minZ = minZ; p.maxZ = maxZ;
+            p.footY = footY; p.probe = probe; p.maxSlopeCos = maxSlopeCos;
+            return index.anyMatch(minX, footY - probe, minZ, maxX, footY, maxZ, p);
         }
         for (SupportSurface s : cachedSurfaces(snapshot)) {
             CANDIDATES_EXAMINED.incrementAndGet();
-            if (!s.bounds().intersects(query)) continue;
+            AABB b = s.bounds();
+            if (!(b.minX() <= maxX && b.maxX() >= minX
+                    && b.minY() <= footY && b.maxY() >= footY - probe
+                    && b.minZ() <= maxZ && b.maxZ() >= minZ)) continue;
             if (s instanceof BoxTopSurface top) {
-                AABB b = top.bounds();
-                if (b.minX() <= minX && b.maxX() >= maxX && b.minZ() <= minZ && b.maxZ() >= maxZ) {
-                    double gap = footY - b.maxY();
+                AABB tb = top.bounds();
+                if (tb.minX() <= minX && tb.maxX() >= maxX && tb.minZ() <= minZ && tb.maxZ() >= maxZ) {
+                    double gap = footY - tb.maxY();
                     double eps = tol.lengthEpsilon(footY);
                     if (gap <= probe + eps && gap >= -eps
                             && (maxX - minX) * (maxZ - minZ) >= minContactArea)

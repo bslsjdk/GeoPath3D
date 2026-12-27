@@ -1,6 +1,7 @@
 package io.geopath3d.action;
 
 import io.geopath3d.environment.EnvironmentSnapshot;
+import io.geopath3d.environment.SurfacePropertyMap;
 import io.geopath3d.environment.SurfaceProperties;
 import io.geopath3d.math.Vector3;
 
@@ -22,6 +23,19 @@ public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
     private double lastVelX = Double.NaN, lastVelY, lastVelZ;
     private Surface lastVel;
 
+    // PHASE-38 step 3b: direct-mapped block-coordinate caches. The query result depends only on
+    // the block coordinates (and the snapshot is immutable), so the same Surface can be returned
+    // for repeated visits of the same block without allocating a new Surface per tick. The
+    // one-entry exact-position caches above are kept as a fast path for repeated same-position
+    // queries; these block caches catch the common case of moving within the same block row.
+    private static final int CACHE_MASK = 1023;
+    private final long[] feetKeys = new long[CACHE_MASK + 1];
+    private final Surface[] feetVals = new Surface[CACHE_MASK + 1];
+    private final boolean[] feetUsed = new boolean[CACHE_MASK + 1];
+    private final long[] velKeys = new long[CACHE_MASK + 1];
+    private final Surface[] velVals = new Surface[CACHE_MASK + 1];
+    private final boolean[] velUsed = new boolean[CACHE_MASK + 1];
+
     public SnapshotMotionQuery(EnvironmentSnapshot snapshot) {
         if (snapshot == null) throw new IllegalArgumentException("snapshot required");
         this.snapshot = snapshot;
@@ -32,15 +46,25 @@ public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
         if (feetPosition.x() == lastFeetX && feetPosition.y() == lastFeetY
                 && feetPosition.z() == lastFeetZ && lastFeet != null) return lastFeet;
         lastFeetX = feetPosition.x(); lastFeetY = feetPosition.y(); lastFeetZ = feetPosition.z();
-        lastFeet = computeAtFeet(feetPosition);
+        lastFeet = computeAtFeet(feetPosition.x(), feetPosition.y(), feetPosition.z());
         return lastFeet;
     }
 
-    private Surface computeAtFeet(Vector3 feetPosition) {
-        int bx = (int) Math.floor(feetPosition.x());
-        int bz = (int) Math.floor(feetPosition.z());
-        int groundY = (int) Math.floor(feetPosition.y() - 0.500001);
-        int feetY = (int) Math.floor(feetPosition.y());
+    @Override public Surface atFeet(double x, double y, double z) {
+        if (x == lastFeetX && y == lastFeetY && z == lastFeetZ && lastFeet != null) return lastFeet;
+        lastFeetX = x; lastFeetY = y; lastFeetZ = z;
+        lastFeet = computeAtFeet(x, y, z);
+        return lastFeet;
+    }
+
+    private Surface computeAtFeet(double x, double y, double z) {
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        int groundY = (int) Math.floor(y - 0.500001);
+        int feetY = (int) Math.floor(y);
+        long key = SurfacePropertyMap.pack(bx, groundY, bz) * 31 + (feetY == groundY ? 0 : 1);
+        int slot = (int) (key ^ (key >>> 32)) & CACHE_MASK;
+        if (feetUsed[slot] && feetKeys[slot] == key) return feetVals[slot];
         SurfaceProperties ground = snapshot.surfacePropertiesAt(bx, groundY, bz);
         if (!ground.known()) return Surface.unknown("no surface material at (" + bx + "," + groundY + "," + bz + ")");
         // jump velocity multiplier: vanilla reads the block at the feet position and falls back
@@ -54,7 +78,11 @@ public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
             jumpMult = feet.known() && feet.jumpVelocityMultiplier() != 1.0
                     ? feet.jumpVelocityMultiplier() : ground.jumpVelocityMultiplier();
         }
-        return Surface.of(ground.slipperiness(), ground.velocityMultiplier(), jumpMult);
+        Surface result = Surface.of(ground.slipperiness(), ground.velocityMultiplier(), jumpMult);
+        feetUsed[slot] = true;
+        feetKeys[slot] = key;
+        feetVals[slot] = result;
+        return result;
     }
 
     @Override public Surface velocityMultiplierAt(Vector3 feetPositionAfterMove) {
@@ -63,25 +91,40 @@ public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
                 && feetPositionAfterMove.z() == lastVelZ && lastVel != null) return lastVel;
         lastVelX = feetPositionAfterMove.x(); lastVelY = feetPositionAfterMove.y();
         lastVelZ = feetPositionAfterMove.z();
-        lastVel = computeVelocityMultiplierAt(feetPositionAfterMove);
+        lastVel = computeVelocityMultiplierAt(feetPositionAfterMove.x(), feetPositionAfterMove.y(),
+                feetPositionAfterMove.z());
         return lastVel;
     }
 
-    private Surface computeVelocityMultiplierAt(Vector3 feetPositionAfterMove) {
-        int bx = (int) Math.floor(feetPositionAfterMove.x());
-        int by = (int) Math.floor(feetPositionAfterMove.y());
-        int bz = (int) Math.floor(feetPositionAfterMove.z());
+    @Override public Surface velocityMultiplierAt(double x, double y, double z) {
+        if (x == lastVelX && y == lastVelY && z == lastVelZ && lastVel != null) return lastVel;
+        lastVelX = x; lastVelY = y; lastVelZ = z;
+        lastVel = computeVelocityMultiplierAt(x, y, z);
+        return lastVel;
+    }
+
+    private Surface computeVelocityMultiplierAt(double x, double y, double z) {
+        int bx = (int) Math.floor(x);
+        int by = (int) Math.floor(y);
+        int bz = (int) Math.floor(z);
+        int groundY = (int) Math.floor(y - 0.500001);
+        long key = SurfacePropertyMap.pack(bx, by, bz) * 31 + (groundY == by ? 0 : 1);
+        int slot = (int) (key ^ (key >>> 32)) & CACHE_MASK;
+        if (velUsed[slot] && velKeys[slot] == key) return velVals[slot];
         SurfaceProperties feet = snapshot.surfacePropertiesAt(bx, by, bz);
         // a missing feet-block surface is air (vanilla multiplier 1.0), which falls back to the
         // velocity-affecting block; the ground block itself must be known.
         double mult = feet.known() ? feet.velocityMultiplier() : 1.0;
         if (mult == 1.0) {
-            int groundY = (int) Math.floor(feetPositionAfterMove.y() - 0.500001);
             SurfaceProperties ground = snapshot.surfacePropertiesAt(bx, groundY, bz);
             if (!ground.known()) return Surface.unknown("no surface material at (" + bx + "," + groundY + "," + bz + ")");
             mult = ground.velocityMultiplier();
         }
-        return Surface.of(feet.known() ? feet.slipperiness() : 0.6, mult,
+        Surface result = Surface.of(feet.known() ? feet.slipperiness() : 0.6, mult,
                 feet.known() ? feet.jumpVelocityMultiplier() : 1.0);
+        velUsed[slot] = true;
+        velKeys[slot] = key;
+        velVals[slot] = result;
+        return result;
     }
 }

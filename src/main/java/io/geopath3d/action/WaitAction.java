@@ -125,6 +125,86 @@ public final class WaitAction {
         return out;
     }
 
+    /**
+     * PHASE-38 step 3b: the longest valid WAIT duration (1..maxTicks) at a position, or 0.
+     * Same simulation and same acceptance rules as {@link #buildPrefixes} but without
+     * materialising any sample/action object (the hot planner only needs the duration to decide
+     * whether a wait edge exists; the action is built lazily when the edge enters the open set).
+     */
+    public static int validTicks(MovementProfile profile, CollisionWorld world,
+                                 io.geopath3d.math.Vector3 position, int maxTicks) {
+        if (profile == null || world == null || position == null || maxTicks <= 0) return 0;
+        if (profile.motion() == null) return 0;
+        if (!(profile.collisionShape() instanceof BoxShape)) return 0;
+        if (profile.requiresGroundSupport()) {
+            io.geopath3d.movement.SupportModel support =
+                    new io.geopath3d.movement.SupportModel(world, world.defaultPolicy());
+            if (!support.isSupported(profile, position)) return 0;
+        }
+        io.geopath3d.math.Vector3 rest = JumpDynamics.restVelocity(profile.motion());
+        EnvironmentMotionQuery env = EnvironmentMotionQuery.constant(profile.motion());
+        double px = position.x(), py = position.y(), pz = position.z();
+        double vx = rest.x(), vy = rest.y(), vz = rest.z();
+        boolean onGround = true;
+        int validUpTo = 0;
+        List<ActionTrajectory.Sample> samples = new ArrayList<>();
+        samples.add(new ActionTrajectory.Sample(0, position, rest, true, ActionTrajectory.Control.NONE));
+        for (int t = 1; t <= maxTicks; t++) {
+            JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
+                    px, py, pz, vx, vy, vz, onGround, 0f, false, 0.0, 0.0, false, env);
+            if (!r.ok) break;
+            px = r.px; py = r.py; pz = r.pz;
+            vx = r.vx; vy = r.vy; vz = r.vz;
+            onGround = r.onGround;
+            if (!onGround) break;
+            double dx = px - position.x(), dy = py - position.y(), dz = pz - position.z();
+            if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 1e-9) break;
+            samples.add(new ActionTrajectory.Sample(t, new io.geopath3d.math.Vector3(px, py, pz),
+                    new io.geopath3d.math.Vector3(vx, vy, vz), true, ActionTrajectory.Control.NONE));
+            validUpTo = t;
+        }
+        if (validUpTo == 0) return 0;
+        // same acceptance rule as buildPrefixes: the longest wait must pass the verifier; every
+        // shorter duration is an exact prefix of that verified replay and valid by construction.
+        Action longest = buildFrom(profile, world, position, validUpTo, samples);
+        return longest == null ? 0 : validUpTo;
+    }
+
+    /**
+     * PHASE-38 step 3b: builds the WAIT action of a duration that is already known valid
+     * (<= the duration returned by {@link #validTicks} for the same position). Same simulation
+     * and same action contents as the prefix entries of {@link #buildPrefixes}, without
+     * re-running the verifier or materialising the other durations.
+     */
+    public static Action buildPrefix(MovementProfile profile, CollisionWorld world,
+                                     io.geopath3d.math.Vector3 position, int ticks) {
+        if (profile == null || world == null || position == null || ticks <= 0) return null;
+        if (profile.motion() == null) return null;
+        if (!(profile.collisionShape() instanceof BoxShape)) return null;
+        io.geopath3d.math.Vector3 rest = JumpDynamics.restVelocity(profile.motion());
+        EnvironmentMotionQuery env = EnvironmentMotionQuery.constant(profile.motion());
+        double px = position.x(), py = position.y(), pz = position.z();
+        double vx = rest.x(), vy = rest.y(), vz = rest.z();
+        boolean onGround = true;
+        List<ActionTrajectory.Sample> samples = new ArrayList<>(ticks + 1);
+        samples.add(new ActionTrajectory.Sample(0, position, rest, true, ActionTrajectory.Control.NONE));
+        for (int t = 1; t <= ticks; t++) {
+            JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
+                    px, py, pz, vx, vy, vz, onGround, 0f, false, 0.0, 0.0, false, env);
+            if (!r.ok) return null;
+            px = r.px; py = r.py; pz = r.pz;
+            vx = r.vx; vy = r.vy; vz = r.vz;
+            onGround = r.onGround;
+            if (!onGround) return null;
+            samples.add(new ActionTrajectory.Sample(t, new io.geopath3d.math.Vector3(px, py, pz),
+                    new io.geopath3d.math.Vector3(vx, vy, vz), true, ActionTrajectory.Control.NONE));
+        }
+        return new Action(ActionKind.WAIT, position, position, ticks,
+                samples.get(0).velocity(), samples.get(samples.size() - 1).velocity(),
+                MotionState.GROUNDED, MotionState.GROUNDED, new ActionTrajectory(samples),
+                paramsFor(samples.get(samples.size() - 1)), ticks);
+    }
+
     private static java.util.Map<String, String> paramsFor(ActionTrajectory.Sample last) {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("yaw", "0.0");

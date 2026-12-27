@@ -112,6 +112,193 @@ public final class ContinuousCollisionDetector {
 
     private static AABB aabbOf(BoxShape box, Transform3D t) { return box.worldBounds(t); }
 
+    // ---- PHASE-38: allocation-free AABB sweep (same math as sweepAabb) ----
+
+    /** Result code of {@link #sweepAabbFast}: the moving box never touches the static box. */
+    public static final int SWEEP_NO_HIT = 0;
+    /** Hit, but not a collision under the given policy (touching allowed). */
+    public static final int SWEEP_HIT_NOT_COLLISION = 1;
+    /** The sweep collides under the given policy. */
+    public static final int SWEEP_COLLIDES = 2;
+    /** The sweep cannot be classified (unsupported tangent configuration). */
+    public static final int SWEEP_UNSUPPORTED = 3;
+
+    private static final ThreadLocal<double[]> SWEEP_AMIN = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> SWEEP_AMAX = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> SWEEP_BMIN = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> SWEEP_BMAX = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> SWEEP_D = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> SWEEP_N = ThreadLocal.withInitial(() -> new double[4]);
+
+    /**
+     * PHASE-38: allocation-free equivalent of {@link #sweepAabb(AABB, Vector3, AABB, ContactPolicy)}
+     * for a moving box and a static box given as doubles. Returns one of the SWEEP_* codes;
+     * out[0] receives tContact when the result is a hit and out[1] receives an unsupported
+     * sub-code (1 undefined tangent normal, 2 no reliable normal direction, 3 translation
+     * magnitude overflows, 4 ambiguous tangent direction).
+     */
+    public int sweepAabbFast(double aminX, double aminY, double aminZ,
+                             double amaxX, double amaxY, double amaxZ,
+                             double tx, double ty, double tz,
+                             double bminX, double bminY, double bminZ,
+                             double bmaxX, double bmaxY, double bmaxZ,
+                             ContactPolicy policy, double[] out) {
+        double[] amin = SWEEP_AMIN.get(), amax = SWEEP_AMAX.get();
+        double[] bmin = SWEEP_BMIN.get(), bmax = SWEEP_BMAX.get(), d = SWEEP_D.get();
+        amin[0] = aminX; amin[1] = aminY; amin[2] = aminZ;
+        amax[0] = amaxX; amax[1] = amaxY; amax[2] = amaxZ;
+        bmin[0] = bminX; bmin[1] = bminY; bmin[2] = bminZ;
+        bmax[0] = bmaxX; bmax[1] = bmaxY; bmax[2] = bmaxZ;
+        d[0] = tx; d[1] = ty; d[2] = tz;
+        double tEnter = 0.0, tExit = 1.0;
+        int enterAxis = -1;
+        double enterSign = 0.0;
+        for (int i = 0; i < 3; i++) {
+            if (Math.abs(d[i]) < 1e-300) {
+                if (amax[i] < bmin[i] || amin[i] > bmax[i]) return SWEEP_NO_HIT;
+                continue;
+            }
+            double t1 = (bmin[i] - amax[i]) / d[i];
+            double t2 = (bmax[i] - amin[i]) / d[i];
+            if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tEnter) { tEnter = t1; enterAxis = i; enterSign = d[i] > 0 ? -1.0 : 1.0; }
+            tExit = Math.min(tExit, t2);
+            if (tEnter > tExit) return SWEEP_NO_HIT;
+        }
+        double lenA = Math.sqrt((amaxX - aminX) * (amaxX - aminX)
+                + (amaxY - aminY) * (amaxY - aminY) + (amaxZ - aminZ) * (amaxZ - aminZ));
+        double lenB = Math.sqrt((bmaxX - bminX) * (bmaxX - bminX)
+                + (bmaxY - bminY) * (bmaxY - bminY) + (bmaxZ - bminZ) * (bmaxZ - bminZ));
+        double scale = Math.max(lenA, lenB);
+        double eps = tol.lengthEpsilon(scale);
+        double speed = Math.sqrt(tx * tx + ty * ty + tz * tz);
+        if (speed == 0.0) {
+            double[] n = SWEEP_N.get();
+            int st = boxBoxStateFast(amin, amax, bmin, bmax, n);
+            if (st == 2) { out[0] = 0.0; return SWEEP_COLLIDES; }
+            if (st == 1) {
+                out[0] = 0.0;
+                return policy == ContactPolicy.TOUCHING_IS_COLLISION ? SWEEP_COLLIDES : SWEEP_HIT_NOT_COLLISION;
+            }
+            return SWEEP_NO_HIT;
+        }
+        if (tExit < 0.0 || tEnter > 1.0) return SWEEP_NO_HIT;
+        if (tEnter < 0.0) tEnter = 0.0;
+        if (tEnter > 1.0) return SWEEP_NO_HIT;
+        // PHASE-16: distinguish genuine penetration from a grazing/tangent contact.
+        double penLo = 0.0, penHi = 1.0;
+        boolean penPossible = true;
+        for (int i = 0; i < 3; i++) {
+            double lo, hi;
+            if (Math.abs(d[i]) < 1e-300) {
+                double ov = Math.min(amax[i], bmax[i]) - Math.max(amin[i], bmin[i]);
+                if (ov <= eps) { penPossible = false; break; }
+                lo = 0.0; hi = 1.0;
+            } else {
+                double u1 = (bmin[i] - amax[i]) / d[i];
+                double u2 = (bmax[i] - amin[i]) / d[i];
+                lo = Math.min(u1, u2); hi = Math.max(u1, u2);
+            }
+            penLo = Math.max(penLo, lo);
+            penHi = Math.min(penHi, hi);
+        }
+        if (!penPossible || penLo >= penHi) {
+            // grazing/tangent contact only: no penetration anywhere in [0,1]
+            out[0] = tEnter;
+            return policy == ContactPolicy.TOUCHING_IS_COLLISION ? SWEEP_COLLIDES : SWEEP_HIT_NOT_COLLISION;
+        }
+        // initial state: if already overlapping at t=0 with depth > eps, report initial overlap
+        double[] n = SWEEP_N.get();
+        int st0 = boxBoxStateFast(amin, amax, bmin, bmax, n);
+        if (st0 == 2) { out[0] = 0.0; return SWEEP_COLLIDES; }
+        if (st0 == 1) {
+            // PHASE-16: a body resting on a surface and moving tangentially or away is not a
+            // collision; classify by the direction cosine against the contact normal.
+            double n0x = n[0], n0y = n[1], n0z = n[2];
+            double sp = stableNorm(tx, ty, tz);
+            if (!Double.isFinite(sp)) { out[1] = 3; return SWEEP_UNSUPPORTED; }
+            if (sp == 0) {
+                out[0] = 0.0;
+                return policy == ContactPolicy.TOUCHING_IS_COLLISION ? SWEEP_COLLIDES : SWEEP_HIT_NOT_COLLISION;
+            }
+            double dirX = tx / sp, dirY = ty / sp, dirZ = tz / sp;
+            double vn = dirX * n0x + dirY * n0y + dirZ * n0z;
+            double angTol = 1e-12;
+            if (vn > angTol) { out[0] = 0.0; return SWEEP_COLLIDES; }   // approaching
+            if (vn < -angTol) return SWEEP_NO_HIT;                      // separating
+            if (vn == 0.0) {
+                out[0] = 0.0;
+                return policy == ContactPolicy.TOUCHING_IS_COLLISION ? SWEEP_COLLIDES : SWEEP_HIT_NOT_COLLISION;
+            }
+            out[1] = 4;
+            return SWEEP_UNSUPPORTED;
+        }
+        double tContact = tEnter;
+        double tPenStart = Math.max(tContact, penLo);
+        double tPen = tPenStart + (speed > 0 ? eps / speed : Double.POSITIVE_INFINITY);
+        if (tPen > 1.0) tPen = Double.NaN;
+        out[0] = tContact;
+        if (policy == ContactPolicy.TOUCHING_IS_COLLISION) return SWEEP_COLLIDES;
+        if (Double.isNaN(tPen)) return SWEEP_HIT_NOT_COLLISION;
+        return SWEEP_COLLIDES;
+    }
+
+    /**
+     * Same state and normal rules as CollisionDetector.boxBox for two axis-aligned boxes given
+     * as 3-double arrays. Returns 0 separated, 1 touching, 2 penetrating; writes the contact
+     * normal into n[0..2] when the boxes overlap.
+     */
+    private int boxBoxStateFast(double[] amin, double[] amax, double[] bmin, double[] bmax, double[] n) {
+        double dx = Math.max(amin[0] - bmax[0], bmin[0] - amax[0]);
+        double dy = Math.max(amin[1] - bmax[1], bmin[1] - amax[1]);
+        double dz = Math.max(amin[2] - bmax[2], bmin[2] - amax[2]);
+        double lenA = Math.sqrt((amax[0] - amin[0]) * (amax[0] - amin[0])
+                + (amax[1] - amin[1]) * (amax[1] - amin[1]) + (amax[2] - amin[2]) * (amax[2] - amin[2]));
+        double lenB = Math.sqrt((bmax[0] - bmin[0]) * (bmax[0] - bmin[0])
+                + (bmax[1] - bmin[1]) * (bmax[1] - bmin[1]) + (bmax[2] - bmin[2]) * (bmax[2] - bmin[2]));
+        double scale = Math.max(Math.max(lenA, lenB), 1.0);
+        double eps = tol.lengthEpsilon(scale);
+        double acx = amin[0] + (amax[0] - amin[0]) * 0.5;
+        double acy = amin[1] + (amax[1] - amin[1]) * 0.5;
+        double acz = amin[2] + (amax[2] - amin[2]) * 0.5;
+        double bcx = bmin[0] + (bmax[0] - bmin[0]) * 0.5;
+        double bcy = bmin[1] + (bmax[1] - bmin[1]) * 0.5;
+        double bcz = bmin[2] + (bmax[2] - bmin[2]) * 0.5;
+        boolean overlapping = dx <= 0 && dy <= 0 && dz <= 0;
+        if (overlapping) {
+            double pen = -Math.max(dx, Math.max(dy, dz));
+            n[0] = 0; n[1] = 0; n[2] = 0;
+            if (dx >= dy && dx >= dz) n[0] = acx < bcx ? 1 : -1;
+            else if (dy >= dx && dy >= dz) n[1] = acy < bcy ? 1 : -1;
+            else n[2] = acz < bcz ? 1 : -1;
+            return pen > eps ? 2 : 1;
+        }
+        double ox = Math.max(0, dx), oy = Math.max(0, dy), oz = Math.max(0, dz);
+        double g = Math.sqrt(ox * ox + oy * oy + oz * oz);
+        if (g <= eps) {
+            n[0] = dx > 0 ? 1 : 0; n[1] = dy > 0 ? 1 : 0; n[2] = dz > 0 ? 1 : 0;
+            if (n[0] == 0 && n[1] == 0 && n[2] == 0) {
+                double cdx = acx - bcx, cdy = acy - bcy, cdz = acz - bcz;
+                double ax = Math.abs(cdx), ay = Math.abs(cdy), az = Math.abs(cdz);
+                if (ax >= ay && ax >= az) { n[0] = cdx >= 0 ? 1 : -1; n[1] = 0; n[2] = 0; }
+                else if (ay >= az) { n[0] = 0; n[1] = cdy >= 0 ? 1 : -1; n[2] = 0; }
+                else { n[0] = 0; n[1] = 0; n[2] = cdz >= 0 ? 1 : -1; }
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    /** PHASE-38: primitive-coordinate variant of {@link #stableNorm(Vector3)}. */
+    private static double stableNorm(double x, double y, double z) {
+        double ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+        double m = Math.max(ax, Math.max(ay, az));
+        if (m == 0) return 0.0;
+        if (!Double.isFinite(m)) return Double.POSITIVE_INFINITY;
+        double sx = x / m, sy = y / m, sz = z / m;
+        return m * Math.hypot(sx, Math.hypot(sy, sz));
+    }
+
     // ---- AABB swept SAT (slab) ----
     public SweepResult sweepAabb(AABB a, Vector3 translation, AABB b, ContactPolicy policy) {
         double[] amin = {a.minX(), a.minY(), a.minZ()};

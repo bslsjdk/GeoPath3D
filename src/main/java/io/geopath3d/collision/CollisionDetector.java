@@ -26,6 +26,9 @@ public final class CollisionDetector {
     public CollisionDetector() { this(NumericTolerance.DEFAULT); }
     public CollisionDetector(NumericTolerance tol) { this.tol = tol; }
 
+    /** PHASE-38: the length tolerance this detector was built with. */
+    public NumericTolerance tolerance() { return tol; }
+
     public CollisionResult test(Shape3D a, Transform3D ta, Shape3D b, Transform3D tb, ContactPolicy policy) {
         if (a == null || b == null || ta == null || tb == null) throw new IllegalArgumentException("shape and transform required");
         if (a instanceof CompoundShape ca) return testCompound(ca, ta, b, tb, policy);

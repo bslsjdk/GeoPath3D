@@ -196,6 +196,12 @@ if (place.executable()) {
 7. `PlanOutput.executable()` 为 false 时绝不能执行；目标解析失败不要“就近凑合”。
 8. 玩家不满足 `groundNavigationEligible()`（水中/熔岩/飞行/游泳/骑乘）时规划/解析会拒绝或抛异常。
 9. 规划/验证在后台线程只读不可变快照；主线程只做有界采集和输入应用。
+10. 动态时间扩展规划：`predictionWindowEnd` 是整条计划允许到达的 tick 上限，必须覆盖预计到达
+    时间（从 `startTick + Capabilities.limits().maxScheduleLeadTicks()`=600 起步），不是实体观测
+    有效期；给 20 会在 4 格路径上把大量边判成超窗（0.3.4 的诊断显示 `horizonRejected>0`）。
+    同时实体 `EntityObservation.validToTick` 要覆盖规划窗口（如 `tick + 600`），否则障碍
+    `validTo` 短于轨迹区间会以 `obstacle window` 拒绝；观测按固定 cadence 刷新、缺席实体
+    `retainOnly` 遗忘即可。有真实障碍时动态失败不得回退静态（空障碍列表才可回退）。
 
 ## 10. Bridge 数据 → GeoPath3D 字段清单（阶段 4 协议设计参考）
 

@@ -238,6 +238,8 @@ public final class CompactTemporalActionPlanner {
         canonicalPos.put(new Key(startKey.qx, startKey.qy, startKey.qz, 0), start);
 
         int expanded = 0, generated = 0, waitTransitions = 0, dynamicChecks = 0, unsupported = 0, openPeak = 0;
+        int edgeRejected = 0, horizonRejected = 0, supportRejected = 0;
+        String firstEdgeReject = null;
         audit.best = best;
         long tGen = 0, tDyn = 0, tWait = 0;
         Node goalNode = null;
@@ -271,7 +273,14 @@ public final class CompactTemporalActionPlanner {
                         audit.generated++;
                         tGen += System.nanoTime() - tg0;
                         generated++;
-                        if (!mc.allowed() || mc.action() == null) { if (!mc.allowed()) unsupported++; continue; }
+                        if (!mc.allowed() || mc.action() == null) {
+                            if (!mc.allowed()) {
+                                unsupported++;
+                                edgeRejected++;
+                                if (firstEdgeReject == null) firstEdgeReject = mc.reason();
+                            }
+                            continue;
+                        }
                         Action action = mc.action();
                         Key endPosKey = new Key(q(action.end().x()), q(action.end().y()), q(action.end().z()), 0);
                         Vector3 canonical = canonicalPos.get(endPosKey);
@@ -280,11 +289,11 @@ public final class CompactTemporalActionPlanner {
                         audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
                         int duration = action.ticks();
                         long tArrive = cur.tick + duration;
-                        if (tArrive > predictionWindowEnd) { unsupported++; continue; }
+                        if (tArrive > predictionWindowEnd) { unsupported++; horizonRejected++; continue; }
                         // support at endpoint
                         boolean sup = supportCache.computeIfAbsent(canonical,
                                 p -> support.isSupported(profile, p));
-                        if (!sup) continue;
+                        if (!sup) { supportRejected++; continue; }
                         // dynamic CCD over the whole action trajectory on the absolute time axis
                         long td0 = System.nanoTime();
                         var dyn = validateDynamic(action, cur.tick, obstacles, predictionWindowEnd);
@@ -348,7 +357,10 @@ public final class CompactTemporalActionPlanner {
         }
         if (goalNode == null) {
             return new Result(null, -1, false, "no time-expanded path within budget (unsupported=" + unsupported
+                    + " edgeRejected=" + edgeRejected + " horizonRejected=" + horizonRejected
+                    + " supportRejected=" + supportRejected
                     + " dynamicChecks=" + dynamicChecks + " expanded=" + expanded + " states=" + best.size()
+                    + " firstEdgeReject=" + firstEdgeReject
                     + " firstReason=" + lastDynReason + ")",
                     new Stats(expanded, generated, waitTransitions, dynamicChecks, unsupported, openPeak,
                             best.keySet().size(), (int) best.keySet().stream().map(k -> k.tick).distinct().count(),

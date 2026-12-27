@@ -264,3 +264,26 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
 - 结果验证：交互命令（place/break/container/entity）的执行结果建议回传实际方块状态/物品栏 delta/
   打开的 screen/实体状态，供 mc-ai 按 `InteractionPlanner` 的 `Verification.verifyMethod` 判定；
   仅“命令已发送”不能算成功。
+
+### 10.2 实体观测构造与动态 revision 建议（给 mc-ai 阶段 4）
+
+- `EntityObservation` 语义：`position` 是观测 tick 的**脚底中心**（与玩家脚底坐标同约定）；
+  `shape` 是以 `position` 为原点的局部轴对齐盒（例如僵尸 0.6×1.8：
+  `new BoxShape(AABB.of(-0.3, 0, -0.3, 0.3, 1.8, 0.3))`）；`velocity` 单位方块/tick；
+  `observedTick`/`worldToken`/`dimension` 与玩家状态同一会话时钟/token；`validToTick` 是预测窗口
+  上界（过期即 UNKNOWN，不外推）。
+- 运动分类：用 `EntityMotionTracker`（`Config(minHistory, positionTolerance, velocityTolerance,
+  strictVelocityDelta, maxAccelerationBound, maxSpeed, teleportDistance)`；`maxAccelerationBound`
+  必须是**被证明的**未来加速度硬上界，不能用历史最大值代替）：
+  ```java
+  Classification c = tracker.record(entityId, sessionTick, feetPos, velocity); // 绝对 tick
+  EntityObservation obs = EntityObservation.fromClassification(entityId, type, shape, feetPos,
+          velocity, sessionTick, worldToken, dimension, sessionTick + horizonTicks, c);
+  ```
+  `UNKNOWN` 时用 `EntityObservation.unknownMotion(...)`（保留观测速度，不清零、不伪造静止）；
+  实体消失/卸载用 `tracker.forget(entityId)`（或 `retainOnly`）并停止提供观测，不要伪造“静止在最后位置”。
+- 每 tick 对所有可见/已加载实体各记录一次（同一 tick 重复 record 会覆盖同 tick 样本，不要多源重复调用）。
+- 动态 revision：实体集合/观测变化时 `DynamicRevision.bump()`；`TimedPath.dynamicRevision` 使用
+  bump 后的值；`RunningDynamicMonitor`/`PlanScheduleGate` 依赖它与实时 `currentDynamicRevision()`
+  一致，不一致按 STALE 处理。
+- 只提供真实可见/已加载实体；不在视野/未加载的实体不要猜测位置。

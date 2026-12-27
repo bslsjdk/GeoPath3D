@@ -208,5 +208,10 @@ JDK 21.0.13.1；artifact `geopath3d-benchmark-stage8`（`environment.txt` +
 - 剩余分配主要是输出与搜索状态本身：每个接受动作的 `Sample`/`Vector3`/`Control`/`Action`/
   `params`，规划器的 `Node`/`Key`/`HashMap` 条目/`Vector3` 候选，以及 checker 的
   `EdgeKey`/`MoveCheck`/失败原因字符串；临时对象已基本归零。
-- 0.3.8 的 API/协议/门禁/语义不变（仅新增向后兼容的 default/重载方法），不升版本、不升 tag；
-  mc-ai 侧 pin 与参数不动。
+- 协议 1.0 / 门禁 / 语义不变（仅新增向后兼容的 default/重载方法）。为让 mc-ai 侧能用含 step 3b
+  的 jar 跑 `geopath-*` 探针回归，已发 **v0.3.9**（tag `v0.3.9`，commit `e7f1864`，release run
+  `52132540974` success）：`geopath3d-0.3.9.jar` SHA-256
+  `6a878cd279b4af03e8abbceeb933422c955b21b123d84c16c723e2f17bbed8bd`（781632 字节，391 classes，
+  manifest `Implementation-Version: 0.3.9`、`GeoPath3D-Protocol-Version: 1.0`）；sources SHA-256
+  `c951e43facf818f27f8c17e5764a6aa029bb115cd11678e969476d036968cc59`；`SHA256SUMS` 用
+  `sha256sum -c` 验证通过。mc-ai 确认探针回归前 0.3.8 pin 继续不动。

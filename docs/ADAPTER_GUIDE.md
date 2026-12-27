@@ -287,3 +287,18 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
   bump 后的值；`RunningDynamicMonitor`/`PlanScheduleGate` 依赖它与实时 `currentDynamicRevision()`
   一致，不一致按 STALE 处理。
 - 只提供真实可见/已加载实体；不在视野/未加载的实体不要猜测位置。
+
+### 10.3 Bridge `entities_snapshot` → `EntityObservation` 映射（给 mc-ai 阶段 4）
+
+- `entities_snapshot.entities[]` 给的是 `entityId/type/x/y/z(脚底)/vx/vy/vz/width/height/alive/finite`：
+  适配器用 `new BoxShape(AABB.of(-width/2, 0, -width/2, width/2, height, width/2))` 作为局部形状，
+  `position = (x, y, z)`（脚底中心），`velocity = (vx, vy, vz)`（方块/tick），`type` 直接作
+  `entityType`；`observedTick` 用该快照的 `tick`，`worldToken`/`dimension` 用快照字段。
+- `alive=false` 或 `finite=false` 的实体：不要构造可用观测（`finite=false` 按 UNKNOWN 处理或跳过并
+  `tracker.forget`）；实体从列表消失时 `tracker.forget(entityId)` / `retainOnly`，不要伪造静止。
+- 列表未包含的实体（视野外/未加载）按未观测处理，不要用旧位置续命。
+- `validToTick = tick + horizonTicks`（horizon 由适配器按客户端 tick 设定，如 20 tick）；过期后
+  核心按 UNKNOWN 处理，不 extrapolate。
+- 运动分类（`EntityMotionTracker`）在适配器侧做：`record(entityId, tick, feetPos, velocity)` →
+  `EntityObservation.fromClassification(...)`；同一 tick 只 record 一次；`DynamicRevision.bump()`
+  在实体集合/观测变化时调用，并让 `TimedPath.dynamicRevision` 使用新值。

@@ -143,6 +143,11 @@ if (o.state() == NavigationExecutionController.State.RUNNING && !o.releaseInput(
   `ChunkCoverage.covers(player.box())`；`regionVersion` 用 `RegionVersion.captureForChunks`。
 - 路径失效（STALE）/到达（ARRIVED）/失败（FAILED）后按状态处理；手动接管立即释放输入并终止。
 - 动作路径的 `Output` 还包含 `jump`、`actionPhase`、`actionKind`，按 `o.jump()` 处理单 tick 跳跃。
+- **动作时序对齐**：每个真实客户端 tick 恰好调用一次 `controller.tick`（按 `player_state` 的 tick
+  顺序，不跳过、不把积压消息一次性补调），并在下一客户端 tick 玩家物理之前应用 `forward/sideways/
+  yaw/jump`；`jump=true` 只应生效一个 tick。桥接有 1~3 tick 抖动时，可在控制器上
+  `setJumpLaunchWindowTicks(6)`（默认 3，范围 1..40）——超过窗口仍未离地会安全 FAILED 并释放输入；
+  不要把窗口当成“没收到输入也能过”。
 
 ## 7. 恢复（`RecoverySession`）
 

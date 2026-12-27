@@ -141,7 +141,8 @@ public final class NavigationExecutionController {
     private int actionFailTicks;
     private int actionRestWaitTicks;
     private boolean actionJumpEnabled = true;
-    private static final int JUMP_WINDOW_MAX_TICKS = 3;
+    /** Ticks after the jump input is emitted that the real player may take to leave the ground. */
+    private int jumpLaunchWindowTicks = 3;
     private static final int ACTION_DEVIATION_FAIL_TICKS = 12;
     private static final int ACTION_OVERRUN_TICKS = 20;
     private static final double ACTION_DEVIATION_TOLERANCE = 0.9;
@@ -158,6 +159,16 @@ public final class NavigationExecutionController {
     /** PHASE-23: the action currently being executed (null outside action segments). */
     public io.geopath3d.action.Action currentAction() { return currentAction; }
     public int actionTick() { return actionTick; }
+    /**
+     * Ticks the real player may take to leave the ground after the jump input was emitted.
+     * Default 3; adapters behind an IPC bridge with occasional one/two-tick jitter may raise it
+     * (1..40). A jump that never launches still fails safely and releases input.
+     */
+    public void setJumpLaunchWindowTicks(int ticks) {
+        if (ticks < 1 || ticks > 40) throw new IllegalArgumentException("jumpLaunchWindowTicks must be in 1..40");
+        this.jumpLaunchWindowTicks = ticks;
+    }
+    public int jumpLaunchWindowTicks() { return jumpLaunchWindowTicks; }
     public String note() { return lastNote; }
     public ExecutionHandle handle() { return handle; }
     public int currentWaypointIndex() { return waypointIndex; }
@@ -599,7 +610,7 @@ public final class NavigationExecutionController {
                 phase = ActionPhase.LANDING;
             } else {
                 phase = actionJumpIssued ? ActionPhase.JUMP_WINDOW : ActionPhase.PREP;
-                if (actionJumpIssued && actionTick > JUMP_WINDOW_MAX_TICKS && !actionLeftGround) {
+                if (actionJumpIssued && actionTick > jumpLaunchWindowTicks && !actionLeftGround) {
                     fail(State.FAILED, "jump did not launch within the jump window");
                     return out();
                 }

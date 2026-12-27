@@ -106,3 +106,33 @@
 - 交互规划不检查工具/权限/背包物品/服务器规则（由 mc-ai 执行层与外部 Agent 约束）
 - 实体交互视线只检查世界方块遮挡，不检查实体自身形状遮挡
 - 交互站位复用 `GoalResolver` 的面解析（`BLOCK_FACE`），站位网格为环采样，极窄空间可能漏候选
+
+## 6. 程序运行时（mc-ai Host）契约
+
+`ProgramCompiler` 只做静态校验/展开；实际执行由 mc-ai 的任务运行时递归驱动
+`CompiledProgram.root`（mc-ai `GeoPathProgramRunner` 已按此实现）。约定如下：
+
+- **步数上限**：`CompiledProgram.stepBound()` 只统计叶子原语（Move/Wait/LookAt/Stop 各 1），
+  容器节点（Sequence/Loop/NestedLoop/Conditional/Retry/Fallback）不计，Task/Subtask 在编译期已内联。
+  运行时每执行一个叶子原语计数一次；超过 `stepBound()` 或 `Capabilities.limits().maxProgramSteps()`
+  必须立即失败（错误码如 `PROGRAM_STEP_BOUND_EXCEEDED`），不能继续循环。
+- **循环计数归 mc-ai**：`ProgramNode.Loop(maxIterations, until, body)` / `NestedLoop` / `Retry`
+  的迭代计数由 Host 维护；`ConditionEvaluator` 读 `ProgramState.iterationCount()`，Host 必须在每次
+  求值 `until`/`Conditional.condition` 前把当前循环的计数写进 state（嵌套循环建议分别计数，暴露
+  当前最内层计数或把外层计数放进 `variables`，用 `VariableEquals` 判断）。
+- **状态新鲜度**：每次条件求值都传最新的 `ProgramState`（脚底位置、速度、onGround、会话 tick、
+  blocks 描述符、entityPositions、variables）；不要复用旧 state，否则 `BlockAt/EntityNear/TickAtLeast`
+  会读到过期值。
+- **Move**：`Host.moveTo(GoalSpec)` 起一次导航（新目标重新采集/规划，等 ARRIVED 再下一步）；STALE/
+  FAILED 走 `RecoverySession` 或返回失败让 `Retry/Fallback` 处理；返回失败时带具体原因。
+- **Wait**：`Host.waitTicks(n)` 按客户端会话 tick 计数，期间释放输入、不推进导航；`n` 受
+  `maxWaitTicks` 约束（编译期已校验）。
+- **LookAt**：`Host.lookAt(yaw, pitch)` 用 `set_look` 写回并等待真实 `player_state.yaw/pitch` 在容差内
+  （或超时失败）；期间玩家应保持静止（释放移动输入）。
+- **Stop**：停止并释放输入，程序结束；`PAUSE/RESUME/CANCEL/MODIFY` 是任务层操作，不是 AST 节点：
+  MODIFY 生成新程序后重新 `ProgramCompiler.compile` 校验，旧 generation 作废；PAUSE 保持当前步骤与
+  计数器，CANCEL 释放控制并终止。
+- **交互执行**：`InteractionPlanner.planX(req, ctx)` 非 `OK` 不执行；`OK` 后选 `stands` 中
+  `eyeDistance` 最小的站位 → 导航到 `stand.feetPosition()` → `set_look(stand.yawDegrees(),
+  stand.pitchDegrees())` → 发 `action_use`/`action_attack` → 按 `verification.verifyMethod` 用真实反馈
+  验证，`timeoutTicks` 内未通过判失败（不得把“已发送操作”当成功）。

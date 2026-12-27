@@ -312,3 +312,4 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
 |---|---|---|---|
 | 1.0（草案 rev3） | 2026-12-27 | 补 §11 GoalSpec、§12 移动模式与能力查询、§13 PlanOutput、§14 恢复 Ports、§15 复杂程序归属、§16 交互规划、§17 排期；§2 增加 sources.jar 与 manifest 属性 | 已评审 |
 | 1.0（草案 rev3 修订） | 2026-12-27 | 采纳 mc-ai 评审：§15 AST 去掉控制操作、TASK/SUBTASK 带参+递归上限；§11 站位来自真实支撑面、yaw/pitch 由眼睛到目标点；§13 增加 resolvedGoal；§16 结构化 verification 字段；§14 阈值/上限由 Capabilities.limits 暴露 | 待 mc-ai 最终确认 |
+| 1.0（实现 0.3.3） | 2026-12-27 | `PathVersionGate`：区块版本变化但变更记录为空时保守 STALE（不再放行）；新增变更门禁集成测试覆盖 3×3×3 受影响区域、ChangeRange 完整性、不可靠版本、区块生命周期与 controller 继续/失效 | 待 mc-ai 确认 |

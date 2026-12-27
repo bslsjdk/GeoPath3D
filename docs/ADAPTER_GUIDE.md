@@ -45,7 +45,9 @@ final class BridgeWorldStateSource implements WorldStateSource {
 
 变更历史（可选但强烈建议）：`supportsChangeTracking()=true`、`changesSince(version)` 返回完整
 `BlockChange` 列表（含邻接形状受影响的邻居/整列区块）；无法证明完整时返回 `null`（核心按不完整保守
-STALE）。`reliableChunkVersions()=false` 时核心保守失效，不会把不可靠版本当一致。
+STALE）。`reliableChunkVersions()=false` 时核心保守失效，不会把不可靠版本当一致。0.3.3 起：路径区块
+版本变了但变更记录为空（`complete=true` 且列表空）也按保守 STALE 处理，因此版本号递增必须配一条
+能解释它的 `BlockChange`；mc-ai 现有“版本递增 + 3×3×3 受影响区域记录”满足该要求。
 
 ## 4. 增量采集快照（客户端线程，有界分片）
 

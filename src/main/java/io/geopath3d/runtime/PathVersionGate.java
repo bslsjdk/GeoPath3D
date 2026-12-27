@@ -61,6 +61,8 @@ public final class PathVersionGate {
         if (!versionChanged) return Decision.ok();
         if (!changeTrackingComplete || changes == null)
             return Decision.stale("path chunk version changed (no complete change records)");
+        if (changes.isEmpty())
+            return Decision.stale("path chunk version changed but no change records explain it");
 
         double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
         for (Vector3 p : waypoints) { minY = Math.min(minY, p.y()); maxY = Math.max(maxY, p.y()); }

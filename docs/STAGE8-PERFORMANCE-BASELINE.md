@@ -1,0 +1,50 @@
+# 阶段 8 · 引擎侧性能基线（2026-12-27）
+
+版本 0.3.8（commit `eb4cd61`），纯 Java 引擎基准，不涉及 Minecraft 客户端；真实客户端合计内存
+目标由 mc-ai 侧联调数据补充。基准源码：`src/benchmark/java/io/geopath3d/benchmark/Stage8BaselineBenchmark.java`，
+Gradle 任务 `benchmarkStage8`，CI workflow `benchmark-stage8.yml`。
+
+## 1. 云端基准环境与运行
+
+- 运行：GitHub Actions run `52121435483`（workflow `benchmark-stage8`，commit `eb4cd61`，success）。
+- 环境：Linux x86_64，4 核，AMD EPYC 9V45，OpenJDK 21.0.13.1，`-Xmx1g -XX:+UseG1GC`。
+- 参数：`reps=5 rounds=12 slice=512`；采集区域 33×3×33 块（9 个区块列，y=63..65），合成平地世界
+  （`WorldStateSource` 带版本与变更记录）。
+- 报告 artifact：`geopath3d-benchmark-stage8/stage8-baseline.txt` 与 `environment.txt`。
+
+## 2. 基线数字（云端桌面 x86）
+
+| 场景 | 次数 | P50 | P95 | 最大 | 平均 | 线程分配总量 | 每次分配 |
+|---|---|---|---|---|---|---|---|
+| 快照采集+构建（分片 512 块/tick，7 片） | 5 | 6.19 ms | 7.12 ms | 7.18 ms | 5.62 ms | 8.95 MB | 1.79 MB |
+| 静态规划 `planOutput`（A*，8 格目标） | 5 | 1.33 ms | 1.95 ms | 2.10 ms | 1.32 ms | 0.85 MB | 0.17 MB |
+| 动态规划（CompactTemporal，空障碍） | 5 | 112.4 ms | 334.4 ms | 389.6 ms | 158.3 ms | 928.2 MB | 185.6 MB |
+| 动态规划（CompactTemporal，1 个静止障碍） | 5 | 484.5 ms | 720.8 ms | 772.6 ms | 516.6 ms | 6621.2 MB | 1324.2 MB |
+| 执行控制 tick（带 RegionVersion/ChangeRange 门禁） | 20 | 0.007 ms | 0.057 ms | 0.459 ms | 0.032 ms | 0.13 MB | 6.5 KB |
+| 长稳轮次（采集+静态+动态规划+一次世界变更） | 12 | 77.3 ms | 100.3 ms | 102.8 ms | 81.3 ms | 2561.4 MB | 213.4 MB |
+
+长稳循环（12 轮，每轮含 1 次采集、1 次静态规划、1 次动态规划、1 次世界变更）：
+- 强制 GC 后 retained heap 稳定在 **10.8–11.2 MB**（每 2 轮采样），无泄漏迹象；
+- GC 共 41 次、累计 127 ms（G1，约 3 ms/次）；线程数稳定 6；
+- 总分配 2561 MB / 12 轮 ≈ 213 MB/轮，与动态规划单次分配量一致。
+
+## 3. 发现与阶段 8 优化方向
+
+1. **动态规划分配是绝对大头**：空障碍单次 ~186 MB，1 个障碍 ~1.32 GB（5 次采样），是 GC 压力的
+   主要来源。来源是每步 24 个候选 × 动作生成（`JumpDynamics.step` 每 tick 新建 `StepResult`/
+   `Vector3`/`Sample`）+ 每个候选的动态 CCD sweep 分配。阶段 8 优化重点：动作生成/验证的临时对象
+   复用（逐 tick 可变状态、样本复用），目标是把单次动态规划分配降到 ~10 MB 量级。
+2. **动态规划耗时**：空障碍 P50 112 ms / 1 障碍 P50 485 ms（8 格路径、12000 扩展上限）。真实客户端
+   在后台线程规划，可接受但 1 障碍时已接近 0.5 s；优化分配的同时可减少每边 CCD 的重复分配。
+3. **静态链路很快**：采集 6 ms/7 片、静态规划 1.3 ms、controller tick 7 µs——单次主线程开销可忽略。
+4. **长稳无泄漏**：retained heap ~11 MB 稳定，线程数不变；后续需要的是更长轮次（如 200 轮）在真实
+   客户端与 mc-ai 一起测合计内存（目标 ~1 GB）。
+
+## 4. 复现
+
+```bash
+./gradlew benchmarkStage8 --no-daemon          # 默认 reps=5 rounds=12 slice=512
+# 或本地：javac -Xmx512m -d /tmp/main @main-sources
+#        javac -Xmx512m -cp /tmp/main -d /tmp/bench src/benchmark/.../Stage8BaselineBenchmark.java
+#        java -Xmx512m -cp /tmp/main:/tmp/bench io.geopath3d.benchmark.Stage8BaselineBenchmark out
+```

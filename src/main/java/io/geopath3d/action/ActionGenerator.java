@@ -50,6 +50,13 @@ public final class ActionGenerator {
     private final io.geopath3d.movement.SupportModel supportModel;
     /** PHASE-35: reused per-tick collider buffer (generator instances are single-threaded). */
     private final List<AABB> stepColliders = new ArrayList<>();
+    /**
+     * PHASE-38: per-generator support cache. The same position is queried repeatedly (every
+     * candidate of a state asks for start support; the same target is asked by several
+     * neighbouring states). Results are pure functions of the immutable snapshot and profile,
+     * so caching them removes a large amount of allocation from the hot planning path.
+     */
+    private final Map<Vector3, Boolean> supportCache = new java.util.HashMap<>();
     private ActionStats stats;
 
     public ActionGenerator(MovementProfile profile, CollisionWorld world) {
@@ -378,7 +385,11 @@ public final class ActionGenerator {
     }
 
     private boolean supported(Vector3 pos) {
-        return supportModel.isSupported(profile, pos);
+        Boolean cached = supportCache.get(pos);
+        if (cached != null) return cached;
+        boolean ok = supportModel.isSupported(profile, pos);
+        supportCache.put(pos, ok);
+        return ok;
     }
 
     /**
@@ -391,6 +402,14 @@ public final class ActionGenerator {
      * never pass. The filter can only skip candidates that cannot become a valid action.
      */
     private boolean hasTargetSupport(Vector3 to, double horizontal) {
+        Boolean cached = supportCache.get(to);
+        if (cached != null) return cached;
+        boolean result = computeTargetSupport(to, horizontal);
+        supportCache.put(to, result);
+        return result;
+    }
+
+    private boolean computeTargetSupport(Vector3 to, double horizontal) {
         if (supportModel.isSupported(profile, to)) return true;
         io.geopath3d.environment.EnvironmentSnapshot snap = world.snapshot();
         io.geopath3d.movement.SupportSurfaceIndex index = snap.supportIndex(

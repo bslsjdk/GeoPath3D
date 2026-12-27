@@ -48,3 +48,13 @@ Gradle 任务 `benchmarkStage8`，CI workflow `benchmark-stage8.yml`。
 #        javac -Xmx512m -cp /tmp/main -d /tmp/bench src/benchmark/.../Stage8BaselineBenchmark.java
 #        java -Xmx512m -cp /tmp/main:/tmp/bench io.geopath3d.benchmark.Stage8BaselineBenchmark out
 ```
+
+## 5. 优化进展（2026-12-27）
+
+- **Step 1（`b215a6d`）**：`ActionGenerator` 增加按位置缓存的支撑查询（start/target support 是
+  不可变快照+profile 的纯函数，同一位置被相邻状态反复查询）；本地小规模基准实测动态规划分配
+  下降约 1–6%（`-Xmx512m` 下噪声较大），693/693 测试通过，语义不变。
+- **下一步（真正的大头）**：动态规划分配主要来自动作生成/验证的逐 tick 临时对象
+  （`JumpDynamics.step` 每 tick 新建 `State`/`StepResult`/多个 `Vector3`/`AABB`/列表，
+  20 处调用方）；需要零分配 scratch 改造（复用可变缓冲 + Sample 构造时拷贝值），目标把单次
+  动态规划分配从 ~186 MB（空障碍）降到 ~10 MB 量级，改造后重跑同一基准对比。

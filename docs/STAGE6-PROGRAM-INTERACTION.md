@@ -136,3 +136,27 @@
   `eyeDistance` 最小的站位 → 导航到 `stand.feetPosition()` → `set_look(stand.yawDegrees(),
   stand.pitchDegrees())` → 发 `action_use`/`action_attack` → 按 `verification.verifyMethod` 用真实反馈
   验证，`timeoutTicks` 内未通过判失败（不得把“已发送操作”当成功）。
+
+## 7. 阶段 6 实机证据（mc-ai 侧，2026-12-27）
+
+以下由 mc-ai（Agent B，PR #120 系列）在真实原版 1.21.1 客户端 + Bridge Agent + 常驻超平坦服务器上跑出，
+GeoPath3D 固定 0.3.8：
+
+- **Bridge 观测**：`request_inventory`/`inventory_snapshot`（`cef43df`）、`request_container`/
+  `container_snapshot`（`cef43df`：`GEO_NAV_PROBE_CONTAINER size=46 items=0`）、`action_use`/
+  `action_attack`（`ddab40d`：`GEO_NAV_PROBE_USE_VERIFY placed=true env=5->38`）、`shape_entry.blockId`
+  与 `blockIdAt`（`96b7076`：`blockId=minecraft:stone`）。
+- **程序运行时**：`GeoPathProgramRunner` 递归执行 `CompiledProgram.root`（`30d35f2`）；`InteractionVerifier`
+  选站位与 `verifyMethod` 校验（`714cb40`）。
+- **端到端放置 + 验证**（`e109cd6`，run `52096411438`）：
+  `GEO_PLACE_PROBE_PLAN status=OK stands=8 target=-4,-60,-10` →
+  `GEO_PLACE_PROBE_STAND feet=-3.025,-60.0,-8.677 yaw=150 pitch=59.61 eye=1.878` →
+  `ARRIVED` → `LOOK_OK` → `INV_BEFORE {minecraft:stone=16}` →
+  `GEO_PLACE_PROBE_DELTA pos=-4,-60,-10 stateId=5` →
+  `GEO_PLACE_PROBE_VERIFY blockId=minecraft:stone expected=minecraft:stone blockOk=true` →
+  `GEO_PLACE_PROBE_INV_DIFF {minecraft:stone=-1}` → `GEO_PLACE_PROBE_OK`。
+- CI run `52096405318` / `52096411438`：build、`geopath-place-probe`、`geopath-blockchange/nav/state/
+  delta-probe`、`bridge-ipc-experiment` 全部成功。
+
+引擎侧在阶段 6 修掉的问题：`planPlace` 站位必须不与目标格相交（0.3.8，原版服务端拒绝在玩家碰撞箱内
+放方块；通用 BlockFace 解析被最近 8 个候选截断，过滤后为空）。

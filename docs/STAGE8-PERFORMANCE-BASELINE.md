@@ -58,3 +58,21 @@ Gradle 任务 `benchmarkStage8`，CI workflow `benchmark-stage8.yml`。
   （`JumpDynamics.step` 每 tick 新建 `State`/`StepResult`/多个 `Vector3`/`AABB`/列表，
   20 处调用方）；需要零分配 scratch 改造（复用可变缓冲 + Sample 构造时拷贝值），目标把单次
   动态规划分配从 ~186 MB（空障碍）降到 ~10 MB 量级，改造后重跑同一基准对比。
+
+### 优化对比（云端 `benchmark-stage8`，`-Xmx1g -XX:+UseG1GC`，reps=5 rounds=12）
+
+| 指标 | 基线 `eb4cd61` / run `52121435483`（EPYC 9V45） | step1+2 `28e9d64` / run `52123790019`（EPYC 9V74） | 变化 |
+|---|---|---|---|
+| 快照采集 P50 | 6.19 ms | 11.07 ms | 不可比（CPU 不同） |
+| 静态规划 P50 | 1.33 ms | 1.55 ms | 不可比 |
+| 动态规划空障碍 P50 / 分配 | 112.4 ms / 928.2 MB | 177.5 ms / 903.6 MB | 分配 -2.6% |
+| 动态规划 1 障碍 P50 / 分配 | 484.5 ms / 6621.2 MB | 654.8 ms / 6498.3 MB | 分配 -1.9% |
+| controller tick P50 | 0.007 ms | 0.010 ms | 不可比 |
+| 长稳 12 轮分配 | 2561.4 MB | 2474.6 MB | -3.4% |
+| retained heap | 10.8–11.2 MB | 10.9–11.3 MB | 不变（无泄漏） |
+
+结论：step1（`ActionGenerator` 支撑查询缓存）+ step2（`JumpDynamics` 内联输入速度与自动上台阶列表复用、
+`SnapshotMotionQuery` 单条目缓存、`ActionTrajectoryVerifier` 列表复用）只把动态规划分配降了约 2–3%，
+远未达到 10 MB 量级的目标；耗时两轮 runner CPU 型号不同（9V45 vs 9V74），不可直接比较。
+数值语义不变（693/693 测试通过）。真正要降一个数量级，需要更彻底的零分配改造（可变盒/状态缓冲、
+Sample 缓冲、避免每 tick 的 `Surface`/`Vector3`/`AABB` 分配），留待下一轮。

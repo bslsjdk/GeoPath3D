@@ -13,6 +13,14 @@ import io.geopath3d.math.Vector3;
  */
 public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
     private final EnvironmentSnapshot snapshot;
+    // PHASE-38: one-entry caches keyed by the queried position. Planning asks for the same
+    // position repeatedly (every candidate of a state starts at the same feet position); the
+    // query is a pure function of the immutable snapshot, so returning the same immutable
+    // Surface for the same position is safe. The query is used by a single planner thread.
+    private double lastFeetX = Double.NaN, lastFeetY, lastFeetZ;
+    private Surface lastFeet;
+    private double lastVelX = Double.NaN, lastVelY, lastVelZ;
+    private Surface lastVel;
 
     public SnapshotMotionQuery(EnvironmentSnapshot snapshot) {
         if (snapshot == null) throw new IllegalArgumentException("snapshot required");
@@ -21,6 +29,14 @@ public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
 
     @Override public Surface atFeet(Vector3 feetPosition) {
         if (feetPosition == null) return Surface.unknown("no position");
+        if (feetPosition.x() == lastFeetX && feetPosition.y() == lastFeetY
+                && feetPosition.z() == lastFeetZ && lastFeet != null) return lastFeet;
+        lastFeetX = feetPosition.x(); lastFeetY = feetPosition.y(); lastFeetZ = feetPosition.z();
+        lastFeet = computeAtFeet(feetPosition);
+        return lastFeet;
+    }
+
+    private Surface computeAtFeet(Vector3 feetPosition) {
         int bx = (int) Math.floor(feetPosition.x());
         int bz = (int) Math.floor(feetPosition.z());
         int groundY = (int) Math.floor(feetPosition.y() - 0.500001);
@@ -43,6 +59,15 @@ public final class SnapshotMotionQuery implements EnvironmentMotionQuery {
 
     @Override public Surface velocityMultiplierAt(Vector3 feetPositionAfterMove) {
         if (feetPositionAfterMove == null) return Surface.unknown("no position");
+        if (feetPositionAfterMove.x() == lastVelX && feetPositionAfterMove.y() == lastVelY
+                && feetPositionAfterMove.z() == lastVelZ && lastVel != null) return lastVel;
+        lastVelX = feetPositionAfterMove.x(); lastVelY = feetPositionAfterMove.y();
+        lastVelZ = feetPositionAfterMove.z();
+        lastVel = computeVelocityMultiplierAt(feetPositionAfterMove);
+        return lastVel;
+    }
+
+    private Surface computeVelocityMultiplierAt(Vector3 feetPositionAfterMove) {
         int bx = (int) Math.floor(feetPositionAfterMove.x());
         int by = (int) Math.floor(feetPositionAfterMove.y());
         int bz = (int) Math.floor(feetPositionAfterMove.z());

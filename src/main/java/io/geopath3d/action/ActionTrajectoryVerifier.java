@@ -55,6 +55,10 @@ public final class ActionTrajectoryVerifier {
         this(world, profile, world.defaultPolicy());
     }
 
+    // PHASE-38 allocation: per-verifier scratch lists (verifier instances are single-threaded).
+    private final List<AABB> replayColliders = new ArrayList<>();
+    private final List<AABB> sweepColliders = new ArrayList<>();
+
     public Result verify(Action action) {
         if (action == null) return Result.invalid("action is null", 0);
         if (profile.motion() == null) return Result.unsupported("profile has no motion parameters", 0);
@@ -95,7 +99,7 @@ public final class ActionTrajectoryVerifier {
         float yaw = parseYaw(action.params().get("yaw"));
         JumpDynamics.State replay = new JumpDynamics.State(samples.get(0).position(), samples.get(0).velocity(),
                 samples.get(0).onGround(), yaw, false);
-        List<AABB> replayColliders = new ArrayList<>();
+        replayColliders.clear();
         for (int i = 1; i < samples.size(); i++) {
             ActionTrajectory.Control c = samples.get(i).control();
             if (c.jumping() && i != 1)
@@ -133,7 +137,7 @@ public final class ActionTrajectoryVerifier {
         List<AABB> actionColliders = new ArrayList<>();
         boolean broadPhaseOk = actionBounds != null
                 && JumpDynamics.collectColliders(world, actionBounds, actionColliders) == null;
-        List<AABB> sweepColliders = new ArrayList<>();
+        sweepColliders.clear();
         for (int i = 0; i < samples.size(); i++) {
             ActionTrajectory.Sample s = samples.get(i);
             if (s.tick() != i) return Result.invalid("non-contiguous tick " + s.tick() + " at index " + i, ticks);

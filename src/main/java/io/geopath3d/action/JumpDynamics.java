@@ -174,11 +174,28 @@ public final class JumpDynamics {
             speed = state.sprinting() ? p.sprintAirSpeed() : p.airSpeed();
         }
         double inScale = p.inputScale();
-        Vector3 inputVel = movementInputToVelocity(input.forward() * inScale, input.sideways() * inScale,
-                speed, state.yawDegrees());
-        vx += inputVel.x();
-        vy += inputVel.y();
-        vz += inputVel.z();
+        // PHASE-38 allocation: inline movementInputToVelocity (same math/order as before) so the
+        // per-tick simulation does not allocate an intermediate Vector3.
+        {
+            double fwdIn = input.forward() * inScale;
+            double sideIn = input.sideways() * inScale;
+            double lenSq = fwdIn * fwdIn + sideIn * sideIn;
+            if (lenSq >= 1e-7) {
+                double fwd = fwdIn, side = sideIn;
+                if (lenSq > 1.0) {
+                    double len = Math.sqrt(lenSq);
+                    fwd /= len;
+                    side /= len;
+                }
+                fwd *= speed;
+                side *= speed;
+                float rad = (float) Math.toRadians(state.yawDegrees());
+                double sin = (double) (float) Math.sin(rad);
+                double cos = (double) (float) Math.cos(rad);
+                vx += side * cos - fwd * sin;
+                vz += fwd * cos + side * sin;
+            }
+        }
 
         // 4. move with collision resolution
         Vector3 requested = new Vector3(vx, vy, vz);
@@ -274,6 +291,10 @@ public final class JumpDynamics {
 
     // ------------------------------------------------------------------ collision resolution
 
+    /** PHASE-38: per-thread scratch buffers for the auto-step candidate scan. */
+    private static final ThreadLocal<List<AABB>> STEP_SCRATCH = ThreadLocal.withInitial(ArrayList::new);
+    private static final ThreadLocal<List<Double>> HEIGHT_SCRATCH = ThreadLocal.withInitial(ArrayList::new);
+
     /** AABB of an axis-aligned BoxShape in local frame, or null. */
     public static AABB boxOf(Shape3D shape) {
         if (shape instanceof BoxShape b) return b.box();
@@ -344,7 +365,10 @@ public final class JumpDynamics {
             AABB box2 = groundCollision ? box.translate(0, adjusted.y(), 0) : box;
             AABB stretchBox = box2.stretch(delta.x(), stepHeight, delta.z());
             if (!groundCollision) stretchBox = stretchBox.stretch(0, -9.999999747378752E-6, 0);
-            List<AABB> stepColliders = new ArrayList<>();
+            // PHASE-38 allocation: the auto-step candidate lists are per-thread scratch buffers
+            // (resolve is a pure function; the buffers are cleared on entry and never escape).
+            List<AABB> stepColliders = STEP_SCRATCH.get();
+            stepColliders.clear();
             for (AABB c : colliders) {
                 if (overlapsOpen(stretchBox, c)) stepColliders.add(c);
             }
@@ -361,7 +385,8 @@ public final class JumpDynamics {
     }
 
     private static List<Double> collectStepHeights(AABB box2, List<AABB> colliders, double stepHeight, float dy) {
-        List<Double> heights = new ArrayList<>();
+        List<Double> heights = HEIGHT_SCRATCH.get();
+        heights.clear();
         for (AABB c : colliders) {
             double[] ys = {c.minY(), c.maxY()};
             for (double y : ys) {

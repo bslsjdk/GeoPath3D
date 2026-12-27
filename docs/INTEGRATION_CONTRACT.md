@@ -317,3 +317,4 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
 | 1.0（实现 0.3.5） | 2026-12-27 | `NavigationExecutionController.setJumpLaunchWindowTicks(int)`（默认 3，范围 1..40）：IPC 桥接抖动下允许 jump 输入晚几个 tick 生效；新增 JumpLaunchWindowTest | 待 mc-ai 确认 |
 | 1.0（实现 0.3.6） | 2026-12-27 | `RecoverySession` 移动中玩家容错：快照完成、规划中、恢复前玩家仍在滑动/离地时不再直接 FAILED，改为走有界重试回到 INVALIDATED（重新刹车/采集/规划），重试耗尽才报 PLAYER_STATE_UNSTABLE；状态机补 `SNAPSHOT_REFRESH→INVALIDATED`、`PLANNING→INVALIDATED`；新增 3 项移动玩家测试 | 待 mc-ai 确认 |
 | 1.0（实现 0.3.7） | 2026-12-27 | 时间扩展规划器（CompactTemporal/CompactSipp/Temporal/Sipp）状态锚定到起点整数格：动作终点误差不再随路径累积；近距离（≤1.5 格）直接尝试精确目标动作，离格目标无需吸附；无动态障碍时不生成 WAIT 转移（中等长度平地路径不再耗尽预算）。新增 9 格平地回归测试，更新 Phase33/Phase35 期望 | 待 mc-ai 确认 |
+| 1.0（实现 0.3.8） | 2026-12-27 | `InteractionPlanner.planPlace` 站位排除“玩家碰撞箱与目标格相交”的位置（原版服务端拒绝在玩家碰撞箱内放方块），在完整环形采样上先过滤再排序，不再被最近的 8 个候选截断；新增 `placeStandsNeverOverlapTheTargetCell` 测试 | 待 mc-ai 确认 |

@@ -55,10 +55,14 @@ public final class InteractionPlanner {
         if (!cellHasCollision(ctx.snapshot(), clicked))
             return new PlacePlan(InteractionStatus.BLOCKED, List.of(), null, List.of(),
                     List.of("clicked block " + clicked + " has no collision shape to place against"));
-        List<InteractionStand> stands = faceStands(ctx, clicked, req.face());
+        // Placement needs a stand whose player box does not overlap the TARGET cell: vanilla
+        // refuses to place a block whose cell intersects the player's collision box, so the
+        // nearest ring positions (inside/over the target cell) must be skipped.
+        List<InteractionStand> stands = placeStands(ctx, clicked, req.face(), req.u(), req.v());
         if (stands.isEmpty())
             return new PlacePlan(InteractionStatus.UNREACHABLE, List.of(), null, List.of(),
-                    List.of("no standable position with line of sight to placement face"));
+                    List.of("no standable position with line of sight to placement face "
+                            + "outside the target cell"));
         Verification verification = Verification.blockChanged(target, req.block().describe(), req.timeoutTicks());
         return new PlacePlan(InteractionStatus.OK, stands, verification,
                 List.of("target_cell_replaceable", "supporting_block_present", "stand_with_line_of_sight"),
@@ -157,6 +161,71 @@ public final class InteractionPlanner {
                     eye.distance(target), g.horizontalTolerance(), g.verticalTolerance()));
         }
         return out;
+    }
+
+    /**
+     * Standable positions for placing into the cell adjacent to {@code clicked} on {@code face}.
+     * Unlike the generic BlockFace resolution (limited to the nearest candidates), the search
+     * here excludes every position whose player collision box intersects the target cell, then
+     * sorts by eye distance. The target cell's own overlap check is what the game server applies
+     * when it decides whether a placement is legal.
+     */
+    private List<InteractionStand> placeStands(GoalContext ctx, BlockPos clicked, Direction face,
+                                               double u, double v) {
+        Vector3 target = GoalResolver.facePoint(clicked.x(), clicked.y(), clicked.z(), face, u, v);
+        BlockPos targetCell = clicked.add(face.dx(), face.dy(), face.dz());
+        AABB targetBox = AABB.of(targetCell.x(), targetCell.y(), targetCell.z(),
+                targetCell.x() + 1.0, targetCell.y() + 1.0, targetCell.z() + 1.0);
+        EnvironmentSnapshot snapshot = ctx.snapshot();
+        CollisionWorld world = new CollisionWorld(snapshot, new CollisionDetector(), policy);
+        io.geopath3d.movement.SupportModel support = new io.geopath3d.movement.SupportModel(world, policy);
+        LineOfSight los = new LineOfSight(world, new ContinuousCollisionDetector(), policy, 0.02);
+        io.geopath3d.geometry.Shape3D shape = ctx.profile().collisionShape();
+        double halfW = ctx.player().width() / 2.0;
+        double height = ctx.player().height();
+        double reach = ctx.interactionReach();
+        double eyeHeight = ctx.eyeHeight();
+        int baseY = (int) Math.floor(target.y());
+        Map<String, InteractionStand> byFeet = new LinkedHashMap<>();
+        for (int y : new int[]{baseY, baseY - 1, baseY + 1}) {
+            for (double r = 0.6; r <= reach + 1e-9; r += 0.35) {
+                for (int k = 0; k < 24; k++) {
+                    double ang = 2.0 * Math.PI * k / 24;
+                    Vector3 feet = new Vector3(target.x() + Math.cos(ang) * r, y, target.z() + Math.sin(ang) * r);
+                    AABB playerBox = AABB.of(feet.x() - halfW, feet.y(), feet.z() - halfW,
+                            feet.x() + halfW, feet.y() + height, feet.z() + halfW);
+                    if (!snapshot.worldBounds().contains(playerBox)) continue;
+                    if (playerBox.intersects(targetBox)) continue;
+                    if (world.isColliding(shape, Transform3D.translation(feet))) continue;
+                    if (!support.isSupported(ctx.profile(), feet)) continue;
+                    Vector3 eye = new Vector3(feet.x(), feet.y() + eyeHeight, feet.z());
+                    double horiz = Math.hypot(target.x() - eye.x(), target.z() - eye.z());
+                    if (horiz < 0.25) continue;
+                    double dist = eye.distance(target);
+                    if (dist > reach + 1e-9) continue;
+                    Vector3 back = eye.subtract(target);
+                    double len = back.length();
+                    if (len <= 1e-9) continue;
+                    double shorten = Math.min(0.05, len * 0.5);
+                    Vector3 before = target.add(back.scale(shorten / len));
+                    if (!los.visible(eye, before)) continue;
+                    float yaw = GoalResolver.yawTo(eye, target);
+                    float pitch = GoalResolver.pitchTo(eye, target);
+                    if (Float.isNaN(yaw) || Float.isNaN(pitch)) continue;
+                    String key = Math.round(feet.x() * 1000) + ":" + Math.round(feet.y() * 1000)
+                            + ":" + Math.round(feet.z() * 1000);
+                    InteractionStand existing = byFeet.get(key);
+                    if (existing == null || dist < existing.eyeDistance()) {
+                        byFeet.put(key, new InteractionStand(feet, yaw, pitch, dist,
+                                GoalResolver.GEOMETRIC_HORIZONTAL_TOLERANCE,
+                                GoalResolver.GEOMETRIC_VERTICAL_TOLERANCE));
+                    }
+                }
+            }
+        }
+        List<InteractionStand> out = new ArrayList<>(byFeet.values());
+        out.sort((a, b) -> Double.compare(a.eyeDistance(), b.eyeDistance()));
+        return limit(out);
     }
 
     private List<InteractionStand> allFaceStands(GoalContext ctx, BlockPos cell) {

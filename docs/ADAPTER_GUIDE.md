@@ -376,6 +376,7 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
   可省略。GeoPath3D 的 `InteractionPlanner.planContainer` 只输出站位/视线/期望屏幕，不读容器内容；
   mc-ai 用它确认容器存在/可开，打开后按 `verification.expectedScreen` 与 `player_state.screen`
   验证，并可用 `container_snapshot` 做槽位 diff。
+- 放置（`planPlace`）的站位保证玩家碰撞箱不与目标格相交（0.3.8 起）：原版服务端拒绝在玩家碰撞箱内放方块，适配器直接选 `stands` 中 `eyeDistance` 最小者导航过去即可，不需要再自行过滤或后撤。
 - 交互执行流程（mc-ai）：`InteractionPlanner.planX(req, ctx)` → 选一个 `stand`
   （`eyeDistance <= 4.5`，优先离玩家最近）→ 用导航会话走到 `stand.feetPosition()`
   （`GoalSpec.WorldPosition(stand.feetPosition())` 已可解析，见 Stage6ProgramInteractionChainTest）→

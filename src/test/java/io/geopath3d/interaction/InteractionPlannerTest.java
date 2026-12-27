@@ -78,6 +78,39 @@ class InteractionPlannerTest {
     }
 
     @Test
+    void placeStandsNeverOverlapTheTargetCell() {
+        // Vanilla refuses to place a block whose cell intersects the player's collision box, so
+        // every stand candidate must keep the player box out of the target cell.
+        EnvironmentSnapshot snapshot = new Env().floor().box(2, 0, 2, 3, 1, 3).snapshot();
+        GoalContext ctx = context(snapshot, player(0, 0, 0));
+        PlaceRequest req = new PlaceRequest(new BlockDescriptor("minecraft:stone"), 2, 0, 2,
+                Direction.UP, 0.5, 0.5, 40);
+        PlacePlan plan = planner().planPlace(req, ctx);
+        assertEquals(InteractionStatus.OK, plan.status(), "diagnostics=" + plan.diagnostics());
+        assertFalse(plan.stands().isEmpty());
+        // target cell of clicked (2,0,2) face UP is (2,1,2)
+        AABB targetCell = AABB.of(2, 1, 2, 3, 2, 3);
+        for (InteractionStand stand : plan.stands()) {
+            Vector3 f = stand.feetPosition();
+            AABB box = AABB.of(f.x() - 0.3, f.y(), f.z() - 0.3, f.x() + 0.3, f.y() + 1.8, f.z() + 0.3);
+            assertFalse(box.intersects(targetCell),
+                    "stand " + f + " box overlaps the target cell");
+            assertTrue(stand.eyeDistance() <= 4.5 + 1e-9);
+        }
+        // a wall-face placement (east face) targets the adjacent cell (3,0,2); the stand must not
+        // overlap that cell either
+        PlacePlan wall = planner().planPlace(new PlaceRequest(new BlockDescriptor("minecraft:stone"),
+                2, 0, 2, Direction.EAST, 0.5, 0.5, 40), ctx);
+        assertEquals(InteractionStatus.OK, wall.status(), "diagnostics=" + wall.diagnostics());
+        AABB eastTarget = AABB.of(3, 0, 2, 4, 1, 3);
+        for (InteractionStand stand : wall.stands()) {
+            Vector3 f = stand.feetPosition();
+            AABB box = AABB.of(f.x() - 0.3, f.y(), f.z() - 0.3, f.x() + 0.3, f.y() + 1.8, f.z() + 0.3);
+            assertFalse(box.intersects(eastTarget), "stand " + f + " overlaps east target cell");
+        }
+    }
+
+    @Test
     void placePlanRefusesOccupiedCellMissingSupportOutOfBoundsAndNoStand() {
         Env env = new Env().floor().box(2, 0, 2, 3, 1, 3).box(3, 0, 2, 4, 1, 3);
         EnvironmentSnapshot snapshot = env.snapshot();

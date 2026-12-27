@@ -327,6 +327,10 @@ public final class Stage8BaselineBenchmark {
             w.bump(-12, 12);
             roundNs[r] = System.nanoTime() - t0;
             if ((r + 1) % Math.max(1, ROUNDS / 6) == 0) {
+                // Sample the RETAINED heap: force a collection first so garbage accumulated
+                // during the round is not mistaken for a leak.
+                System.gc();
+                try { Thread.sleep(30); } catch (InterruptedException ignored) { }
                 long heap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
                 timeline.append(String.format(java.util.Locale.ROOT,
                         "round=%d heap=%.1fMB gcCount=%d gcTimeMs=%d threads=%d%n",
@@ -336,6 +340,8 @@ public final class Stage8BaselineBenchmark {
         }
         long loopWall = System.nanoTime() - loopStart;
         long loopAlloc = allocated() - allocStart;
+        System.gc();
+        try { Thread.sleep(30); } catch (InterruptedException ignored) { }
         long loopEndHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
         Stat loopStat = stat("stability_round", roundNs, loopAlloc);
 

@@ -162,6 +162,7 @@ class Phase23RecoveryTest {
         final List<Plan> plans = new ArrayList<>();
         final List<Snap> snaps = new ArrayList<>();
         int planDelay = 1;
+        int snapshotSlices = 1; // >1 delays snapshot completion to exercise moving-player checks
         boolean planFails;
         boolean forcePlanFail;
         Ports(World world) { this.world = world; }
@@ -182,6 +183,17 @@ class Phase23RecoveryTest {
         }
         @Override public RecoverySession.SnapshotSession startSnapshot(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
             var s = new Snap(world, minX, minY, minZ, maxX, maxY, maxZ);
+            if (snapshotSlices > 1) {
+                final int needed = snapshotSlices;
+                final Snap self = s;
+                s = new Snap(world, minX, minY, minZ, maxX, maxY, maxZ) {
+                    int calls;
+                    @Override public boolean collectSlice(int blocks) {
+                        if (++calls < needed) return false;
+                        return super.collectSlice(blocks);
+                    }
+                };
+            }
             snaps.add(s);
             return s;
         }
@@ -482,5 +494,59 @@ class Phase23RecoveryTest {
         assertEquals(RecoveryState.FAILED, s.state());
         assertTrue(out.releaseInput());
         assertTrue(ports.plans.get(0).cancelled);
+    }
+
+    @Test void playerMovedDuringPlanningBouncesToInvalidatedThenRecovers() {
+        World world = new World(true);
+        Ports ports = new Ports(world);
+        ports.planDelay = 5;
+        RecoverySession s = session(world, ports);
+        s.invalidate(1, "corridor changed", null, 0);
+        s.tick(2, rest(world, 0.5, F, 0.5), ports);
+        assertEquals(RecoveryState.PLANNING, s.state());
+        var moved = s.tick(3, moving(world, 0.5, F, 0.5, 0.15), ports);
+        assertEquals(RecoveryState.INVALIDATED, s.state(),
+                "a moving player during planning must re-evaluate, not fail: " + s.failureDetail());
+        assertTrue(moved.releaseInput());
+        assertTrue(ports.plans.get(0).cancelled, "the stale plan must be cancelled");
+        // the player has stopped: recovery re-collects and re-plans from the real rest state
+        long t = 10;
+        for (int i = 0; i < 30 && s.state() != RecoveryState.RUNNING; i++) {
+            s.tick(t++, rest(world, 0.5, F, 0.5), ports);
+            ports.advancePlans();
+            if (s.state() == RecoveryState.READY_TO_RESUME) s.tick(t++, rest(world, 0.5, F, 0.5), ports);
+        }
+        assertEquals(RecoveryState.RUNNING, s.state(), s.failureDetail());
+        assertTrue(ports.plans.size() >= 2, "a new plan must be submitted after the bounce");
+    }
+
+    @Test void playerMovedWhileCollectingSnapshotBouncesToInvalidated() {
+        World world = new World(true);
+        Ports ports = new Ports(world);
+        ports.snapshotSlices = 2;
+        RecoverySession s = session(world, ports);
+        s.invalidate(1, "changed", null, 0);
+        s.tick(2, rest(world, 0.5, F, 0.5), ports);
+        assertEquals(RecoveryState.SNAPSHOT_REFRESH, s.state());
+        var moved = s.tick(3, moving(world, 0.5, F, 0.5, 0.15), ports);
+        assertEquals(RecoveryState.INVALIDATED, s.state(),
+                "a moving player when the snapshot completes must re-evaluate, not fail: " + s.failureDetail());
+        assertTrue(moved.releaseInput());
+    }
+
+    @Test void playerMovedBeforeResumeBouncesToInvalidated() {
+        World world = new World(true);
+        Ports ports = new Ports(world);
+        RecoverySession s = session(world, ports);
+        s.invalidate(1, "changed", null, 0);
+        s.tick(2, rest(world, 0.5, F, 0.5), ports);
+        s.tick(3, rest(world, 0.5, F, 0.5), ports);
+        ports.advancePlans();
+        var ready = s.tick(4, rest(world, 0.5, F, 0.5), ports);
+        assertEquals(RecoveryState.READY_TO_RESUME, ready.state(), ready.detail());
+        var moved = s.tick(5, moving(world, 0.5, F, 0.5, 0.15), ports);
+        assertEquals(RecoveryState.INVALIDATED, s.state(),
+                "a moving player before resume must re-evaluate, not fail: " + s.failureDetail());
+        assertTrue(moved.releaseInput());
     }
 }

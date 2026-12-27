@@ -162,6 +162,11 @@ if (o.state() == NavigationExecutionController.State.RUNNING && !o.releaseInput(
 - 每 tick 构造 `RealState(player, vx, vy, vz, yaw, manualTakeover, worldToken, dimension)` 调
   `session.tick(...)`；按 `Output.state/releaseInput` 执行或释放；`readyPath` 仅在版本门禁通过后
   由 mc-ai 发布为新执行路径；`isTerminalFailure()` 时释放输入并上报 `failure()/failureDetail()`。
+- **移动中的玩家**：0.3.6 起，快照采集完成、PLANNING 期间或 READY_TO_RESUME 之前若玩家仍在滑动/
+  离地，恢复不再直接 FAILED，而是取消当前采集/规划并回到 INVALIDATED 重新刹车/采集/规划（受
+  `maxAttempts` 有界重试约束，耗尽才报 `PLAYER_STATE_UNSTABLE`）。适配器仍必须：进入恢复即释放
+  输入（尤其当屏幕打开时 `set_input/release_input` 可能不被应用，需先关闭屏幕或确认命令生效）、
+  每个真实 tick 都调用 `session.tick` 且不要跳过积压 tick、`setMotion` 传真实运动参数。
 
 ## 8. 复杂程序与交互规划
 

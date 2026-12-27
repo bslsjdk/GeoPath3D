@@ -19,8 +19,8 @@ public final class ReplanStateMachine {
      *  INVALIDATED -> BRAKING / AIRBORNE_RECOVERY / SNAPSHOT_REFRESH / FAILED
      *  BRAKING -> SNAPSHOT_REFRESH / FAILED
      *  AIRBORNE_RECOVERY -> SNAPSHOT_REFRESH / RUNNING / FAILED
-     *  SNAPSHOT_REFRESH -> PLANNING / FAILED
-     *  PLANNING -> READY_TO_RESUME / REPLAN_FAILED / SNAPSHOT_REFRESH
+     *  SNAPSHOT_REFRESH -> PLANNING / FAILED / INVALIDATED
+     *  PLANNING -> READY_TO_RESUME / REPLAN_FAILED / SNAPSHOT_REFRESH / INVALIDATED
      *  READY_TO_RESUME -> RUNNING / INVALIDATED / FAILED
      *  REPLAN_FAILED -> SNAPSHOT_REFRESH / FAILED
      *  FAILED -> (terminal until a new start)
@@ -42,9 +42,10 @@ public final class ReplanStateMachine {
             case AIRBORNE_RECOVERY -> to == RecoveryState.SNAPSHOT_REFRESH
                     || to == RecoveryState.RUNNING || to == RecoveryState.FAILED
                     || to == RecoveryState.INVALIDATED; // PHASE-25: secondary invalidation
-            case SNAPSHOT_REFRESH -> to == RecoveryState.PLANNING || to == RecoveryState.FAILED;
+            case SNAPSHOT_REFRESH -> to == RecoveryState.PLANNING || to == RecoveryState.FAILED
+                    || to == RecoveryState.INVALIDATED;
             case PLANNING -> to == RecoveryState.READY_TO_RESUME || to == RecoveryState.REPLAN_FAILED
-                    || to == RecoveryState.SNAPSHOT_REFRESH;
+                    || to == RecoveryState.SNAPSHOT_REFRESH || to == RecoveryState.INVALIDATED;
             case READY_TO_RESUME -> to == RecoveryState.RUNNING || to == RecoveryState.INVALIDATED
                     || to == RecoveryState.FAILED;
             case REPLAN_FAILED -> to == RecoveryState.SNAPSHOT_REFRESH || to == RecoveryState.FAILED;

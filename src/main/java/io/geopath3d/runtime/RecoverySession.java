@@ -913,9 +913,16 @@ public final class RecoverySession {
             return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, "collecting snapshot");
         }
         if (!real.atRest() || !real.onGround()) {
+            // The player is still sliding/falling: re-evaluate from the real state (brake or
+            // airborne recovery) instead of hard-failing a recovery that is still in progress.
             snapshot.cancel(); snapshot = null;
-            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE,
-                    "player moved while collecting the new snapshot");
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.PLAYER_STATE_UNSTABLE,
+                        "player moved while collecting the new snapshot");
+            retry.onInvalidation(tick, tick);
+            machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true,
+                    "player moved while collecting the new snapshot; re-evaluating from real state");
         }
         RegionVersion startVersion = snapshot.completedVersion();
         if (startVersion == null || !startVersion.reliable()) {
@@ -940,8 +947,15 @@ public final class RecoverySession {
             return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "no plan handle");
         }
         if (!real.atRest() || !real.onGround()) {
-            planHandle.cancel(); planHandle = null;
-            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "player moved during planning");
+            // The plan's start state is stale: cancel the plan and go back through the bounded
+            // retry path (brake/re-collect/re-plan) instead of terminating the recovery.
+            cancelPending();
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "player moved during planning");
+            retry.onInvalidation(tick, tick);
+            machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true,
+                    "player moved during planning; re-evaluating from real state");
         }
         if (!planHandle.done()) {
             return Output.of(RecoveryState.PLANNING, true, "planning generation " + planGeneration);
@@ -1047,10 +1061,18 @@ public final class RecoverySession {
                     "generation changed before resume; re-evaluating from real state");
         }
         if (real.manualTakeover()) return fail(ReplanFailureReason.MANUAL_TAKEOVER, "manual takeover before resume");
-        if (!real.atRest() || !real.onGround())
-            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "player no longer at rest before resume");
-        if (real.player().feet().distance(plannedStart) > 0.5)
-            return fail(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "player moved before resume");
+        if (!real.atRest() || !real.onGround()
+                || real.player().feet().distance(plannedStart) > 0.5) {
+            String why = !real.onGround() || !real.atRest()
+                    ? "player no longer at rest before resume" : "player moved before resume";
+            if (retry.exhausted())
+                return replanFailed(ReplanFailureReason.PLAYER_STATE_UNSTABLE, why);
+            cancelPending();
+            clearReadyPlan();
+            retry.onInvalidation(tick, tick);
+            machine.transition(RecoveryState.INVALIDATED);
+            return Output.of(RecoveryState.INVALIDATED, true, why + "; re-evaluating from real state");
+        }
         if (readyPath == null || readyVersion == null || readyCoverage == null)
             return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "no ready plan");
         RegionVersion live = ports.liveVersion(snapshot == null ? (int) Math.floor(real.player().x()) - 4 : snapshot.minX(),

@@ -315,3 +315,4 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
 | 1.0（实现 0.3.3） | 2026-12-27 | `PathVersionGate`：区块版本变化但变更记录为空时保守 STALE（不再放行）；新增变更门禁集成测试覆盖 3×3×3 受影响区域、ChangeRange 完整性、不可靠版本、区块生命周期与 controller 继续/失效 | 待 mc-ai 确认 |
 | 1.0（实现 0.3.4） | 2026-12-27 | `CompactTemporalActionPlanner` 失败诊断：`no time-expanded path within budget` 增加 `edgeRejected`/`horizonRejected`/`supportRejected`/`firstEdgeReject`；`predictionWindowEnd` 是到达时间上限（不是实体观测窗口），须覆盖预计到达 tick | 待 mc-ai 确认 |
 | 1.0（实现 0.3.5） | 2026-12-27 | `NavigationExecutionController.setJumpLaunchWindowTicks(int)`（默认 3，范围 1..40）：IPC 桥接抖动下允许 jump 输入晚几个 tick 生效；新增 JumpLaunchWindowTest | 待 mc-ai 确认 |
+| 1.0（实现 0.3.6） | 2026-12-27 | `RecoverySession` 移动中玩家容错：快照完成、规划中、恢复前玩家仍在滑动/离地时不再直接 FAILED，改为走有界重试回到 INVALIDATED（重新刹车/采集/规划），重试耗尽才报 PLAYER_STATE_UNSTABLE；状态机补 `SNAPSHOT_REFRESH→INVALIDATED`、`PLANNING→INVALIDATED`；新增 3 项移动玩家测试 | 待 mc-ai 确认 |

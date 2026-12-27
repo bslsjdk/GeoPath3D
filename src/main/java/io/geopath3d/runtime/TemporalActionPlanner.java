@@ -208,7 +208,7 @@ public final class TemporalActionPlanner {
                 for (double dz = -1; dz <= 1; dz++) {
                     if (dx == 0 && dz == 0) continue;
                     for (double dy : new double[]{0, 1, -1}) {
-                        Vector3 target = new Vector3(cur.key.pos.x() + dx, cur.key.pos.y() + dy, cur.key.pos.z() + dz);
+                        Vector3 target = PlanningLattice.neighbor(start, cur.key.pos, dx, dy, dz);
                         long tg0 = System.nanoTime();
                         MoveCheck mc = checker.check(cur.key.pos, target);
                         audit.generated++;
@@ -222,7 +222,7 @@ public final class TemporalActionPlanner {
                         long tArrive = cur.key.tick + duration;
                         if (tArrive > predictionWindowEnd) { unsupported++; continue; }
                         // support at endpoint
-                        boolean sup = supportCache.computeIfAbsent(action.end(),
+                        boolean sup = supportCache.computeIfAbsent(target,
                                 p -> support.isSupported(profile, p));
                         if (!sup) continue;
                         // dynamic CCD over the whole action trajectory on the absolute time axis
@@ -232,7 +232,7 @@ public final class TemporalActionPlanner {
                         dynamicChecks++;
                         if (dyn != null) { unsupported++; if (lastDynReason == null) lastDynReason = dyn + " tick=" + cur.key.tick + " action=" + action.kind(); continue; }
                         double ng = cur.g + duration;
-                        Key nk = new Key(action.end(), tArrive);
+                        Key nk = new Key(target, tArrive);
                         Double old = best.get(nk);
                         if (old == null || ng < old - 1e-12) {
                             if (old != null) audit.reopened++;
@@ -241,6 +241,37 @@ public final class TemporalActionPlanner {
                             open.add(new Node(nk, ng, cur, action, 0));
                             audit.pushes++;
                         } else audit.dominated++;
+                    }
+                }
+            }
+            // --- expansion 1b: direct action to the exact goal when it is close ---
+            {
+                double gdx = goal.x() - cur.key.pos.x(), gdz = goal.z() - cur.key.pos.z();
+                double nlx = start.x() + Math.rint(goal.x() - start.x());
+                double nly = start.y() + Math.rint(goal.y() - start.y());
+                double nlz = start.z() + Math.rint(goal.z() - start.z());
+                boolean goalOnLattice = new Vector3(nlx, nly, nlz).distance(goal) <= 0.35;
+                if (!goalOnLattice && Math.hypot(gdx, gdz) <= 1.5 && Math.abs(goal.y() - cur.key.pos.y()) <= 1.5) {
+                    MoveCheck mc = checker.check(cur.key.pos, goal);
+                    generated++;
+                    if (mc.allowed() && mc.action() != null) {
+                        Action action = mc.action();
+                        int duration = action.ticks();
+                        long tArrive = cur.key.tick + duration;
+                        if (tArrive <= predictionWindowEnd) {
+                            var dyn = validateDynamic(action, cur.key.tick, obstacles, predictionWindowEnd);
+                            dynamicChecks++;
+                            if (dyn == null) {
+                                double ng = cur.g + duration;
+                                Key nk = new Key(goal, tArrive);
+                                Double old = best.get(nk);
+                                if (old == null || ng < old - 1e-12) {
+                                    best.put(nk, ng);
+                                    open.add(new Node(nk, ng, cur, action, 0));
+                                    audit.pushes++;
+                                } else audit.dominated++;
+                            }
+                        }
                     }
                 }
             }

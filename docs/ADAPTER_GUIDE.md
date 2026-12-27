@@ -212,6 +212,10 @@ if (place.executable()) {
     同时实体 `EntityObservation.validToTick` 要覆盖规划窗口（如 `tick + 600`），否则障碍
     `validTo` 短于轨迹区间会以 `obstacle window` 拒绝；观测按固定 cadence 刷新、缺席实体
     `retainOnly` 遗忘即可。有真实障碍时动态失败不得回退静态（空障碍列表才可回退）。
+11. 动态规划器（0.3.7 起）状态在“起点锚定的整数格”上，动作终点误差被限制在动作容差内、不再随
+    路径累积；目标离格也能在近距离通过精确目标动作到达，**不需要**再把目标吸附到格点。之前
+    9 格以上平地路径“no time-expanded path within budget（expanded=12000, edgeRejected 占绝大多数）”
+    是终点漂移累积导致目标永远落在 0.35 容差外，升级后同一路径约 3.8k 次扩展即可解出。
 
 ## 10. Bridge 数据 → GeoPath3D 字段清单（阶段 4 协议设计参考）
 

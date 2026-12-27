@@ -267,7 +267,7 @@ public final class CompactTemporalActionPlanner {
                 for (double dz = -1; dz <= 1; dz++) {
                     if (dx == 0 && dz == 0) continue;
                     for (double dy : new double[]{0, 1, -1}) {
-                        Vector3 target = new Vector3(cur.pos.x() + dx, cur.pos.y() + dy, cur.pos.z() + dz);
+                        Vector3 target = PlanningLattice.neighbor(start, cur.pos, dx, dy, dz);
                         long tg0 = System.nanoTime();
                         MoveCheck mc = checker.check(cur.pos, target);
                         audit.generated++;
@@ -282,9 +282,10 @@ public final class CompactTemporalActionPlanner {
                             continue;
                         }
                         Action action = mc.action();
-                        Key endPosKey = new Key(q(action.end().x()), q(action.end().y()), q(action.end().z()), 0);
-                        Vector3 canonical = canonicalPos.get(endPosKey);
-                        if (canonical == null) { canonical = action.end(); canonicalPos.put(endPosKey, canonical); }
+                        // The state lives on the anchored lattice cell, not on the (slightly
+                        // overshooting) action endpoint: the endpoint error is bounded by the
+                        // action tolerance and must not accumulate along the path.
+                        Vector3 canonical = target;
                         double dev = action.end().distance(target);
                         audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
                         int duration = action.ticks();
@@ -313,10 +314,49 @@ public final class CompactTemporalActionPlanner {
                     }
                 }
             }
+            // --- expansion 1b: direct action to the exact goal when it is close ---
+            // The lattice is anchored at the start, so a goal that is not within the arrival
+            // radius of a lattice point (e.g. the player stopped off-grid) could never satisfy
+            // the goal test. A direct action from a nearby lattice state reaches the exact goal.
+            {
+                double gdx = goal.x() - cur.pos.x(), gdz = goal.z() - cur.pos.z();
+                double nlx = start.x() + Math.rint(goal.x() - start.x());
+                double nly = start.y() + Math.rint(goal.y() - start.y());
+                double nlz = start.z() + Math.rint(goal.z() - start.z());
+                boolean goalOnLattice = new Vector3(nlx, nly, nlz).distance(goal) <= 0.35;
+                if (!goalOnLattice && Math.hypot(gdx, gdz) <= 1.5 && Math.abs(goal.y() - cur.pos.y()) <= 1.5) {
+                    MoveCheck mc = checker.check(cur.pos, goal);
+                    generated++;
+                    if (mc.allowed() && mc.action() != null) {
+                        Action action = mc.action();
+                        int duration = action.ticks();
+                        long tArrive = cur.tick + duration;
+                        if (tArrive <= predictionWindowEnd) {
+                            var dyn = validateDynamic(action, cur.tick, obstacles, predictionWindowEnd);
+                            dynamicChecks++;
+                            if (dyn == null) {
+                                double ng = cur.g + duration;
+                                Key nk = new Key(q(goal.x()), q(goal.y()), q(goal.z()), tArrive);
+                                Double old = best.get(nk);
+                                if (old == null || ng < old - 1e-12) {
+                                    best.put(nk, ng);
+                                    canonicalPos.put(new Key(q(goal.x()), q(goal.y()), q(goal.z()), 0), goal);
+                                    open.add(new Node(nk, ng, tArrive, ng + heuristic(goal, goal), goal, cur, action, 0));
+                                    audit.pushes++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // --- expansion 2: WAIT edge (only from real supported rest; bounded; granular) ---
             if (cfg.allowWait()) {
                 boolean rest = supportCache.computeIfAbsent(cur.pos, p -> support.isSupported(profile, p));
-                if (rest && cfg.maxWaitTicks() > 0) {
+                // Waiting can only help against a moving obstacle. With no obstacles the
+                // time-expanded graph collapses to a static shortest path; generating WAIT
+                // transitions there only multiplies (position, tick) states and exhausts the
+                // expansion budget on medium-length flat paths.
+                if (rest && cfg.maxWaitTicks() > 0 && !obstacles.isEmpty()) {
                     int wait = cfg.waitGranularity();
                     while (wait <= cfg.maxWaitTicks()) {
                         long tAfter = cur.tick + wait;

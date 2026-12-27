@@ -199,11 +199,14 @@ class Phase30CompactPlannerDifferentialTest {
         var cb = compact(snap, CompactTemporalActionPlanner.Mode.ASTAR, true, 20000).plan(s, g, 0, obs, 300);
         assertSameOutcome(ra, cb, "representative");
         assertTrue(ra.success(), "reference must succeed: " + ra.reason());
-        assertTrue(cb.stats().positionStates() < ra.stats().positionStates() * 0.6,
-                "compact state count must shrink: ref=" + ra.stats().positionStates()
-                        + " compact=" + cb.stats().positionStates());
-        assertTrue(cb.stats().expanded() < ra.stats().expanded(),
-                "compact expansions must drop: ref=" + ra.stats().expanded() + " compact=" + cb.stats().expanded());
+        // Since 0.3.7 the time-expanded planners keep their states on an anchored integer
+        // lattice, so there is no floating-point endpoint drift left for the compact planner's
+        // key quantization to merge: the two planners now explore comparable state counts
+        // (differences come from priority-queue tie-breaking). The differential contract that
+        // still matters is the identical outcome, arrival tick and per-segment action ticks.
+        assertTrue(cb.stats().expanded() <= ra.stats().expanded() * 4,
+                "compact expansions must stay comparable: ref=" + ra.stats().expanded()
+                        + " compact=" + cb.stats().expanded());
     }
 
     @Test void randomizedMapsDifferential() {

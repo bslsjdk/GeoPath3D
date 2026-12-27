@@ -36,17 +36,17 @@ class CompactPlannerDiagnosticsTest {
 
     private static EnvironmentSnapshot flat() {
         List<CollisionObject> objs = new ArrayList<>();
-        for (int x = -10; x <= 10; x++)
+        for (int x = -10; x <= 30; x++)
             for (int z = -10; z <= 10; z++)
                 objs.add(new CollisionObject(objs.size() + 1,
                         new BoxShape(AABB.of(x, 63, z, x + 1, 64, z + 1)), Transform3D.IDENTITY));
         Map<Long, SurfaceProperties> surf = new HashMap<>();
-        for (int x = -10; x <= 10; x++)
+        for (int x = -10; x <= 30; x++)
             for (int z = -10; z <= 10; z++)
                 for (int y = 62; y <= 70; y++)
                     surf.put(SurfacePropertyMap.pack(x, y, z),
                             y == 63 ? SurfaceProperties.defaultSurface() : SurfaceProperties.UNKNOWN);
-        return new EnvironmentSnapshot(1, objs, AABB.of(-10, 63, -10, 11, 72, 11), new SurfacePropertyMap(surf));
+        return new EnvironmentSnapshot(1, objs, AABB.of(-10, 63, -10, 31, 72, 11), new SurfacePropertyMap(surf));
     }
 
     private static CompactTemporalActionPlanner planner(EnvironmentSnapshot snap) {
@@ -57,6 +57,29 @@ class CompactPlannerDiagnosticsTest {
         return new CompactTemporalActionPlanner(checker, prof, snap,
                 new CompactTemporalActionPlanner.Config(CompactTemporalActionPlanner.Mode.ASTAR,
                         12000, 60, 5, 0.2, true));
+    }
+
+    @Test
+    void nineBlockFlatPathSolvesWithinDefaultBudget() {
+        EnvironmentSnapshot snap = flat();
+        // The player start is deliberately not on a block boundary (as in the real client):
+        // walk actions stop slightly short/over their target, and before the lattice anchoring
+        // that error accumulated until the goal was never within tolerance on a long flat path.
+        Vector3 start = new Vector3(15.445, F, 0.5), goal = new Vector3(24.5, F, 0.5);
+        CompactTemporalActionPlanner planner = planner(snap);
+        var plan = planner.plan(start, goal, 100L, List.of(), 700L);
+        assertTrue(plan.success(), plan.reason());
+        assertTrue(plan.arrivalTick() > 100L);
+        assertTrue(plan.stats().expanded() < 12000, "expanded=" + plan.stats().expanded());
+        assertTrue(plan.timedPath() != null);
+        // every reconstructed action starts on the anchored lattice, not on a drifting endpoint
+        for (var seg : plan.path().segments()) {
+            var a = seg.action();
+            assertTrue(a != null);
+            double dx = a.start().x() - start.x(), dz = a.start().z() - start.z();
+            assertTrue(Math.abs(dx - Math.rint(dx)) < 1e-6 && Math.abs(dz - Math.rint(dz)) < 1e-6,
+                    "action start must be on the anchored lattice: " + a.start());
+        }
     }
 
     @Test

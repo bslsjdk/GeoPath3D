@@ -34,11 +34,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * position after braking leaves the requested goal (the original path's goal) outside the
  * 0.35 arrival radius of every lattice node; the search then exhausts its budget.
  *
- * Fix (adapter-level, A* / SIPP state space and planner optimality unchanged): when the dynamic
- * recovery plan fails with "no time-expanded path", FabricRuntimeRecovery retries once with
- * the goal snapped to the current start's lattice. This test proves the snapped goal is
- * reachable from the previously failing starts and stays within 0.6 blocks of the original
- * goal, and that the unsnapped goal really is the failure mode being worked around.
+ * Root-cause fix in the planners (0.3.7): states live on an integer lattice anchored at the
+ * plan start, so the action-endpoint error stays bounded by the action tolerance instead of
+ * accumulating with path length; a direct action to the exact goal is also tried when it is
+ * close, so an off-grid goal is reachable without snapping. The adapter's goal-snap retry is
+ * no longer required (kept harmless). This test proves the unsnapped goal is reachable from
+ * the previously failing starts and stays within the goal tolerance of the requested goal.
  */
 class Phase33RecoveryGoalSnapTest {
     private static final double F = 64.0;
@@ -86,36 +87,36 @@ class Phase33RecoveryGoalSnapTest {
     }
 
     @Test
-    void snappedGoalIsReachableFromTheFailingStoneStarts() {
+    void unsnappedOffGridGoalIsReachableFromTheFailingStoneStarts() {
+        EnvironmentSnapshot stone = arena(false);
+        for (double sx : STONE_STARTS) {
+            var r = plan(stone, sx, GOAL_X);
+            assertTrue(r.success(), "stone start " + sx + " unsnapped goal: " + r.reason());
+            assertTrue(r.path().goal().distance(new Vector3(GOAL_X, F, 36.5)) <= 0.5,
+                    "arrival stays within the goal tolerance of the requested goal");
+        }
+    }
+
+    @Test
+    void unsnappedOffGridGoalIsReachableFromTheFailingIceStarts() {
+        EnvironmentSnapshot ice = arena(true);
+        for (double sx : ICE_STARTS) {
+            var r = plan(ice, sx, GOAL_X);
+            assertTrue(r.success(), "ice start " + sx + " unsnapped goal: " + r.reason());
+            assertTrue(r.path().goal().distance(new Vector3(GOAL_X, F, 36.5)) <= 0.5);
+        }
+    }
+
+    @Test
+    void snappedGoalStillWorksAndStaysCloseToTheRequestedGoal() {
         EnvironmentSnapshot stone = arena(false);
         for (double sx : STONE_STARTS) {
             double gx = snappedGoalX(sx);
             assertTrue(Math.abs(gx - GOAL_X) <= 0.75 + 1e-9, "snap stays within 0.75 blocks");
             var r = plan(stone, sx, gx);
             assertTrue(r.success(), "stone start " + sx + " snapped goal " + gx + ": " + r.reason());
-            assertTrue(r.path().goal().distance(new Vector3(GOAL_X, F, 36.5)) <= 0.6,
-                    "arrival stays within 0.6 blocks of the requested goal");
+            assertTrue(r.path().goal().distance(new Vector3(GOAL_X, F, 36.5)) <= 0.75);
         }
-    }
-
-    @Test
-    void snappedGoalIsReachableFromTheFailingIceStarts() {
-        EnvironmentSnapshot ice = arena(true);
-        for (double sx : ICE_STARTS) {
-            var r = plan(ice, sx, snappedGoalX(sx));
-            assertTrue(r.success(), "ice start " + sx + ": " + r.reason());
-            assertTrue(r.path().goal().distance(new Vector3(GOAL_X, F, 36.5)) <= 0.6);
-        }
-    }
-
-    @Test
-    void unsnappedGoalIsTheFailureModeBeingWorkedAround() {
-        EnvironmentSnapshot stone = arena(false);
-        // Start 0.30: the unsnapped goal 4.022 falls outside the 0.35 radius of the drifted
-        // lattice, so the planner exhausts its budget. If this ever starts succeeding, the
-        // adapter retry is simply unused (harmless), but the regression test should be revisited.
-        var r = plan(stone, 0.30, GOAL_X);
-        assertFalse(r.success(), "expected the unsnapped off-grid goal to exhaust the budget: " + r.reason());
     }
 
     @Test

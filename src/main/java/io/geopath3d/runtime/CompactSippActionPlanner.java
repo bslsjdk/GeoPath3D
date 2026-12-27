@@ -241,12 +241,20 @@ public final class CompactSippActionPlanner {
                 }
             }
             // action edges from the current rest position
+            java.util.List<Vector3> targets = new java.util.ArrayList<>(27);
             for (double dx = -1; dx <= 1; dx++)
                 for (double dz = -1; dz <= 1; dz++) {
                     if (dx == 0 && dz == 0) continue;
-                    for (double dy : new double[]{0, 1, -1}) {
-                        Vector3 target = new Vector3(cur.pos.x() + dx, cur.pos.y() + dy,
-                                cur.pos.z() + dz);
+                    for (double dy : new double[]{0, 1, -1})
+                        targets.add(PlanningLattice.neighbor(start, cur.pos, dx, dy, dz));
+                }
+            double nlx = start.x() + Math.rint(goal.x() - start.x());
+            double nly = start.y() + Math.rint(goal.y() - start.y());
+            double nlz = start.z() + Math.rint(goal.z() - start.z());
+            boolean goalOnLattice = new Vector3(nlx, nly, nlz).distance(goal) <= 0.35;
+            if (!goalOnLattice && Math.hypot(goal.x() - cur.pos.x(), goal.z() - cur.pos.z()) <= 1.5
+                    && Math.abs(goal.y() - cur.pos.y()) <= 1.5) targets.add(goal);
+            for (Vector3 target : targets) {
                         MoveCheck mc = checker.check(cur.pos, target);
                         generated++;
                         audit.generated++;
@@ -254,9 +262,9 @@ public final class CompactSippActionPlanner {
                         Action action = mc.action();
                         double dev = action.end().distance(target);
                         audit.devSum += dev; audit.devCount++; if (dev > audit.devMax) audit.devMax = dev;
-                        if (!support.isSupported(profile, action.end())) continue;
-                        List<long[]> tgtIntervals = intervals.computeIfAbsent(QPos.of(action.end()),
-                                qp -> { audit.intervalComputations++; audit.intervalTicks += Math.max(0, predictionWindowEnd - startTick + 1); return safeIntervals(action.end(), startTick, predictionWindowEnd, obstacles); });
+                        if (!support.isSupported(profile, target)) continue;
+                        List<long[]> tgtIntervals = intervals.computeIfAbsent(QPos.of(target),
+                                qp -> { audit.intervalComputations++; audit.intervalTicks += Math.max(0, predictionWindowEnd - startTick + 1); return safeIntervals(target, startTick, predictionWindowEnd, obstacles); });
                         intervalCount += 0; // already counted on first creation below
                         // earliest feasible departure inside the current safe interval:
                         long earliest = cur.tick;
@@ -301,19 +309,18 @@ public final class CompactSippActionPlanner {
                                 } else audit.dominated++;
                             }
                             double ng = baseG + action.ticks();
-                            Key nk = new Key(q(action.end().x()), q(action.end().y()), q(action.end().z()), idx);
+                            Key nk = new Key(q(target.x()), q(target.y()), q(target.z()), idx);
                             if (ng < best.getOrDefault(nk, Double.POSITIVE_INFINITY) - 1e-12) {
                                 if (best.containsKey(nk)) audit.reopened++;
                                 best.put(nk, ng);
-                                Node nn = new Node(nk, arr, ng, action.end(), parent, action, 0);
+                                Node nn = new Node(nk, arr, ng, target, parent, action, 0);
                                 audit.nodes.put(nk, nn);
                                 open.add(nn);
                                 audit.pushes++;
                             } else audit.dominated++;
                             break;
                         }
-                    }
-                }
+            }
         }
         int actualIntervalCount = 0;
         for (List<long[]> l : intervals.values()) actualIntervalCount += l.size();

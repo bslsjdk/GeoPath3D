@@ -136,16 +136,18 @@ class Phase34GoalSnapBoundaryTest {
 
     @Test void multiAxisSnapBeyondTheAcceptanceBoundIsRejectedNotUsed() {
         // start (0.3, 36.2), goal (4.0, 36.5): the compensated lattice snap lands 0.762 blocks
-        // away (> 0.75). The adapter must reject the retry (no snapped plan), and the unsnapped
-        // off-grid goal really does fail -> the recovery fails safely instead of arriving at a
-        // distant point.
+        // away (> 0.75). The adapter's snap retry is rejected for this geometry. Since 0.3.7 the
+        // planners also try a direct action to the exact off-grid goal from nearby lattice states,
+        // so the unsnapped goal itself is reachable and no snap is needed at all.
         Vector3 g = new Vector3(4.0, F, 36.5);
         Vector3 s = new Vector3(0.3, F, 36.2);
         Vector3 sn = snappedGoal(s, g);
         assertTrue(sn.distance(g) > 0.75, "this geometry must exceed the acceptance bound: " + sn.distance(g));
         EnvironmentSnapshot snap = new Arena().snapshot();
-        assertFalse(plan(snap, s, g, List.of()).success(),
-                "the unsnapped off-grid goal must fail, so no retry is performed");
+        var direct = plan(snap, s, g, List.of());
+        assertTrue(direct.success(), "the unsnapped off-grid goal must be reachable: " + direct.reason());
+        assertTrue(direct.path().goal().distance(g) <= 0.35,
+                "direct arrival must stay within the goal tolerance: " + direct.path().goal());
     }
 
     @Test void snappedGoalReachableFromPositiveNegativeAndMultiAxisStarts() {

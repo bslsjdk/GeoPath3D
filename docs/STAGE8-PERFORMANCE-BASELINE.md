@@ -102,3 +102,18 @@ Sample 缓冲、避免每 tick 的 `Surface`/`Vector3`/`AABB` 分配），留待
 约 3.8k 状态、每状态 ~12 个成功候选估算，动态规划分配可望从 ~186 MB 降到 ~60–100 MB（-50~70%）；
 降到 10 MB 量级不现实，除非改变"为每个候选生成完整轨迹"的算法。改造后需 693 测试全过、同一
 `benchmarkStage8` 基准对比，并尽量在同一 CPU 型号的 runner 上比较耗时。
+
+## 7. 零分配改造进展（2026-12-27）
+
+- **Step 3a（`2d687d5`）**：`JumpDynamics` 增加 double 盒版本的 `resolveFast`/`resolveAxesFast`/
+  `clipAxisFast` 与每线程 scratch 缓冲，`step` 改用它；旧 public `resolve(...)` 原样保留作对拍参考。
+  新增 `ResolveFastEquivalenceTest`：5000 组随机输入下 `adjusted` 三个分量逐位相等、`steppedUp`
+  一致。694/694 测试通过。
+- 本地小规模基准实测：动态规划分配**没有明显下降**（仍 ~180–200 MB/次 空障碍）。原因：axis
+  resolution 只是每 tick 分配的一部分，剩余的大头是每次 `step` 的 query `AABB.of(...)`、
+  `State` + velocity `Vector3`、`afterMove`、`requested`/`adjusted`（`StepResult` 字段）以及
+  `SnapshotMotionQuery` 的 `Surface`。
+- **下一步（step 3b）**：把 `step` 改成写入每线程可变缓冲（`double[]` 状态/速度/位移），只在
+  `ActionGenerator`/`ActionTrajectoryVerifier` 需要时构造 `State`/`StepResult`/`Sample`；`collectColliders`
+  的 query 改用 double 六元组（避免 `AABB.of`）；`Surface` 用缓存。做完再跑同一 `benchmarkStage8`
+  基准对比（注明 CPU 型号）。

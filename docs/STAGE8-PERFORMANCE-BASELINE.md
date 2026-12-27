@@ -183,3 +183,30 @@ Sample 缓冲、避免每 tick 的 `Surface`/`Vector3`/`AABB` 分配），留待
 规划器节点/Key/Map 条目），临时对象已基本归零（微探针：`stepFast` 0.0 B/tick、
 `collectCollidersFast` 0.0 B/次、`SupportModel.isSupported` 48 B/次来自快照支撑索引 supplier
 lambda）。云端 `benchmark-stage8` 结果见 §8。
+
+## 8. 云端基准对比（step 3b，`-Xmx1g -XX:+UseG1GC`，reps=5 rounds=12）
+
+run `52131629641`，commit `46211be`，runner CPU：`INTEL(R) XEON(R) PLATINUM 8573C`（4 核），
+JDK 21.0.13.1；artifact `geopath3d-benchmark-stage8`（`environment.txt` +
+`stage8-baseline.txt`）。同 commit 的 `build`/`benchmark`/`benchmark-phase2` 工作流均 success。
+
+| 指标（reps=5 合计） | 基线 `eb4cd61` / run `52121435483`（EPYC 9V45） | step1+2 `28e9d64` / run `52123790019`（EPYC 9V74） | step 3b `46211be` / run `52131629641`（XEON 8573C） | 分配变化（vs 基线） |
+|---|---|---|---|---|
+| 快照采集 P50 / 分配 | 6.19 ms / — | 11.07 ms / — | 6.490 ms / 8.41 MB | — |
+| 静态规划 P50 / 分配 | 1.33 ms / 0.17 MB | 1.55 ms / — | 1.658 ms / 0.79 MB | 每 op 0.158 MB，与基线同量级 |
+| 动态规划空障碍 P50 / 分配 | 112.4 ms / 928.2 MB | 177.5 ms / 903.6 MB | 131.131 ms / **97.88 MB** | **-89.5%**（-89.2% vs step1+2） |
+| 动态规划 1 障碍 P50 / 分配 | 484.5 ms / 6621.2 MB | 654.8 ms / 6498.3 MB | 434.932 ms / **557.61 MB** | **-91.6%**（-91.4% vs step1+2） |
+| controller tick P50 / 分配 | 0.007 ms / 6.5 KB | 0.010 ms / — | 0.014 ms / 0.13 MB | — |
+| 长稳 12 轮 分配 | 2561.4 MB | 2474.6 MB | **246.18 MB** | **-90.4%** |
+| retained heap | 10.8–11.2 MB | 10.9–11.3 MB | 10.6 MB（12 轮稳定，线程 6，GC 22 次 136 ms） | 无泄漏 |
+
+说明：
+- 分配按 `reps=5` 合计报告（`alloc=` 列）；折合每次：空障碍 19.58 MB/次（基线 185.6 MB/次）、
+  1 障碍 111.5 MB/次（基线 1324.2 MB/次），与本地手机基准的 19.6 / 111.5 MB/次一致。
+- 耗时不可跨 run 比较（三次 runner 的 CPU 型号不同：EPYC 9V45 → EPYC 9V74 → XEON 8573C）；
+  同机本地对比见 §7（空障碍 P50 565→473 ms，1 障碍 3191→1780 ms）。
+- 剩余分配主要是输出与搜索状态本身：每个接受动作的 `Sample`/`Vector3`/`Control`/`Action`/
+  `params`，规划器的 `Node`/`Key`/`HashMap` 条目/`Vector3` 候选，以及 checker 的
+  `EdgeKey`/`MoveCheck`/失败原因字符串；临时对象已基本归零。
+- 0.3.8 的 API/协议/门禁/语义不变（仅新增向后兼容的 default/重载方法），不升版本、不升 tag；
+  mc-ai 侧 pin 与参数不动。

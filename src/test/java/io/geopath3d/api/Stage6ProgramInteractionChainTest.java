@@ -260,5 +260,13 @@ class Stage6ProgramInteractionChainTest {
             assertTrue(Double.isFinite(stand.eyeDistance()) && stand.eyeDistance() <= 4.5 + 1e-9);
             assertTrue(Float.isFinite(stand.yawDegrees()) && Float.isFinite(stand.pitchDegrees()));
         }
+        // the chosen interaction stand is a navigable goal: the execution orchestrator walks
+        // there with GoalSpec.WorldPosition before aiming and operating
+        var chosen = place.stands().get(0);
+        GeoPath3D api = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);
+        GoalResolution nav = api.resolveGoal(new GoalSpec.WorldPosition(chosen.feetPosition()), ctx);
+        assertEquals(GoalResolution.Status.RESOLVED, nav.status(),
+                "interaction stand must be resolvable as a navigation goal: " + nav.diagnostics());
+        assertEquals(chosen.feetPosition(), nav.best().feetPosition());
     }
 }

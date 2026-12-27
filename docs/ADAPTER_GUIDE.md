@@ -362,12 +362,18 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
   否则对空气 `gameMode.useItem`；`action_attack{entityId}` 调用 `gameMode.attack`。结果用
   `block_delta`（`BLOCK_CHANGED`）、`inventory_snapshot`（`ITEM_DELTA`）、`player_state.screen`
   （`SCREEN_OPENED`）、`entities_snapshot`（`ENTITY_INTERACTED`）验证。
-- `request_container{requestId, x, y, z}` → `container_snapshot{requestId, x, y, z, size,
-  slots:[{slot, itemId, count}]}`：待实现（mc-ai 侧），字段形状已定；GeoPath3D 的
-  `InteractionPlanner.planContainer` 只输出站位/视线/期望屏幕，不读容器内容。
+- `request_container{requestId, x?, y?, z?}` → `container_snapshot{requestId, x?, y?, z?, size,
+  slots:[{slot, itemId, count}]}`：已实现（mc-ai `cef43df`）。反射读 `player.containerMenu` 的
+  `slots` 与 `Slot.getItem()`；空槽位省略；未打开容器时返回玩家背包菜单（46 槽），此时 `x/y/z`
+  可省略。GeoPath3D 的 `InteractionPlanner.planContainer` 只输出站位/视线/期望屏幕，不读容器内容；
+  mc-ai 用它确认容器存在/可开，打开后按 `verification.expectedScreen` 与 `player_state.screen`
+  验证，并可用 `container_snapshot` 做槽位 diff。
 - 交互执行流程（mc-ai）：`InteractionPlanner.planX(req, ctx)` → 选一个 `stand`
-  （`eyeDistance <= 4.5`，优先离玩家最近）→ 用导航会话走到 `stand.feetPosition()` →
+  （`eyeDistance <= 4.5`，优先离玩家最近）→ 用导航会话走到 `stand.feetPosition()`
+  （`GoalSpec.WorldPosition(stand.feetPosition())` 已可解析，见 Stage6ProgramInteractionChainTest）→
   `set_look(stand.yawDegrees(), stand.pitchDegrees())` → 发 `action_use`/`action_attack` →
   按 `verification.verifyMethod` 用真实反馈验证，`timeoutTicks` 内未通过即失败，不得把“已发送操作”当成功。
+  `InteractionStand` 字段：`feetPosition/yawDegrees/pitchDegrees/eyeDistance/horizontalTolerance/
+  verticalTolerance`。
 - 屏幕打开时 `set_input/release_input` 可能不被应用（Agent 侧现在会恢复原始输入并丢弃排队命令）；
   探针/执行器进入操作或恢复前先释放输入。

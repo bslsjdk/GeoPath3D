@@ -362,6 +362,14 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
   否则对空气 `gameMode.useItem`；`action_attack{entityId}` 调用 `gameMode.attack`。结果用
   `block_delta`（`BLOCK_CHANGED`）、`inventory_snapshot`（`ITEM_DELTA`）、`player_state.screen`
   （`SCREEN_OPENED`）、`entities_snapshot`（`ENTITY_INTERACTED`）验证。
+- `shape_entry{stateId, air, blockId, boxes, surface}`：`blockId` 是方块注册名（如 `minecraft:stone`，
+  由 `BlockState.getBlock()` 经 `BuiltInRegistries.BLOCK.getKey` 得到），适配器缓存 `stateId → blockId`
+  并提供 `blockIdAt(x,y,z)`，供 `InteractionVerifier.blockChanged` 把目标格当前 stateId 换成描述符、
+  与 `verification.expectedState()` 比较（mc-ai `96b7076` 已实现；真实客户端证据
+  `GEO_NAV_PROBE_DELTA_VERIFY ... blockId=minecraft:stone`）。
+- `action_use` 的 `face` 用 `up/down/north/south/east/west`，`u/v` 与 `GoalResolver.facePoint`
+  约定一致（UP：`(bx+u, by+1, bz+v)`；EAST：`(bx+1, by+v, bz+u)`；NORTH：`(bx+u, by+v, bz)`），
+  `hand` 默认 `main`、可传 `off`。
 - `request_container{requestId, x?, y?, z?}` → `container_snapshot{requestId, x?, y?, z?, size,
   slots:[{slot, itemId, count}]}`：已实现（mc-ai `cef43df`）。反射读 `player.containerMenu` 的
   `slots` 与 `Slot.getItem()`；空槽位省略；未打开容器时返回玩家背包菜单（46 槽），此时 `x/y/z`

@@ -159,8 +159,20 @@ GeoPath3D 固定 0.3.8：
   `GEO_PLACE_PROBE_DELTA pos=-4,-60,-10 stateId=5` →
   `GEO_PLACE_PROBE_VERIFY blockId=minecraft:stone expected=minecraft:stone blockOk=true` →
   `GEO_PLACE_PROBE_INV_DIFF {minecraft:stone=-1}` → `GEO_PLACE_PROBE_OK`。
+- **容器交互**（`geopath-container-probe`，`cff73c1` / `9bf28ac` / `70d0d7c`）：`PLAN status=OK stands=8`
+  → 导航 → `LOOK_OK` → `action_use` → `SCREEN class=ContainerScreen` → `VERIFY screenOk=true` →
+  `SNAPSHOT size=63`（1.21.1 箱子菜单 27 箱 + 36 背包）→ `CLOSED true` → `GEO_CONTAINER_PROBE_OK`。
+  `close_screen` 命令：`Player.closeContainer()`（protected，反射 `getDeclaredMethod` + `setAccessible`）
+  加 `Minecraft.setScreen(null)`；屏幕打开期间放行 `close_screen`/`request_container`。
+- **实体交互**（`geopath-entity-probe`）：`planEntityInteract(EntityRequest(id, "dead", 120))` → 导航站位
+  → `set_look` → `action_attack` → 再查 `entities_snapshot` 确认消失。超平坦探针需 `difficulty=easy`
+  且 `spawn-monsters=false`（`peaceful` 下召唤生物被服务端立即丢弃）。
+- **任务层**（`geopath-task-probe`，`GeoPathTaskSession`/`GeoPathTaskBridgeHost`）：PAUSE/RESUME/CANCEL/
+  MODIFY 带 `expectedVersion` 校验；暂停 `movedWhilePaused=0.0`、MODIFY 旧版本拒绝并 `version=1` 重跑、
+  CANCEL 后 `movedAfterCancel=0.21`。
 - CI run `52096405318` / `52096411438` 与 `52098870663` / `52098876990`：build、`geopath-place-probe`、
-  `geopath-program-probe`、`geopath-blockchange/nav/state/delta-probe`、`bridge-ipc-experiment` 全部成功。
+  `geopath-program-probe`、`geopath-blockchange/nav/state/delta-probe`、`bridge-ipc-experiment` 全部成功；
+  run `52119337190`（`70d0d7c`）14 个 job 全过，含容器/实体/任务层探针。
 
 引擎侧在阶段 6 修掉的问题：`planPlace` 站位必须不与目标格相交（0.3.8，原版服务端拒绝在玩家碰撞箱内
 放方块；通用 BlockFace 解析被最近 8 个候选截断，过滤后为空）。

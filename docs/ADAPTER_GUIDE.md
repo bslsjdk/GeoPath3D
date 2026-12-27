@@ -373,7 +373,8 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
 - `request_container{requestId, x?, y?, z?}` → `container_snapshot{requestId, x?, y?, z?, size,
   slots:[{slot, itemId, count}]}`：已实现（mc-ai `cef43df`）。反射读 `player.containerMenu` 的
   `slots` 与 `Slot.getItem()`；空槽位省略；未打开容器时返回玩家背包菜单（46 槽），此时 `x/y/z`
-  可省略。GeoPath3D 的 `InteractionPlanner.planContainer` 只输出站位/视线/期望屏幕，不读容器内容；
+  可省略。注意 `slots` 是**整个菜单**的槽位：1.21.1 箱子菜单 `size=63`（27 箱 + 36 背包），
+  不是只有箱子 27 格；适配器校验时按 `size` 区分菜单类型或取前 `size-36` 槽作为容器内容。GeoPath3D 的 `InteractionPlanner.planContainer` 只输出站位/视线/期望屏幕，不读容器内容；
   mc-ai 用它确认容器存在/可开，打开后按 `verification.expectedScreen` 与 `player_state.screen`
   验证，并可用 `container_snapshot` 做槽位 diff。
 - 放置（`planPlace`）的站位保证玩家碰撞箱不与目标格相交（0.3.8 起）：原版服务端拒绝在玩家碰撞箱内放方块，适配器直接选 `stands` 中 `eyeDistance` 最小者导航过去即可，不需要再自行过滤或后撤。

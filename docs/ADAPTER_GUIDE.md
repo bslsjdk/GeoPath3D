@@ -319,8 +319,9 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
 - `alive=false` 或 `finite=false` 的实体：不要构造可用观测（`finite=false` 按 UNKNOWN 处理或跳过并
   `tracker.forget`）；实体从列表消失时 `tracker.forget(entityId)` / `retainOnly`，不要伪造静止。
 - 列表未包含的实体（视野外/未加载）按未观测处理，不要用旧位置续命。
-- `validToTick = tick + horizonTicks`（horizon 由适配器按客户端 tick 设定，如 20 tick）；过期后
-  核心按 UNKNOWN 处理，不 extrapolate。
+- `validToTick` 必须覆盖规划/执行窗口（动态规划 `predictionWindowEnd = startTick + 600` 时用
+  `tick + 600`，不是只给 20 tick；20 只是刷新 cadence）。`validTo` 短于轨迹区间会以
+  `obstacle window` 拒绝规划；过期后核心按 UNKNOWN 处理，不 extrapolate。
 - 运动分类（`EntityMotionTracker`）在适配器侧做：`record(entityId, tick, feetPos, velocity)` →
   `EntityObservation.fromClassification(...)`；同一 tick 只 record 一次；`DynamicRevision.bump()`
   在实体集合/观测变化时调用，并让 `TimedPath.dynamicRevision` 使用新值。
@@ -349,3 +350,24 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
    否则预测/时间轴错位。实体快照过期（超过 validToTick）按 UNKNOWN 处理。
 8. **world_state 的 reliable 标志变化**：钩子安装失败、丢事件、resync 开始/结束时，`world_state` 应
    重新播报 `reliableChunkVersions`，适配器以最新值为准。
+
+### 10.5 Bridge 操作/物品栏/容器消息（阶段 6，与 mc-ai `STAGE4-BRIDGE-IPC.md` 同步）
+
+当前已实现的形状（字段名以 mc-ai 协议为准）：
+
+- `request_inventory{requestId}` → `inventory_snapshot{requestId, selectedSlot, slots:[{slot, itemId,
+  count}]}`：`slots` 只列非空槽位，`slot` 为 `inventory.items` 下标，`itemId` 形如 `minecraft:stone`；
+  空背包时 `slots=[]`。适配器据此维护物品栏缓存并实现 `ITEM_DELTA` 验证（操作前后 diff）。
+- `action_use{hand, x?, y?, z?, face?, u?, v?}`：带坐标时对指定方块面调用 `gameMode.useItemOn`，
+  否则对空气 `gameMode.useItem`；`action_attack{entityId}` 调用 `gameMode.attack`。结果用
+  `block_delta`（`BLOCK_CHANGED`）、`inventory_snapshot`（`ITEM_DELTA`）、`player_state.screen`
+  （`SCREEN_OPENED`）、`entities_snapshot`（`ENTITY_INTERACTED`）验证。
+- `request_container{requestId, x, y, z}` → `container_snapshot{requestId, x, y, z, size,
+  slots:[{slot, itemId, count}]}`：待实现（mc-ai 侧），字段形状已定；GeoPath3D 的
+  `InteractionPlanner.planContainer` 只输出站位/视线/期望屏幕，不读容器内容。
+- 交互执行流程（mc-ai）：`InteractionPlanner.planX(req, ctx)` → 选一个 `stand`
+  （`eyeDistance <= 4.5`，优先离玩家最近）→ 用导航会话走到 `stand.feetPosition()` →
+  `set_look(stand.yawDegrees(), stand.pitchDegrees())` → 发 `action_use`/`action_attack` →
+  按 `verification.verifyMethod` 用真实反馈验证，`timeoutTicks` 内未通过即失败，不得把“已发送操作”当成功。
+- 屏幕打开时 `set_input/release_input` 可能不被应用（Agent 侧现在会恢复原始输入并丢弃排队命令）；
+  探针/执行器进入操作或恢复前先释放输入。

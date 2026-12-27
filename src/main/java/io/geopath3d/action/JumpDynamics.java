@@ -138,7 +138,10 @@ public final class JumpDynamics {
         AABB localBox = boxOf(bodyShape);
         if (localBox == null) return StepResult.unsupported("body shape is not an axis-aligned box");
         if (!(bodyShape instanceof BoxShape)) return StepResult.unsupported("body shape must be a BoxShape");
-        AABB box = localBox.translate(state.position());
+        double px = state.position().x(), py = state.position().y(), pz = state.position().z();
+        double[] box = BOX_SCRATCH.get();
+        box[0] = localBox.minX() + px; box[1] = localBox.minY() + py; box[2] = localBox.minZ() + pz;
+        box[3] = localBox.maxX() + px; box[4] = localBox.maxY() + py; box[5] = localBox.maxZ() + pz;
 
         // 1. velocity zero clamp
         double vx = state.velocity().x(), vy = state.velocity().y(), vz = state.velocity().z();
@@ -200,18 +203,23 @@ public final class JumpDynamics {
         // 4. move with collision resolution
         Vector3 requested = new Vector3(vx, vy, vz);
         colliders.clear();
-        String unsupported = collectColliders(world, box.stretch(requested).stretch(0, p.stepHeight(), 0), colliders);
+        // query = box stretched by the signed requested delta and then upward by stepHeight
+        double qx0 = box[0] + Math.min(vx, 0), qy0 = box[1] + Math.min(vy, 0), qz0 = box[2] + Math.min(vz, 0);
+        double qx1 = box[3] + Math.max(vx, 0), qy1 = box[4] + Math.max(vy, 0) + p.stepHeight(),
+                qz1 = box[5] + Math.max(vz, 0);
+        String unsupported = collectColliders(world, AABB.of(qx0, qy0, qz0, qx1, qy1, qz1), colliders);
         if (unsupported != null) return StepResult.unsupported(unsupported);
 
-        MoveResult move = resolve(requested, box, colliders, p.stepHeight(), onGround);
-        if (move == null) return StepResult.unsupported("collision resolution failed");
-        Vector3 adjusted = move.adjusted;
+        double[] adjustedOut = ADJ_SCRATCH.get();
+        boolean steppedUp = resolveFast(vx, vy, vz, box, colliders, p.stepHeight(), onGround, adjustedOut);
+        double ax = adjustedOut[0], ay = adjustedOut[1], az = adjustedOut[2];
+        Vector3 adjusted = new Vector3(ax, ay, az);
 
-        boolean hitX = Math.abs(requested.x() - adjusted.x()) > 1e-7;
-        boolean hitZ = Math.abs(requested.z() - adjusted.z()) > 1e-7;
-        boolean verticalCollision = Math.abs(requested.y() - adjusted.y()) > 1e-7;
+        boolean hitX = Math.abs(vx - ax) > 1e-7;
+        boolean hitZ = Math.abs(vz - az) > 1e-7;
+        boolean verticalCollision = Math.abs(vy - ay) > 1e-7;
         // vanilla tests the ORIGINAL delta's y sign for groundCollision
-        boolean groundCollision = verticalCollision && requested.y() < 0;
+        boolean groundCollision = verticalCollision && vy < 0;
 
         // horizontal collision zeroes the corresponding velocity component (pre-move velocity)
         if (hitX) vx = 0;
@@ -226,7 +234,7 @@ public final class JumpDynamics {
         vx = vx * f;
         vy = vy * p.verticalDrag();
         vz = vz * f;
-        Vector3 afterMove = state.position().add(adjusted);
+        Vector3 afterMove = new Vector3(px + ax, py + ay, pz + az);
         EnvironmentMotionQuery.Surface afterSurface = environment.velocityMultiplierAt(afterMove);
         if (afterSurface == null || !afterSurface.known())
             return StepResult.unsupported("environment velocity multiplier unknown: "
@@ -237,7 +245,7 @@ public final class JumpDynamics {
         State next = new State(afterMove, new Vector3(vx, vy, vz),
                 groundCollision, state.yawDegrees(), state.sprinting());
         return new StepResult(next, requested, adjusted, hitX, hitZ, groundCollision,
-                move.steppedUp, true, null);
+                steppedUp, true, null);
     }
 
     private static Vector3 movementInputToVelocity(double forward, double sideways, double speed, float yawDegrees) {
@@ -254,6 +262,157 @@ public final class JumpDynamics {
         double cos = (double) (float) Math.cos(rad);
         // vanilla: input vector is (sideways, 0, forward); rotate by yaw
         return new Vector3(side * cos - fwd * sin, 0.0, fwd * cos + side * sin);
+    }
+
+    // ------------------------------------------------------------------ allocation-light helpers (PHASE-38)
+
+    private static final ThreadLocal<double[]> BOX_SCRATCH = ThreadLocal.withInitial(() -> new double[6]);
+    private static final ThreadLocal<double[]> BOX2_SCRATCH = ThreadLocal.withInitial(() -> new double[6]);
+    private static final ThreadLocal<double[]> STRETCH_SCRATCH = ThreadLocal.withInitial(() -> new double[6]);
+    private static final ThreadLocal<double[]> CUR_SCRATCH = ThreadLocal.withInitial(() -> new double[6]);
+    private static final ThreadLocal<double[]> ADJ_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> ADJ2_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> HEIGHT_BUF = ThreadLocal.withInitial(() -> new double[16]);
+
+    private static void stretchBox(double[] box, double dx, double dy, double dz, double[] out) {
+        out[0] = dx < 0 ? box[0] + dx : box[0];
+        out[3] = dx > 0 ? box[3] + dx : box[3];
+        out[1] = dy < 0 ? box[1] + dy : box[1];
+        out[4] = dy > 0 ? box[4] + dy : box[4];
+        out[2] = dz < 0 ? box[2] + dz : box[2];
+        out[5] = dz > 0 ? box[5] + dz : box[5];
+    }
+
+    private static boolean overlapsOpen(double[] a, AABB b) {
+        return a[3] > b.minX() + EPS && a[0] < b.maxX() - EPS
+                && a[4] > b.minY() + EPS && a[1] < b.maxY() - EPS
+                && a[5] > b.minZ() + EPS && a[2] < b.maxZ() - EPS;
+    }
+
+    private static void translateBox(double[] box, double dx, double dy, double dz) {
+        box[0] += dx; box[1] += dy; box[2] += dz; box[3] += dx; box[4] += dy; box[5] += dz;
+    }
+
+    /**
+     * Allocation-light version of {@link #resolve}: same math and operation order, but the box is
+     * a 6-double array {minX,minY,minZ,maxX,maxY,maxZ} and the adjusted delta is written into
+     * out[0..2]. Returns whether an auto-step was applied.
+     */
+    static boolean resolveFast(double dx, double dy, double dz, double[] box,
+                               List<AABB> colliders, double stepHeight, boolean onGround, double[] out) {
+        resolveAxesFast(dx, dy, dz, box, colliders, out);
+        double ax = out[0], ay = out[1], az = out[2];
+        boolean hitX = Math.abs(dx - ax) > 1e-7;
+        boolean hitZ = Math.abs(dz - az) > 1e-7;
+        boolean verticalCollision = Math.abs(dy - ay) > 1e-7;
+        boolean groundCollision = verticalCollision && dy < 0;
+        if (stepHeight > 0 && (groundCollision || onGround) && (hitX || hitZ)) {
+            double[] box2 = BOX2_SCRATCH.get();
+            System.arraycopy(box, 0, box2, 0, 6);
+            if (groundCollision) { box2[1] += ay; box2[4] += ay; }
+            double[] stretchBox = STRETCH_SCRATCH.get();
+            stretchBox(box2, dx, stepHeight, dz, stretchBox);
+            if (!groundCollision) {
+                // stretch(0, -9.999999747378752E-6, 0): negative dy only lowers minY
+                stretchBox[1] += -9.999999747378752E-6;
+            }
+            List<AABB> stepColliders = STEP_SCRATCH.get();
+            stepColliders.clear();
+            for (AABB c : colliders) if (overlapsOpen(stretchBox, c)) stepColliders.add(c);
+            double[] heights = HEIGHT_BUF.get();
+            int n = collectStepHeightsFast(box2, stepColliders, stepHeight, (float) ay, heights);
+            double[] adj2 = ADJ2_SCRATCH.get();
+            for (int i = 0; i < n; i++) {
+                resolveAxesFast(dx, heights[i], dz, box2, stepColliders, adj2);
+                double h2 = adj2[0] * adj2[0] + adj2[2] * adj2[2];
+                if (h2 > ax * ax + az * az) {
+                    double yShift = -(box[1] - box2[1]);
+                    out[0] = adj2[0]; out[1] = adj2[1] + yShift; out[2] = adj2[2];
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int collectStepHeightsFast(double[] box2, List<AABB> colliders, double stepHeight,
+                                              float dy, double[] heights) {
+        int n = 0;
+        for (AABB c : colliders) {
+            for (int k = 0; k < 2; k++) {
+                double y = k == 0 ? c.minY() : c.maxY();
+                double h = y - box2[1];
+                if (h <= 0) continue;
+                if ((float) h == dy) continue;
+                if (h > stepHeight) continue;
+                boolean dup = false;
+                for (int i = 0; i < n; i++) if (Math.abs(heights[i] - h) < 1e-9) { dup = true; break; }
+                if (!dup) {
+                    if (n == heights.length) heights = java.util.Arrays.copyOf(heights, n * 2);
+                    heights[n++] = h;
+                }
+            }
+        }
+        // insertion sort (tiny arrays)
+        for (int i = 1; i < n; i++) {
+            double v = heights[i];
+            int j = i - 1;
+            while (j >= 0 && heights[j] > v) { heights[j + 1] = heights[j]; j--; }
+            heights[j + 1] = v;
+        }
+        return n;
+    }
+
+    private static void resolveAxesFast(double dx, double dy, double dz, double[] box,
+                                        List<AABB> colliders, double[] out) {
+        double[] cur = CUR_SCRATCH.get();
+        System.arraycopy(box, 0, cur, 0, 6);
+        if (dy != 0) {
+            dy = clipAxisFast(cur, colliders, 1, dy);
+            if (dy != 0) translateBox(cur, 0, dy, 0);
+        }
+        boolean swap = Math.abs(dx) < Math.abs(dz);
+        if (swap && dz != 0) {
+            dz = clipAxisFast(cur, colliders, 2, dz);
+            if (dz != 0) translateBox(cur, 0, 0, dz);
+        }
+        if (dx != 0) {
+            dx = clipAxisFast(cur, colliders, 0, dx);
+            if (!swap && dx != 0) translateBox(cur, dx, 0, 0);
+        }
+        if (!swap && dz != 0) {
+            dz = clipAxisFast(cur, colliders, 2, dz);
+        }
+        out[0] = dx; out[1] = dy; out[2] = dz;
+    }
+
+    private static double clipAxisFast(double[] box, List<AABB> colliders, int axis, double d) {
+        if (Math.abs(d) < 1e-7) return 0;
+        double result = d;
+        double aMin0 = axis == 0 ? box[0] : axis == 1 ? box[1] : box[2];
+        double aMax0 = axis == 0 ? box[3] : axis == 1 ? box[4] : box[5];
+        double bMin0 = axis == 0 ? box[1] : box[0];
+        double bMax0 = axis == 0 ? box[4] : box[3];
+        double cMin0 = axis == 0 ? box[2] : axis == 1 ? box[2] : box[1];
+        double cMax0 = axis == 0 ? box[5] : axis == 1 ? box[5] : box[4];
+        for (AABB b : colliders) {
+            double bMin = axis == 0 ? b.minY() : b.minX();
+            double bMax = axis == 0 ? b.maxY() : b.maxX();
+            double cMin = axis == 0 ? b.minZ() : axis == 1 ? b.minZ() : b.minY();
+            double cMax = axis == 0 ? b.maxZ() : axis == 1 ? b.maxZ() : b.maxY();
+            if (!(bMax0 > bMin + EPS && bMin0 < bMax - EPS)) continue;
+            if (!(cMax0 > cMin + EPS && cMin0 < cMax - EPS)) continue;
+            double face = axis == 0 ? b.minX() : axis == 1 ? b.minY() : b.minZ();
+            double faceMax = axis == 0 ? b.maxX() : axis == 1 ? b.maxY() : b.maxZ();
+            if (result > 0) {
+                double off = face - aMax0;
+                if (off >= -EPS && off < result) result = off;
+            } else {
+                double off = faceMax - aMin0;
+                if (off <= EPS && off > result) result = off;
+            }
+        }
+        return result;
     }
 
     // ------------------------------------------------------------------ simulation

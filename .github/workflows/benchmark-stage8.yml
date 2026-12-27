@@ -1,0 +1,38 @@
+name: benchmark-stage8
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bootstrap]
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Run stage 8 baseline benchmark
+        run: ./gradlew benchmarkStage8 -Pstage8Commit=${{ github.sha }} -Pstage8Reps=5 -Pstage8Rounds=12 --no-daemon
+      - name: Collect environment
+        run: |
+          {
+            echo "GeoPath3D stage 8 benchmark environment"
+            echo "runner: ${{ runner.os }} $(uname -m), $(nproc) cores"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+            echo "JDK: $(java -version 2>&1 | head -1)"
+            echo "Gradle: $(./gradlew --version | grep '^Gradle ')"
+            echo "date: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "commit: ${{ github.sha }}"
+          } > reports/benchmark/stage8/environment.txt
+          cat reports/benchmark/stage8/environment.txt
+          cat reports/benchmark/stage8/stage8-baseline.txt
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: geopath3d-benchmark-stage8
+          path: reports/benchmark/stage8/

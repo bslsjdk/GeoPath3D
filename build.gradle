@@ -147,6 +147,18 @@ tasks.register('benchmarkPhase37Stability', JavaExec) {
     args = ['reports/benchmark/phase37-stability']
 }
 
+tasks.register('benchmarkStage8', JavaExec) {
+    group = 'verification'
+    description = 'Run stage 8 engine-side baseline benchmark (snapshot, plans, controller, stability).'
+    classpath = sourceSets.benchmark.runtimeClasspath
+    mainClass = 'io.geopath3d.benchmark.Stage8BaselineBenchmark'
+    args = ['reports/benchmark/stage8']
+    jvmArgs = ['-Xmx1g', '-XX:+UseG1GC']
+    if (project.hasProperty('stage8Commit')) systemProperty 'stage8.commit', project.property('stage8Commit')
+    if (project.hasProperty('stage8Reps')) systemProperty 'stage8.reps', project.property('stage8Reps')
+    if (project.hasProperty('stage8Rounds')) systemProperty 'stage8.rounds', project.property('stage8Rounds')
+}
+
 tasks.register('benchmark', JavaExec) {
     group = 'verification'
     description = 'Run A* benchmark (64x64x64, 100 AABB).'

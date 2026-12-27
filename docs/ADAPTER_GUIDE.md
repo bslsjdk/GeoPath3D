@@ -302,3 +302,28 @@ UNKNOWN，附 baseError/velocityError/accelBound；可用 `EntityMotionTracker.r
 - 运动分类（`EntityMotionTracker`）在适配器侧做：`record(entityId, tick, feetPos, velocity)` →
   `EntityObservation.fromClassification(...)`；同一 tick 只 record 一次；`DynamicRevision.bump()`
   在实体集合/观测变化时调用，并让 `TimedPath.dynamicRevision` 使用新值。
+
+### 10.4 增量事件与版本协议评审要点（针对 mc-ai `STAGE4-BRIDGE-INCREMENTS.md` 草案）
+
+1. **快照必须带原子版本**：`blocks_snapshot` 除 worldToken/dimension/minY/maxY 外，应携带同一客户端
+   线程时刻捕获的 `environmentVersion` 以及每个已加载区块的 `{chunkX, chunkZ, chunkVersion,
+   chunkLifecycleVersion}`（可放在 `chunk_state` 列表里）。否则适配器在快照后再读 `chunkVersion`/
+   `environmentVersion` 会出现竞态：`IncrementalSnapshotCollector` 采完发现版本变了只能重启/标不一致。
+2. **区块加载/刷新后缓存失效**：收到 `chunk_event load/refresh` 时，适配器必须把该区块缓存置为
+   未就绪（`chunkState` 返回 UPDATING 或 UNLOADED），直到重新拉取该区块完整方块数据；只有缓存内容
+   对应最新 `chunkLifecycleVersion` 时才允许报 LOADED。否则会把旧内容配新版本报给核心。
+3. **受影响区域保守取 3×3×3**：`BlockChange` 区域建议用被改方块 + 26 邻域（至少水平 8 邻域 + 上下
+   各 1 层），因为 Minecraft 邻接形状更新可跨层（楼梯/栅栏/墙/门/活板门/雪层等）。区域过大只会让
+   相关性判断更保守（可能 STALE），区域过小会漏掉碰撞变化（危险）。
+4. **chunk_event 的 BlockChange 区域**：覆盖整列区块（minX..maxX、minZ..maxZ 用区块列边界，
+   minY/maxY 用世界 minY/maxY），`kind` 标明 load/unload/refresh，version 用递增后的环境版本。
+5. **resync/epoch**：`resync_begin` 后旧版本的 `changesBetween(from)` 必须 `complete=false`（历史清空/
+   epoch 变化）；`resync_end` 递增 `environmentVersion` 且所有区块版本以新会话基线重新计数；
+   `reliableChunkVersions` 在 resync 完成前保持 false。
+6. **gap/背压**：任何跳号/丢事件/`gap=true` 后，在下次成功 resync 前 `reliableChunkVersions=false`、
+   `changesBetween` 返回 `complete=false`（核心保守 STALE），不要只标一条事件而继续报可靠。
+7. **实体刷新**：动态实体观测需要适配器周期性（建议每 tick 或至少规划/执行前）发 `request_entities`，
+   半径覆盖路径走廊；`entities_snapshot.tick` 必须与同 tick 的 `player_state` 使用同一会话 tick，
+   否则预测/时间轴错位。实体快照过期（超过 validToTick）按 UNKNOWN 处理。
+8. **world_state 的 reliable 标志变化**：钩子安装失败、丢事件、resync 开始/结束时，`world_state` 应
+   重新播报 `reliableChunkVersions`，适配器以最新值为准。

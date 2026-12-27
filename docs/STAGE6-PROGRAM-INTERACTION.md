@@ -91,6 +91,11 @@
   破坏与容器计划的结构化验证字段、实体交互预测与缺失/过期/视线遮挡、描述符/验证/请求校验。
 - `io.geopath3d.api.CapabilitiesPlanOutputTest` 增加 3 项：`timedPath`/`regionVersion`/`validUntilTick`
   填充、revision 不一致 → `STALE`、`TemporalActionPlanner.Result` 映射（成功/无效路径/失败原因）。
+- `io.geopath3d.api.Stage6ProgramInteractionChainTest`（3 项，阶段 6 纯 Java 链路）：同一份采集快照上
+  `ProgramCompiler.compile`（Sequence/Wait/Conditional/Loop/NestedLoop/Retry/Fallback/Task/Subtask 与
+  子程序内联）→ `ConditionEvaluator`（全部条件类型 + AND/OR/NOT）→ `GoalResolver` 解析 Move 目标 →
+  `InteractionPlanner` 的 place/break/container/entity 计划（站位、视线、`Verification.verifyMethod/
+  blockPos/expectedState/expectedScreen`）；并验证拒绝 SPRINT、未知子程序、递归子程序。
 - 完整核心测试在提交前重跑确认（本地 `-Xmx512m`）。
 
 ## 5. 仍未实现/边界

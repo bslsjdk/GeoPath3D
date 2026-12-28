@@ -261,3 +261,40 @@ CI job `client-memory-longrun`，run `52142808890`，commit `834b90b`，job `161
 结论：客户端侧 20 分钟 106 轮高强度探针无泄漏、无线程/GC 堆积；软件渲染下 RSS 1195 MB 略超
 1 GB 目标，主要是 Mesa LLVMpipe 缓冲而非 Java 堆/引擎。硬件渲染下的客户端 RSS 数据待补，
 才能对无画面模式给出严格的 ~1 GB 验收结论。引擎侧（分配、长稳、逐位一致、探针回归）已全部完成。
+
+## 11. Step 4：WAIT 路径分配优化（2026-12-28）
+
+Step 3b 后，空障碍动态规划分配已降到 19.6 MB/次（只剩输出与搜索状态），但 1 障碍动态规划仍是
+111.5 MB/次：`allowWait=false` 时同场景只要 19.0 MB/次，多出的 ~90 MB 几乎全部来自 WAIT 边。
+定位到两个热点并优化（只改 `WaitAction` 的实现，语义/门禁/协议不变）：
+
+1. `WaitAction.validTicks`：原来每个静止位置都要物化最长等待的 `Sample` 列表并完整跑一遍
+   `ActionTrajectoryVerifier`（每位置 ~10.6 KB）。改为：支撑+静态身体重叠+快照环境查询（已知且
+   速度乘子=1.0）一次检查，再做不动点模拟（位置/速度逐位等于静止值即 `fastRest`）；只有出现漂移
+   或非常量环境时才回退到原来的「物化样本 + buildFrom 验证」路径，所以接受规则与
+   `buildPrefixes` 完全等价（每位置 10.6 KB → **0.5 KB**）。
+2. `WaitAction.buildPrefix`：等待轨迹每个 tick 的位置/速度都是同一个静止值，改为在值逐位相等时
+   共享 `position`/`rest` 的 `Vector3` 记录（原来 60 tick 等待分配 120 个 `Vector3`，现在 0 个，
+   只剩 `Sample` 记录）；30 tick 前缀 4.7 KB → **2.3 KB**。
+
+验证：
+- 测试 **699/699** 通过，新增 `WaitActionEquivalenceTest`（2 项）：8 个位置（平地/墙边/墙内/
+  半砖上/悬空/地面边缘/高处/角落）× 60 tick 下 `validTicks` 与 `buildPrefixes` 接受时长逐项相等；
+  `buildPrefix` 与 `buildPrefixes` 的每个前缀动作字段和每 tick 位置/速度逐位一致；另测
+  `requiresGroundSupport=false` 的所有位置。
+- 用 `dec2bf8` 旧构建与 `40958c1` 新构建对拍 WAIT 场景（走廊 + 移动僵尸，`CompactTemporal`
+  与参考 `TemporalActionPlanner` 各跑一次：`arrival=1091, steps=5, wait=15`），导出 TimedPath/
+  每 Sample 位模式，206 行 diff 完全一致。
+- 云端 `benchmark-stage8` run `52263723914`（commit `40958c1`，CPU **EPYC 7763**，-Xmx1g，
+  reps=5 rounds=12；同 commit 的 build/benchmark/benchmark-phase2 均 success）：
+
+| 指标（reps=5 合计） | step 3b `46211be`（XEON 8573C） | step 4 `40958c1`（EPYC 7763） | 分配变化 |
+|---|---|---|---|
+| 动态规划空障碍 分配 | 97.88 MB（19.58/次） | 97.75 MB（19.55/次） | 持平 |
+| 动态规划 1 障碍 分配 | 557.61 MB（111.5/次） | **448.91 MB（89.78/次）** | **-19.5%** |
+| 长稳 12 轮 分配 | 246.18 MB | 246.38 MB | 持平 |
+| retained heap | 10.6 MB | 10.7 MB（12 轮稳定，线程 6） | 无泄漏 |
+| 快照 / 静态 / controller 分配 | 8.41 / 0.79 / 0.13 MB | 8.41 / 0.79 / 0.13 MB | 持平 |
+
+本地手机同机对比（reps=5）：1 障碍 557.26 → 428.15 MB/5 次（**-23.2%**），空障碍 19.6 → 19.2 MB/次。
+1 障碍剩余分配主要是搜索状态与 checker/WAIT 动作对象本身；空障碍已接近输出下限。

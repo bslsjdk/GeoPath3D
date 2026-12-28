@@ -162,5 +162,11 @@
   不阻塞）；双方确认记录已写入契约 §18。
 - 0.5.0 变更：`GeoPath3D.CAPABILITIES.supportedMovementModes` 加入 `MovementMode.SPRINT`、
   `MovementMode.SNEAK`；`motionModel` 文案更新（`...WAIT/SPRINT/SNEAK); SWIM/CLIMB unsupported`）；
-  协议保持 1.0；公开 API 签名与 v0.4.7 完全相同；测试 733/733。发布制品与 CI 证据见
-  `docs/COMPATIBILITY-0.4.1-TO-0.4.5.md` §9。
+  协议保持 1.0；公开 API 签名与 v0.4.7 完全相同；测试 733/733。
+- 发布：tag `v0.5.0` → commit `ec8981c91b97db4c8d97e8137432638cd0626471`，release run
+  `52348247242` success；`geopath3d-0.5.0.jar` 793076 B / 392 classes / SHA-256
+  `0b790f7c6b64faa4f5c3ac825770111d0f3df243b4b3c87ddfff5d8ca7ce7b44`，sources 370727 B /
+  SHA-256 `0645fddcc3c85323f92c8087dde4e8b7a9e2256fa3b99a7e4e74d67ec2224bb9`；发布 jar 跑外部
+  消费者 32/32；CI 六条全绿（build `52348238350`、api-compat `52348238413`、external-consumer
+  `52348238361`、benchmark-stage8 `52348238454`、benchmark `52348238362`、benchmark-phase2
+  `52348238486`）。后续待 mc-ai 独立 PR 升 pin 0.5.0 并验证开表后能力声明/facade mode。

@@ -32,12 +32,14 @@ WALK/SPRINT/SNEAK 模式、0.4.4 的 `DynamicObstacle.isTimeInvariant` 默认 fa
 | v0.4.5 | `c8fa3fb`（代码 `e2fa545`） | 动作物化/支撑查询分配优化 | 792503 B / 392 | `8188bed237e49754984689ece8d0a801997a76f43a52e3da224a21e03e4e2d64` | 720 |
 | v0.4.6 | `6efbf96`（tag `v0.4.6`） | PHASE-44 动态预测/恢复门禁修复发布 | 792502 B / 392 | `7389547133dbfac666374273e37198059cf8e07550fdd5c15c3e9f41a8bd87e3` | 722 |
 | v0.4.7 | `7f3d51b`（tag `v0.4.7`） | 收录 PHASE-45/46 修复与边界校验 | 793049 B / 392 | `54266cf489b0a6f93445b3394f821e3fbaf5bd74e51efc83ae0800a185f22499` | 733 |
+| v0.5.0 | `ec8981c`（tag `v0.5.0`） | SPRINT/SNEAK 能力表开启（API 签名不变） | 793076 B / 392 | `0b790f7c6b64faa4f5c3ac825770111d0f3df243b4b3c87ddfff5d8ca7ce7b44` | 733 |
 
 所有版本 manifest 均为 `GeoPath3D-Protocol-Version: 1.0`，`Implementation-Version` 随版本更新；
 POM/依赖不变（纯 JDK，无第三方运行时依赖）。sources jar 各版本随 release 上传，0.4.5 sources
 SHA-256 `df2219e49c4fd7322b3839acae5a70bcf876086f58ab6620f4f8b9c210dab2de`；0.4.6 sources
 370277 B，SHA-256 `9b3aade13590c1be888766dd647fec4f91f61ef22ba83ebfe83f28893069da83`；0.4.7 sources
-370722 B，SHA-256 `0624b0ed59b30581afacbe321e2b1f2d682b4a1b820c6b7a5d0637d8dbd099d0`。
+370722 B，SHA-256 `0624b0ed59b30581afacbe321e2b1f2d682b4a1b820c6b7a5d0637d8dbd099d0`；0.5.0 sources
+370727 B，SHA-256 `0645fddcc3c85323f92c8087dde4e8b7a9e2256fa3b99a7e4e74d67ec2224bb9`。
 
 ## 2. 公开 API 签名差异（0.4.1 → 0.4.5）
 
@@ -264,5 +266,16 @@ boolean isTimeInvariant(double t0, double t1)
   声明、`motionModel` 0.5.0 文案；`PlanningExtensionTest` 用 CLIMB 验证扩展合并；`ProgramCompilerTest`/
   `Stage6ProgramInteractionChainTest` 改为 SPRINT/SNEAK 编译通过、SWIM/CLIMB 被拒绝）；
   `examples/extension-consumer` 断言同步（plain engine 0.5.0 声明 SNEAK，仍不声明 SWIM/CLIMB）。
-- **制品**：tag `v0.5.0`（版本号/release workflow 制品名同步 0.5.0），发布后资产、manifest 与
-  CI run 证据记录于本节/§1 与交接文件。
+- **制品**（tag `v0.5.0` → commit `ec8981c91b97db4c8d97e8137432638cd0626471`，release run
+  `52348247242` success；manifest `GeoPath3D-Protocol-Version: 1.0` /
+  `Implementation-Version: 0.5.0`）：
+  - `geopath3d-0.5.0.jar` 793076 B / 392 classes / 424 entries / SHA-256
+    `0b790f7c6b64faa4f5c3ac825770111d0f3df243b4b3c87ddfff5d8ca7ce7b44`
+  - `geopath3d-0.5.0-sources.jar` 370727 B / 205 java / SHA-256
+    `0645fddcc3c85323f92c8087dde4e8b7a9e2256fa3b99a7e4e74d67ec2224bb9`
+  - `SHA256SUMS` 下载后 `sha256sum -c` 通过；`tools/check_release_jar.py` 通过；
+    `examples/extension-consumer/run.sh` 用发布 jar 跑通 32 项检查（含 plain engine 声明 SNEAK、
+    不声明 SWIM/CLIMB 的 0.5.0 断言）
+  - 同 commit `ec8981c` 六条 bootstrap workflow 全绿：build `52348238350`、api-compat
+    `52348238413`、external-consumer `52348238361`、benchmark-stage8 `52348238454`、benchmark
+    `52348238362`、benchmark-phase2 `52348238486`。

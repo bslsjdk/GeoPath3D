@@ -196,8 +196,8 @@ mc-ai 实现 `io.geopath3d.runtime.WorldStateSource`。所有方法**只在客�
 | `WALK` / `STEP_UP` / `STEP_DOWN` / `JUMP` / `FALL` / `LAND` / `WAIT` | 已支持（`ActionKind`） | 地面 profile，真实子盒碰撞与逐 tick 物理 |
 | `STOP` | 执行层原语（已有零输入制动 `BrakePlanner`） | 不是路径步骤；由执行/恢复层保证停稳 |
 | `LOOK_AT` | 执行层原语（期望 yaw/pitch） | 只改朝向不改位置；由 `Output.yawDegrees`/交互计划给出 |
-| `SPRINT` | 未支持（阶段 6 评估） | 需要 `MotionParameters` 疾跑速度/摩擦/跳跃参数与 `Control` 扩展；未支持前返回 `UNSUPPORTED` |
-| `SNEAK` | 未支持（阶段 6 评估） | 需要 1.5 高度碰撞箱、防跌落边缘规则；未支持前返回 `UNSUPPORTED` |
+| `SPRINT` | 引擎侧已实现（0.4.1），能力表暂未开启 | `MotionParameters.sprintGroundSpeedFactor`（vanilla 1.3）+ `ActionGenerator.generate(...,MovementMode.SPRINT)` + `ActionMotionChecker(...,mode)` + `Output.sprint()`；适配器需按模式构造 profile/checker 并经 Bridge `set_input.sprint` 下发；真实客户端探针通过后才在 `Capabilities` 标为支持（届时升 0.5.0） |
+| `SNEAK` | 引擎侧已实现（0.4.1），能力表暂未开启 | `sneakGroundSpeedFactor`（0.3）+ 边缘退让 `sneakEdgeBackOff`（0.05，vanilla maybeBackOffFromEdge 风格）+ 1.5 高碰撞箱 profile（`fromStateForMode`）+ `Output.sneak()`；Bridge `set_input.sneak` 与 `player_state.sneaking/eyeHeight`；探针通过后才在 `Capabilities` 标为支持 |
 | `SWIM` / `CLIMB` | 明确 `UNSUPPORTED` | 当前 `groundNavigationEligible()` 排除水/熔岩/飞行/游泳/骑乘；不得假装可行 |
 
 规划结果必须写明预期运动状态与必要条件（支撑、站立空间、移动模式、交互距离、朝向等）；
@@ -320,3 +320,4 @@ GeoPath3D 提供纯 Java `InteractionPlanner`（不执行操作、不认 Minecra
 | 1.0（实现 0.3.8） | 2026-12-27 | `InteractionPlanner.planPlace` 站位排除“玩家碰撞箱与目标格相交”的位置（原版服务端拒绝在玩家碰撞箱内放方块），在完整环形采样上先过滤再排序，不再被最近的 8 个候选截断；新增 `placeStandsNeverOverlapTheTargetCell` 测试 | 已确认：mc-ai 0.3.9 探针回归（`deaf6c0` / run `52134700785`，15 job 全绿） |
 | 1.0（实现 0.3.9） | 2026-12-27 | 仅性能优化（阶段 8 step 3b）：动作生成/验证/动态规划热路径零分配改造，无协议/门禁/语义变化；新增向后兼容的 default/重载方法（`SpatialIndex.forEachBox`、`EnvironmentMotionQuery.atFeet/velocityMultiplierAt(double×3)`、`SupportModel.isSupported(profile,x,y,z)`、`SupportSurfaceIndex.anyMatch(double×6,…)`、`DynamicObstacle.boundsOverBox`、`CollisionDetector.tolerance()`、`WaitAction.validTicks/buildPrefix`）；697/697 测试通过，新旧构建输出逐位对拍一致，详见 `docs/STAGE8-PERFORMANCE-BASELINE.md` §7–§8 | 已确认：mc-ai pin 切 0.3.9，15 个 `geopath-*` 探针全绿（mc-ai `deaf6c0` / run `52134700785`，2026-12-28） |
 | 1.0（实现 0.4.0） | 2026-12-28 | 阶段 7 引擎侧：新增 `io.geopath3d.api.extension.PlanningExtension` 可扩展规划能力接口（目标解析接管、能力表合并、校验），`GeoPath3D` 增加 `GeoPath3D(ContactPolicy, List<PlanningExtension>)`、`withExtensions(...)`、`extensions()`，`capabilities()` 合并扩展声明；无协议字段/门禁/语义变化，旧构造与默认能力表不变；704/704 测试通过，详见 `docs/STAGE7-EXTENSION-API.md` | 待 mc-ai 确认 |
+| 1.0（实现 0.4.1） | 2026-12-28 | 阶段 7/8 引擎侧 SPRINT/SNEAK 支持（PHASE-40）：`MotionParameters` 新增 `sprintGroundSpeedFactor`/`sneakGroundSpeedFactor`/`sneakEdgeBackOff`（旧 15 参兼容构造保持旧行为）；`JumpDynamics.State` 新增 `sneaking`（5 参兼容构造）；`ActionGenerator.generate(...,mode)`/`ActionMotionChecker(...,mode)`/`ActionVerifier` 模式重放/`MinecraftPlayerProfiles.fromStateForMode`（SNEAK 1.5 高）/`NavigationExecutionController.Output.sprint()/sneak()`；`Capabilities` 暂不变（SPRINT/SNEAK 仍 UNSUPPORTED，等真实客户端探针通过）；709/709 测试，旧输出逐位一致；详见 `docs/SPRINT-SNEAK-ENGINE.md` | 待 mc-ai 真实客户端探针 |

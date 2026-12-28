@@ -75,12 +75,16 @@ PlanOutput out = api.planOutput("EXAMPLE_SNEAK_ROUTE", request, goalSpec, goalCt
 
 ## 5. 验证记录
 
-- 外部消费者示例（`examples/extension-consumer/`）26 项检查通过：注册/能力合并、REGION 接管、
+- 外部消费者示例（`examples/extension-consumer/`）**31 项检查**通过：注册/能力合并、REGION 接管、
   自定义 plan kind 走 SNEAK 动作并得到 `SUCCESS` + `resolvedGoal`、声明回退、未知 kind
-  `UNSUPPORTED`、null/重复/错误类型 IAE、伪造路径被独立重验拒绝、生命周期隔离、内置行为不变。
+  `UNSUPPORTED`、null/重复/错误类型 IAE、伪造路径被独立重验拒绝、生命周期隔离、内置行为不变；
+  另含 0.4.3 `PlannerRequestBuilder.mode` 公开 facade 用法：默认 WALK 不产生 mode 参数、SPRINT/SNEAK
+  （1.5 高 profile）planOutput 成功且动作携带正确 mode、SWIM 构建请求抛 IAE。
 - GeoPath3D 全量测试 714/714 通过（新增 `PlanningExtensionPlanKindTest` 5 项，含 null ctx 回归）。
 - 核心无外部依赖：`jdeps -s` 只列出 `java.base`/`java.management`/`jdk.management`。
 - 性能：云基准 `benchmark-stage8` 对比 step 5（分配/长稳/retained heap 与基线持平，详见
   `docs/STAGE8-PERFORMANCE-BASELINE.md` §13）。
-- 发布：v0.4.2（tag `v0.4.2`，commit `37a87c0`，release run `52281279857` success），已用发布 jar
-  独立跑通 26 项检查；CI `external-consumer` run `52280647283` success。
+- 发布：v0.4.2（tag `v0.4.2`，commit `37a87c0`，release run `52281279857` success）与 v0.4.3
+  （tag `v0.4.3`，commit `cae26f9`，release run `52283388485` success；jar SHA-256
+  `04a93c07ac89985825f9a3449d54d0beb67fa28d18467391d3d984d594de8393`，791750 字节 / 392 classes），
+  已用 v0.4.3 发布 jar 独立跑通 31 项检查；CI `external-consumer` run `52282549982` success。

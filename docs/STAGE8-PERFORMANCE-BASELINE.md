@@ -369,3 +369,8 @@ release.yml）。CI（`b3bedff`）：
 
 结论：扩展 API 变更不影响核心规划分配、缓存与长稳；`retained heap` 与 `allocation` 分开记录，
 RSS 仍由 mc-ai 客户端侧单独测量。
+
+**0.4.3（`PlannerRequestBuilder.mode`）复测**：commit `cae26f9`，run `52282549944`（Xeon 8573C）：
+空障碍 79.25 MB/5（15.85/次）、1 障碍 358.26 MB/5（71.65/次）、长稳 12 轮 207.39 MB、retained
+heap 10.5–10.9 MB（线程 6）、快照 8.41 / 静态 0.79 / controller 0.13 MB——与 0.4.2 分配持平；
+旧构建对拍动作 1316 行 + WAIT 206 行逐位一致。

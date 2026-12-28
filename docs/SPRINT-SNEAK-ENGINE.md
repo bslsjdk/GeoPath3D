@@ -106,4 +106,12 @@
   与 `planOutput(request, WorldPosition, ctx, ...)` 均保留模式；SWIM/null/无 motion profile 抛 IAE；
   低天花板下站立 profile 即使 mode=SNEAK 也不能通过、潜行 profile（1.5 高）通过。
 - 全量 **717/717** 测试；旧构建对拍动作 1316 行 + WAIT 206 行仍完全一致。
-- 版本 0.4.3（协议 1.0 不变，`Capabilities` 仍不声明 SPRINT/SNEAK，等真实客户端探针）。
+- 版本 0.4.3（tag `v0.4.3`，commit `cae26f9`，release run `52283388485` success；jar SHA-256
+  `04a93c07ac89985825f9a3449d54d0beb67fa28d18467391d3d984d594de8393`，791750 字节 / 392 classes；
+  协议 1.0 不变，`Capabilities` 仍不声明 SPRINT/SNEAK，等真实客户端探针）。
+- CI（`cae26f9`）：build run `52282549929` 首次因 Maven Central 429 下载 junit-platform-launcher
+  失败，重跑成功；external-consumer `52282549982`、benchmark `52282549949`、benchmark-phase2
+  `52282549919` success。
+- 云端基准 run `52282549944`（Xeon 8573C，reps=5 rounds=12）：空障碍 79.25 MB/5（15.85/次）、
+  1 障碍 358.26 MB/5（71.65/次）、长稳 207.39 MB、retained heap 10.5–10.9 MB 无泄漏——与 0.4.2
+  持平；外部消费者用 v0.4.3 发布 jar 跑通 31 项检查。

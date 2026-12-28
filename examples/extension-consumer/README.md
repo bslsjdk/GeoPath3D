@@ -18,7 +18,9 @@ bash examples/extension-consumer/run.sh build/libs/geopath3d-*.jar
   在 `plan(...)` 里用公开 API 生成并验证一个 `MovementMode.SNEAK` 动作路径；
 - 声明 `MovementMode.SNEAK` / `ActionKind.WALK` 并反映到 `capabilities()`；
 - 注册顺序回退、重复 id/空声明/错误解析类型/伪造路径重新验证、未支持 plan kind 的
-  `UNSUPPORTED`、扩展生命周期与内置行为不受影响。
+  `UNSUPPORTED`、扩展生命周期与内置行为不受影响；
+- 0.4.3 起还验证内置 `PlannerRequestBuilder.mode(...)`：WALK/SPRINT/SNEAK 经公开 facade 规划
+  （动作携带对应 `mode`，SNEAK 用 1.5 高 profile），SWIM 被拒绝。
 
 来源文件：[ExternalConsumerMain.java](src/com/example/geopath/consumer/ExternalConsumerMain.java)。
 完整 API 说明见仓库 `docs/EXTERNAL-CONSUMER-GUIDE.md`，扩展接口规范见

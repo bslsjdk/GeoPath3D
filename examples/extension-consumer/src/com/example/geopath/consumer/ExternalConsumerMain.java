@@ -78,9 +78,16 @@ public final class ExternalConsumerMain {
 
     private static PlannerRequest request(GeoPath3D api, EnvironmentSnapshot env, MovementProfile profile,
                                           Vector3 start, Vector3 goal) {
-        return api.request().start(start).goal(goal).profile(profile).environment(env)
+        return request(api, env, profile, start, goal, null);
+    }
+
+    private static PlannerRequest request(GeoPath3D api, EnvironmentSnapshot env, MovementProfile profile,
+                                          Vector3 start, Vector3 goal, MovementMode mode) {
+        var builder = api.request().start(start).goal(goal).profile(profile).environment(env)
                 .grid(GridSpec.uniform(Vector3.ZERO, 0.5, env.worldBounds()))
-                .algorithm(SearchAlgorithm.ASTAR).build();
+                .algorithm(SearchAlgorithm.ASTAR);
+        if (mode != null) builder.mode(mode);
+        return builder.build();
     }
 
     /** Third-party extension: region selection + a custom plan kind implemented via SNEAK. */
@@ -278,6 +285,35 @@ public final class ExternalConsumerMain {
         check("facade independently revalidates extension paths",
                 lyingOut.status() == PlanStatus.INTERNAL_ERROR && lyingOut.path() == null,
                 "status=" + lyingOut.status() + " diagnostics=" + lyingOut.diagnostics());
+
+        // --- built-in MovementMode usage through the public facade request builder (0.4.3) ---
+        PathResult walkPlan = api.plan(request(api, env, profile, START, PICKED));
+        check("default WALK plan succeeds without action mode params", walkPlan.status() == PathStatus.SUCCESS
+                && walkPlan.path().segments().stream().filter(seg -> seg.action() != null)
+                .allMatch(seg -> !seg.action().params().containsKey("mode")),
+                String.valueOf(walkPlan.status()));
+        MovementProfile sneakProfile = MinecraftPlayerProfiles.fromStateForMode(player,
+                MotionParameters.minecraftDefaults(), null, false, MovementMode.SNEAK);
+        PlannerRequest sprintReq = request(api, env, profile, START, PICKED, MovementMode.SPRINT);
+        PlannerRequest sneakReq = request(api, env, sneakProfile, START, PICKED, MovementMode.SNEAK);
+        check("request carries the selected mode", sprintReq.mode() == MovementMode.SPRINT
+                && sneakReq.mode() == MovementMode.SNEAK && walkPlan.path() != null);
+        PlanOutput sprintOut = api.planOutput(sprintReq);
+        PlanOutput sneakOut = api.planOutput(sneakReq);
+        check("facade plans SPRINT mode", sprintOut.status() == PlanStatus.SUCCESS
+                && !sprintOut.actions().isEmpty()
+                && sprintOut.actions().stream().allMatch(a -> "SPRINT".equals(a.params().get("mode"))),
+                "status=" + sprintOut.status() + " diagnostics=" + sprintOut.diagnostics());
+        check("facade plans SNEAK mode with crouched profile", sneakOut.status() == PlanStatus.SUCCESS
+                && !sneakOut.actions().isEmpty()
+                && sneakOut.actions().stream().allMatch(a -> "SNEAK".equals(a.params().get("mode"))),
+                "status=" + sneakOut.status() + " diagnostics=" + sneakOut.diagnostics());
+        try {
+            request(api, env, profile, START, PICKED, MovementMode.SWIM);
+            check("unsupported request mode rejected", false, "no exception");
+        } catch (IllegalArgumentException expected) {
+            check("unsupported request mode rejected", true);
+        }
 
         // --- lifecycle: engines are immutable; removing an extension restores built-in behaviour ---
         GeoPath3D plain = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);

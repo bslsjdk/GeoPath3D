@@ -82,3 +82,5 @@ PlanOutput out = api.planOutput("EXAMPLE_SNEAK_ROUTE", request, goalSpec, goalCt
 - 核心无外部依赖：`jdeps -s` 只列出 `java.base`/`java.management`/`jdk.management`。
 - 性能：云基准 `benchmark-stage8` 对比 step 5（分配/长稳/retained heap 与基线持平，详见
   `docs/STAGE8-PERFORMANCE-BASELINE.md` §13）。
+- 发布：v0.4.2（tag `v0.4.2`，commit `37a87c0`，release run `52281279857` success），已用发布 jar
+  独立跑通 26 项检查；CI `external-consumer` run `52280647283` success。

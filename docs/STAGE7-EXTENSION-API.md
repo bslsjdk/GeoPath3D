@@ -93,4 +93,10 @@ GoalResolution r = api.resolveGoal(spec, ctx); // 走扩展 -> 内置解析器
   `jdeps` 校验无外部依赖）；第三方开发者指南 `docs/EXTERNAL-CONSUMER-GUIDE.md`。
 - 报告：714/714 测试；云基准 `benchmark-stage8` run `52280647140`（commit `b3bedff`，0.4.2）分配/
   长稳与基线持平（详见 `docs/STAGE8-PERFORMANCE-BASELINE.md` §13）。
-- 制品 v0.4.2：见 GitHub Release `v0.4.2`（tag commit 见仓库）。
+- 制品 v0.4.2：tag `v0.4.2`（commit `37a87c0`），release run `52281279857` success；
+  `geopath3d-0.4.2.jar` 790974 字节 / 392 classes / SHA-256
+  `7025995434a867a067642f23b2d7de4919e7c31dd57e13de06637daac9ede1ec`；
+  `geopath3d-0.4.2-sources.jar` SHA-256
+  `09222b657d34bcd3886c2348d6f751e4347504fe45453064540012d67eb423e0`；
+  manifest `Implementation-Version: 0.4.2` / 协议 1.0，`sha256sum -c` 通过；用发布 jar 单独跑
+  `examples/extension-consumer` 26 项检查通过。

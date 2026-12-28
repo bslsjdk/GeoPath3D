@@ -232,3 +232,32 @@ CPU `AMD EPYC 9V74`（4 核），`-Xmx1g -XX:+UseG1GC`，artifact
   controller tick 0.007 ms / 0.13 MB（20 次）。
 - 结论：引擎侧在 200 轮长跑下内存/线程/GC 稳定，无泄漏；剩余待办只有 mc-ai 客户端侧真实长跑
   内存数据，用于对照 mc-ai + MC + 引擎合计 ~1 GB 预算。
+
+## 10. 联合结论：真实客户端长跑 + ~1 GB 预算（2026-12-28）
+
+mc-ai 侧用真实原版 1.21.1 客户端（Xvfb + Mesa LLVMpipe 软渲染、`--memory 512`、GeoPath3D
+0.3.9 agent）+ 专用超平面服务器跑了 20 分钟高强度探针长跑（`tools/run_client_memory_longrun.sh`、
+CI job `client-memory-longrun`，run `52142808890`，commit `834b90b`，job `161235937282` success；
+记录见 mc-ai `docs/STAGE5-GEOPATH-ADAPTER.md` §9，提交 `5f7f5e6`）：
+
+- **106 轮全部成功**（nav 62、task 22、program 22，0 失败），客户端 tick 24280。
+- RSS：首轮 1137.6 MB → 峰值 1222.9 MB（第 23 轮，LLVMpipe GL 缓冲）→ 稳定约 1195 MB；
+  首 10 轮均值 1141.2 MB，末 10 轮均值 1195.7 MB（+54 MB 后走平）。
+- used 堆 219.6–481.6 MB（512 MB 堆上限正常回收），线程 43–46 稳定；
+  retained heap（强制 GC 后）baseline 244.8 MB → 结束 233.0 MB（-11.6 MB，**无泄漏**）。
+- 首次长跑（run `52138012529`）暴露的是 mc-ai Bridge IPC 重连 bug（旧 writer 误判新 socket），
+  已修（`8d4c3a7`），非引擎问题。
+
+**三块对账（~1 GB 预算）**：
+
+| 组成 | 实测 | 备注 |
+|---|---|---|
+| 客户端 JVM used 堆 | ≤ 481.6 MB（`--memory 512`） | 含 MC 客户端 + Bridge agent（同 JVM）+ GeoPath3D |
+| Metaspace | ~96 MB | 同上 |
+| 引擎 retained | 10.7 MB（本库 200 轮长稳）/ ~11 MB 客户端实测 | 分配已压到空障碍 19.58 MB/次、1 障碍 111.5 MB/次 |
+| 软件渲染 GL 缓冲 | RSS 高出约 700 MB 的主要来源 | `LIBGL_ALWAYS_SOFTWARE=1` 的 Mesa LLVMpipe，硬件渲染下应明显下降 |
+| 独立服务器 JVM | 1 GB 上限，实际 used ~230–400 MB | 属于测试环境，不计入单客户端预算 |
+
+结论：客户端侧 20 分钟 106 轮高强度探针无泄漏、无线程/GC 堆积；软件渲染下 RSS 1195 MB 略超
+1 GB 目标，主要是 Mesa LLVMpipe 缓冲而非 Java 堆/引擎。硬件渲染下的客户端 RSS 数据待补，
+才能对无画面模式给出严格的 ~1 GB 验收结论。引擎侧（分配、长稳、逐位一致、探针回归）已全部完成。

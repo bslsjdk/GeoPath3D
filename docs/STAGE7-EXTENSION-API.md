@@ -67,3 +67,16 @@ GoalResolution r = api.resolveGoal(spec, ctx); // 走扩展 -> 内置解析器
 - 目前 mc-ai 没有插件需要接管目标解析；接口先备好，mc-ai 适配模块可按需注册扩展。协议 1.0，
   仅新增类型与 facade 重载，现有方法语义不变。
 - 0.3.9 及以前的版本仍按固定能力表工作；升级到 0.4.0 后 `capabilities()` 默认结果不变。
+
+## 5. 制品与验证记录
+
+- 发布 **v0.4.0**（tag `v0.4.0`，commit `db49fe6`，release run `52269841653` success；同 commit 的
+  build/benchmark/benchmark-stage8/benchmark-phase2 全绿）：
+  - `geopath3d-0.4.0.jar` 786380 字节、392 classes、SHA-256
+    `74a53849d9f800d2d47699862fe499d6bae8b474c77fedcf903f8facb7390e3e`
+  - `geopath3d-0.4.0-sources.jar` 365086 字节、SHA-256
+    `9b5a6a2b49d8ba29b9ca85cad2f4511a048cd9957807173e37eeb21f59c015b7`
+  - manifest：`Implementation-Version: 0.4.0`、`GeoPath3D-Protocol-Version: 1.0`；`sha256sum -c` 通过
+- 测试 704/704（新增 `PlanningExtensionTest` 5 项）；云基准 run `52269836499`（CPU Xeon 6975P-C）
+  与 step 5 持平：空障碍 80.32 MB/5 次（16.06/次）、1 障碍 358.68 MB/5 次（71.74/次）、长稳 12 轮
+  206.61 MB、retained heap 10.5–10.9 MB 无泄漏——facade/扩展新增未引入性能回退。

@@ -2,6 +2,8 @@ package io.geopath3d.api.extension;
 
 import io.geopath3d.action.ActionKind;
 import io.geopath3d.api.MovementMode;
+import io.geopath3d.api.PlannerRequest;
+import io.geopath3d.planning.PathResult;
 import io.geopath3d.api.goal.GoalContext;
 import io.geopath3d.api.goal.GoalResolution;
 import io.geopath3d.api.goal.GoalSpec;
@@ -54,4 +56,16 @@ public interface PlanningExtension {
      * does not handle this spec (the built-in resolver is used).
      */
     default GoalResolution resolveGoal(GoalSpec spec, GoalContext ctx) { return null; }
+
+    /**
+     * Plans a request for a plan kind declared by {@link #planKinds()}. Extensions declaring
+     * the kind are consulted in registration order; {@code null} means "not handled, try the
+     * next one". The returned result must belong to the request snapshot: when it is a success
+     * its path must be non-null, carry {@code ValidationStatus.VALID} for the request snapshot
+     * revision, and pass the facade's independent revalidation (invalid results are reported
+     * as INTERNAL_ERROR, never as executable). The facade wraps the result into a
+     * {@link io.geopath3d.api.PlanOutput} envelope (planId, protocol version, preconditions,
+     * expected state, gate checks).
+     */
+    default PathResult plan(String planKind, PlannerRequest request) { return null; }
 }

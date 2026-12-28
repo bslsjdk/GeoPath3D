@@ -1,0 +1,23 @@
+name: external-consumer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bootstrap, main, master]
+  pull_request:
+
+jobs:
+  external-consumer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build published jar
+        run: ./gradlew --no-daemon jar
+      - name: Compile and run external consumer against the jar only
+        run: bash examples/extension-consumer/run.sh build/libs/geopath3d-*.jar

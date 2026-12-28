@@ -47,3 +47,20 @@ CancellationToken 跨线程取消；DynamicWorld 原子发布快照。
 ## 包边界
 
 只暴露稳定接口。内部搜索节点/数据结构不公开。不强制 JPMS module-info，用包可见性约束。
+
+## 扩展接口（PlanningExtension，0.4.0+ / plan hook 0.4.2+）
+
+第三方可以通过 `PlanningExtension` 扩展规划能力，无需修改引擎：
+
+```java
+GeoPath3D api = GeoPath3D.withExtensions(new MyExtension());
+```
+
+- `goalTypes()` + `resolveGoal(spec, ctx)`：接管声明的 `GoalType` 解析（先于内置 `GoalResolver`）。
+- `planKinds()` + `plan(planKind, request)`：提供自定义计划类型，通过
+  `api.planOutput(planKind, request, requestId, regionVersion, timedPath, validUntilTick)` 或
+  组合目标解析的 `api.planOutput(planKind, request, spec, ctx, ...)` 调用；返回的 path 会被
+  facade 独立重验，未验证/过期/碰撞路径返回 `INTERNAL_ERROR`，未处理的 kind 返回 `UNSUPPORTED`。
+- `movementModes()/actionKinds()`：合并到 `capabilities()`（枚举是闭合集合，不能新增枚举值）。
+- 构造时校验 null/空白/重复 id、null 声明/元素；`extensions()` 查看注册列表，无全局注册表。
+- 完整第三方指南与可运行示例：`docs/EXTERNAL-CONSUMER-GUIDE.md`、`examples/extension-consumer/`。

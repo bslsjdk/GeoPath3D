@@ -152,7 +152,8 @@ public final class GeoPath3D {
      * remaining (undeclared) extensions are tried as a fallback.
      */
     public GoalResolution resolveGoal(GoalSpec spec, GoalContext ctx) {
-        if (spec != null && !extensions.isEmpty()) {
+        if (spec == null || ctx == null) throw new IllegalArgumentException("spec and context required");
+        if (!extensions.isEmpty()) {
             GoalType type = spec.type();
             boolean[] tried = new boolean[extensions.size()];
             for (int i = 0; i < extensions.size(); i++) {
@@ -245,6 +246,114 @@ public final class GeoPath3D {
         PathResult result = plan(withGoal);
         return toOutput(planId, requestId, result, goal, request.snapshot().revision(),
                 regionVersion, timedPath, validUntilTick);
+    }
+
+    /**
+     * PHASE-41: runs a plan kind provided by a registered {@link PlanningExtension}. Extensions
+     * declaring {@code planKind} are consulted in registration order; a null result falls
+     * through to the next one. When no extension handles the kind the result is an explicit
+     * UNSUPPORTED PlanOutput (never a fabricated path). The returned path is independently
+     * revalidated against the request snapshot/profile and must match the snapshot revision;
+     * invalid results become INTERNAL_ERROR.
+     */
+    public PlanOutput planOutput(String planKind, PlannerRequest request, long requestId) {
+        return planOutput(planKind, request, requestId, null, null, -1L);
+    }
+
+    /** Extension plan-kind execution with execution-gate fields (see the planOutput overloads). */
+    public PlanOutput planOutput(String planKind, PlannerRequest request, long requestId,
+                                 RegionVersion regionVersion, TimedPath timedPath, long validUntilTick) {
+        if (planKind == null || planKind.isBlank()) throw new IllegalArgumentException("planKind required");
+        if (request == null) throw new IllegalArgumentException("request required");
+        return extensionPlan(planIds.incrementAndGet(), planKind, request, requestId, null,
+                regionVersion, timedPath, validUntilTick);
+    }
+
+    /** Extension plan-kind execution combined with extension-aware goal resolution. */
+    public PlanOutput planOutput(String planKind, PlannerRequest request, GoalSpec spec, GoalContext ctx,
+                                 long requestId) {
+        return planOutput(planKind, request, spec, ctx, requestId, null, null, -1L);
+    }
+
+    /** Extension plan-kind execution combined with goal resolution and execution-gate fields. */
+    public PlanOutput planOutput(String planKind, PlannerRequest request, GoalSpec spec, GoalContext ctx,
+                                 long requestId, RegionVersion regionVersion, TimedPath timedPath,
+                                 long validUntilTick) {
+        if (planKind == null || planKind.isBlank()) throw new IllegalArgumentException("planKind required");
+        if (request == null || spec == null || ctx == null)
+            throw new IllegalArgumentException("request, spec and context required");
+        long planId = planIds.incrementAndGet();
+        if (ctx.snapshot().revision() != request.snapshot().revision()) {
+            return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, PlanStatus.STALE, null,
+                    List.of(), null, null, null, List.of(), null, request.snapshot().revision(),
+                    regionVersion, -1L, null,
+                    List.of("goal context snapshot revision " + ctx.snapshot().revision()
+                            + " does not match request snapshot revision " + request.snapshot().revision()));
+        }
+        GoalResolution resolution = resolveGoal(spec, ctx);
+        if (!resolution.resolved()) {
+            PlanStatus status = switch (resolution.status()) {
+                case UNREACHABLE -> PlanStatus.UNREACHABLE;
+                case GOAL_BLOCKED -> PlanStatus.GOAL_BLOCKED;
+                case UNLOADED -> PlanStatus.STALE;
+                case UNSUPPORTED -> PlanStatus.UNSUPPORTED;
+                case UNKNOWN_ENTITY -> PlanStatus.UNREACHABLE;
+                case RESOLVED -> PlanStatus.INTERNAL_ERROR;
+            };
+            List<String> diagnostics = new ArrayList<>(resolution.diagnostics());
+            diagnostics.add("goal resolution status=" + resolution.status());
+            return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, status, null, List.of(), null, null,
+                    null, List.of(), null, request.snapshot().revision(), regionVersion, -1L, null, diagnostics);
+        }
+        ResolvedGoal goal = resolution.best();
+        return extensionPlan(planId, planKind, request.withGoal(goal.feetPosition()), requestId, goal,
+                regionVersion, timedPath, validUntilTick);
+    }
+
+    private PlanOutput extensionPlan(long planId, String planKind, PlannerRequest request, long requestId,
+                                     ResolvedGoal goal, RegionVersion regionVersion, TimedPath timedPath,
+                                     long validUntilTick) {
+        boolean declared = false;
+        for (PlanningExtension ext : extensions) {
+            if (!ext.planKinds().contains(planKind)) continue;
+            declared = true;
+            PathResult result = ext.plan(planKind, request);
+            if (result == null) continue;
+            PathResult checked = revalidateExtensionResult(result, request, ext.id());
+            return toOutput(planId, requestId, checked, goal, request.snapshot().revision(),
+                    regionVersion, timedPath, validUntilTick);
+        }
+        List<String> diagnostics = List.of(declared
+                ? "extension(s) declared plan kind " + planKind + " but none handled the request"
+                : "unsupported plan kind: " + planKind);
+        return new PlanOutput(planId, ProtocolVersion.VERSION, requestId, PlanStatus.UNSUPPORTED, null,
+                List.of(), null, null, null, List.of(), null, request.snapshot().revision(), regionVersion,
+                -1L, null, diagnostics);
+    }
+
+    private static PathResult revalidateExtensionResult(PathResult result, PlannerRequest request, String extId) {
+        if (!result.success()) return result;
+        List<String> diagnostics = new ArrayList<>(result.diagnostics());
+        Path path = result.path();
+        if (path == null || path.validationStatus() != Path.ValidationStatus.VALID) {
+            diagnostics.add("extension " + extId + " returned a success result without a validated path");
+            return PathResult.failure(PathStatus.INTERNAL_ERROR, result.partialPath(), result.statistics(),
+                    result.environmentRevision(), diagnostics);
+        }
+        if (path.environmentRevision() != request.snapshot().revision()) {
+            diagnostics.add("extension " + extId + " path environmentRevision " + path.environmentRevision()
+                    + " does not match request snapshot revision " + request.snapshot().revision());
+            return PathResult.failure(PathStatus.INTERNAL_ERROR, result.partialPath(), result.statistics(),
+                    result.environmentRevision(), diagnostics);
+        }
+        var validation = request.validator().validate(path);
+        if (!validation.valid()) {
+            diagnostics.add("extension " + extId + " path failed independent revalidation: "
+                    + validation.failures());
+            return PathResult.failure(PathStatus.INTERNAL_ERROR, result.partialPath(), result.statistics(),
+                    result.environmentRevision(), diagnostics);
+        }
+        return result;
     }
 
     /**

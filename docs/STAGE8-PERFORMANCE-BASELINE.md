@@ -298,3 +298,38 @@ Step 3b 后，空障碍动态规划分配已降到 19.6 MB/次（只剩输出与
 
 本地手机同机对比（reps=5）：1 障碍 557.26 → 428.15 MB/5 次（**-23.2%**），空障碍 19.6 → 19.2 MB/次。
 1 障碍剩余分配主要是搜索状态与 checker/WAIT 动作对象本身；空障碍已接近输出下限。
+
+## 12. Step 5：边缓存原始 long 键化（2026-12-28）
+
+Step 4 后空障碍 19.55 MB/次、1 障碍 89.78 MB/次。继续看剩余分配：动态规划每轮 24 次候选检查 ×
+4k–10k 扩张，checker 缓存命中 ~24 万次（空障碍 ~5 万次），每次命中都 `new EdgeKey(...)` record
+（6 个 double）+ 可能 `ConcurrentHashMap` 查询；这是剩余里最大的一块。
+
+改动（`ActionMotionChecker` 内部实现，公共 API 不变）：
+- 把 `Map<EdgeKey, Action>` + `Map<EdgeKey, String>` 两个 `ConcurrentHashMap` 换成单一
+  `EdgeStore`：键为 6 个 double 的位模式（`doubleToLongBits`）存在 `long[cap*6]`，开放寻址线性
+  探测，值是 `Action`（成功）或失败原因 `String`；命中/写入都不再分配键对象；容量按 0.75 负载
+  因子 grow；`from.equals(to)` 的零长度分支、失败缓存开关 `ActionOptimization.failureCacheEnabled()`、
+  `actionFor`/`checkAction` 语义均保留。checker 持有非线程安全的 `ActionGenerator`，本身单线程使用。
+- 命中路径从 `EdgeKey`(64B) + `MoveCheck`(40B) ≈ 105 B/次 降到只剩 `MoveCheck` ≈ **41 B/次**；
+  冷检查 8.0 → 4.5 KB/次。
+
+验证：
+- 测试 **699/699** 通过（无新增测试，现有 133 个容器全绿）。
+- 新旧构建对拍（`dec2bf8` 旧构建 vs `e070317` 新构建）：动作/拒绝 1316 行输出 + WAIT 场景
+  （走廊+移动僵尸，CMP/REF，206 行）diff 完全一致。
+- 本地手机同机（reps=5）：空障碍 19.2 → 15.4 MB/次，1 障碍 85.6 → 71.0 MB/次。
+- 云端 `benchmark-stage8` run **`52266875903`**（commit `e070317`，CPU **Xeon 6975P-C**，
+  `-Xmx1g`，reps=5 rounds=12；build 已 success，benchmark success，phase2 在跑）：
+
+| 指标（reps=5 合计） | step 4 `40958c1`（EPYC 7763） | step 5 `e070317`（Xeon 6975P-C） | 分配变化 |
+|---|---|---|---|
+| 动态规划空障碍 分配 | 97.75 MB（19.55/次） | **80.95 MB（16.19/次）** | **-17.2%** |
+| 动态规划 1 障碍 分配 | 448.91 MB（89.78/次） | **362.77 MB（72.55/次）** | **-19.2%** |
+| 长稳 12 轮 分配 | 246.38 MB | **206.15 MB** | **-16.3%** |
+| retained heap | 10.7 MB | 10.5–11.0 MB（12 轮稳定，线程 6） | 无泄漏 |
+| 快照 / 静态 / controller 分配 | 8.41 / 0.79 / 0.13 MB | 8.41 / 0.79 / 0.13 MB | 持平 |
+
+相对最初基线（`eb4cd61`/run `52121435483`，928.2 / 6621.2 / 2561.4 MB）：空障碍 **-91.3%**、
+1 障碍 **-94.5%**、长稳 **-92.0%**。剩余分配为输出轨迹/搜索节点/checker `MoveCheck` 与 WAIT
+动作对象本身，临时对象已基本归零。

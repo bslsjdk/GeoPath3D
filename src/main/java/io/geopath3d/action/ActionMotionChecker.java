@@ -12,8 +12,6 @@ import io.geopath3d.movement.SupportModel;
 import io.geopath3d.validation.MoveCheck;
 import io.geopath3d.validation.MotionChecker;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * PHASE-21: motion checker backed by the unified action model. For a profile with motion
@@ -29,15 +27,110 @@ public final class ActionMotionChecker implements MotionChecker {
     private final MovementProfile profile;
     private final ActionGenerator generator;
     private final SupportModel support;
-    /** PHASE-35: lightweight cache key (no per-check string formatting). */
-    private record EdgeKey(double fx, double fy, double fz, double tx, double ty, double tz) {
-        static EdgeKey of(Vector3 from, Vector3 to) {
-            return new EdgeKey(from.x(), from.y(), from.z(), to.x(), to.y(), to.z());
+    /**
+     * PHASE-38 step 5: primitive-keyed edge store. The check hot path used to allocate an
+     * {@code EdgeKey} record (six doubles) on every check, even on a cache hit; the store keeps
+     * the key bit patterns in a long array (open addressing) and stores the value (Action for a
+     * success, failure reason String for a rejection). Checker instances are single-threaded
+     * (they own a non-thread-safe ActionGenerator), so no concurrent map is needed.
+     */
+    private static final class EdgeStore {
+        private long[] keys;   // stride 6: fx,fy,fz,tx,ty,tz bit patterns
+        private Object[] vals; // Action or String; null = empty slot
+        private int mask;
+        private int size;
+
+        EdgeStore() { keys = new long[1024 * 6]; vals = new Object[1024]; mask = 1023; }
+
+        Object get(Vector3 from, Vector3 to) {
+            double fx = from.x(), fy = from.y(), fz = from.z();
+            double tx = to.x(), ty = to.y(), tz = to.z();
+            int i = slot(fx, fy, fz, tx, ty, tz) & mask;
+            while (true) {
+                Object v = vals[i];
+                if (v == null) return null;
+                int o = i * 6;
+                if (keys[o] == Double.doubleToLongBits(fx) && keys[o + 1] == Double.doubleToLongBits(fy)
+                        && keys[o + 2] == Double.doubleToLongBits(fz)
+                        && keys[o + 3] == Double.doubleToLongBits(tx) && keys[o + 4] == Double.doubleToLongBits(ty)
+                        && keys[o + 5] == Double.doubleToLongBits(tz)) return v;
+                i = (i + 1) & mask;
+            }
+        }
+
+        void put(Vector3 from, Vector3 to, Object value) {
+            if ((size + 1) * 4 > vals.length * 3) rehash();
+            double fx = from.x(), fy = from.y(), fz = from.z();
+            double tx = to.x(), ty = to.y(), tz = to.z();
+            int i = slot(fx, fy, fz, tx, ty, tz) & mask;
+            while (true) {
+                Object v = vals[i];
+                if (v == null) {
+                    int o = i * 6;
+                    keys[o] = Double.doubleToLongBits(fx); keys[o + 1] = Double.doubleToLongBits(fy);
+                    keys[o + 2] = Double.doubleToLongBits(fz); keys[o + 3] = Double.doubleToLongBits(tx);
+                    keys[o + 4] = Double.doubleToLongBits(ty); keys[o + 5] = Double.doubleToLongBits(tz);
+                    vals[i] = value;
+                    size++;
+                    return;
+                }
+                int o = i * 6;
+                if (keys[o] == Double.doubleToLongBits(fx) && keys[o + 1] == Double.doubleToLongBits(fy)
+                        && keys[o + 2] == Double.doubleToLongBits(fz)
+                        && keys[o + 3] == Double.doubleToLongBits(tx) && keys[o + 4] == Double.doubleToLongBits(ty)
+                        && keys[o + 5] == Double.doubleToLongBits(tz)) {
+                    vals[i] = value;
+                    return;
+                }
+                i = (i + 1) & mask;
+            }
+        }
+
+        private void rehash() {
+            long[] oldK = keys;
+            Object[] oldV = vals;
+            int cap = oldV.length * 2;
+            keys = new long[cap * 6];
+            vals = new Object[cap];
+            mask = cap - 1;
+            size = 0;
+            for (int i = 0; i < oldV.length; i++) {
+                Object v = oldV[i];
+                if (v == null) continue;
+                double fx = Double.longBitsToDouble(oldK[i * 6]), fy = Double.longBitsToDouble(oldK[i * 6 + 1]);
+                double fz = Double.longBitsToDouble(oldK[i * 6 + 2]), tx = Double.longBitsToDouble(oldK[i * 6 + 3]);
+                double ty = Double.longBitsToDouble(oldK[i * 6 + 4]), tz = Double.longBitsToDouble(oldK[i * 6 + 5]);
+                int j = slot(fx, fy, fz, tx, ty, tz) & mask;
+                while (vals[j] != null) j = (j + 1) & mask;
+                int o = j * 6;
+                keys[o] = oldK[i * 6]; keys[o + 1] = oldK[i * 6 + 1]; keys[o + 2] = oldK[i * 6 + 2];
+                keys[o + 3] = oldK[i * 6 + 3]; keys[o + 4] = oldK[i * 6 + 4]; keys[o + 5] = oldK[i * 6 + 5];
+                vals[j] = v;
+                size++;
+            }
+        }
+
+        private static int slot(double fx, double fy, double fz, double tx, double ty, double tz) {
+            long h = 0x9E3779B97F4A7C15L;
+            h = mix(h, Double.doubleToLongBits(fx));
+            h = mix(h, Double.doubleToLongBits(fy));
+            h = mix(h, Double.doubleToLongBits(fz));
+            h = mix(h, Double.doubleToLongBits(tx));
+            h = mix(h, Double.doubleToLongBits(ty));
+            h = mix(h, Double.doubleToLongBits(tz));
+            return (int) (h ^ (h >>> 32));
+        }
+
+        private static long mix(long h, long x) {
+            long z = x + 0x9E3779B97F4A7C15L;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            z = z ^ (z >>> 31);
+            return h ^ z;
         }
     }
-    private final Map<EdgeKey, Action> cache = new ConcurrentHashMap<>();
-    /** PHASE-22: failed edge results bound to the snapshot revision (same request lifetime). */
-    private final Map<EdgeKey, String> failureCache = new ConcurrentHashMap<>();
+
+    private final EdgeStore edgeStore = new EdgeStore();
     private final ActionStats stats = new ActionStats();
     private final long snapshotRevision;
     private final boolean allowJump;
@@ -80,14 +173,12 @@ public final class ActionMotionChecker implements MotionChecker {
         }
         long t0 = System.nanoTime();
         stats.incGenerated();
-        EdgeKey ck = EdgeKey.of(from, to);
-        Action success = cache.get(ck);
-        if (success != null) {
+        Object cachedEdge = edgeStore.get(from, to);
+        if (cachedEdge instanceof Action success) {
             stats.incSuccessCacheHit();
             return MoveCheck.allow(success.cost(), 1, success);
         }
-        String failed = ActionOptimization.failureCacheEnabled() ? failureCache.get(ck) : null;
-        if (failed != null) {
+        if (cachedEdge instanceof String failed && ActionOptimization.failureCacheEnabled()) {
             stats.incFailureCacheHit();
             return MoveCheck.reject(failed, 1);
         }
@@ -95,38 +186,41 @@ public final class ActionMotionChecker implements MotionChecker {
         stats.addCandidateNanos(System.nanoTime() - t0);
         if (!res.ok()) {
             stats.incRejected();
-            if (ActionOptimization.failureCacheEnabled()) failureCache.put(ck, res.reason());
+            if (ActionOptimization.failureCacheEnabled()) edgeStore.put(from, to, res.reason());
             return MoveCheck.reject(res.reason(), 1);
         }
         stats.incAccepted();
         Action action = res.action();
-        cache.put(ck, action);
+        edgeStore.put(from, to, action);
         // PHASE-22: report the real action so the planner's node is its true terminal state.
         return MoveCheck.allow(action.cost(), 1, action);
     }
 
     /** Returns the action generated for the last accepted move from {@code from} to {@code to}. */
     public Action actionFor(Vector3 from, Vector3 to) {
-        return cache.get(EdgeKey.of(from, to));
+        if (from == null || to == null) return null;
+        Object v = edgeStore.get(from, to);
+        return v instanceof Action a ? a : null;
     }
 
     /** Regenerates (or retrieves) the action for the edge; null when no valid action exists. */
     public Action checkAction(Vector3 from, Vector3 to) {
         if (from == null || to == null || from.equals(to)) return null;
-        EdgeKey ck = EdgeKey.of(from, to);
         stats.incGenerated();
-        Action cached = cache.get(ck);
-        if (cached != null) { stats.incSuccessCacheHit(); return cached; }
-        String failed = ActionOptimization.failureCacheEnabled() ? failureCache.get(ck) : null;
-        if (failed != null) { stats.incFailureCacheHit(); return null; }
+        Object cachedEdge = edgeStore.get(from, to);
+        if (cachedEdge instanceof Action cached) { stats.incSuccessCacheHit(); return cached; }
+        if (cachedEdge instanceof String && ActionOptimization.failureCacheEnabled()) {
+            stats.incFailureCacheHit();
+            return null;
+        }
         ActionGenerator.Result res = generator.generate(from, to, allowJump);
         if (!res.ok()) {
             stats.incRejected();
-            if (ActionOptimization.failureCacheEnabled()) failureCache.put(ck, res.reason());
+            if (ActionOptimization.failureCacheEnabled()) edgeStore.put(from, to, res.reason());
             return null;
         }
         stats.incAccepted();
-        cache.put(ck, res.action());
+        edgeStore.put(from, to, res.action());
         return res.action();
     }
 

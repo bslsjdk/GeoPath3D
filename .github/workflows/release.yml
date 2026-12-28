@@ -1,0 +1,49 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and test core
+        run: ./gradlew clean build --no-daemon
+      - name: Locate artifacts and validate jar
+        run: |
+          set -euo pipefail
+          ls -la build/libs
+          JAR=build/libs/geopath3d-0.4.2.jar
+          SRC=build/libs/geopath3d-0.4.2-sources.jar
+          python3 tools/check_release_jar.py "$JAR" "$SRC"
+          ( cd build/libs && sha256sum geopath3d-0.4.2.jar geopath3d-0.4.2-sources.jar ) > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/libs/geopath3d-0.4.2.jar build/libs/geopath3d-0.4.2-sources.jar SHA256SUMS --clobber
+          else
+            gh release create "$TAG" build/libs/geopath3d-0.4.2.jar build/libs/geopath3d-0.4.2-sources.jar SHA256SUMS \
+              --title "GeoPath3D $TAG" \
+              --notes "GeoPath3D pure-Java planning engine release. Integration contract: docs/INTEGRATION_CONTRACT.md (protocol 1.0)."
+          fi

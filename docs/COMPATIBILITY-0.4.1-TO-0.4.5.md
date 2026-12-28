@@ -1,7 +1,7 @@
 # GeoPath3D 0.4.1 → 0.4.5 公开 API / 语义 / 门禁兼容性摘要（给 mc-ai）
 
 日期：2026-12-28 · 对应仓库 `bslsjdk/GeoPath3D`（`bootstrap`）· 基线 **v0.4.1**（mc-ai 当前 pin）
-· 目标 **v0.4.5 / v0.4.6**（0.4.6 相对 0.4.5 无公开 API/协议变化，见 §7）· 协议版本始终 **1.0**
+· 目标 **v0.4.5 / v0.4.6 / v0.4.7**（0.4.6/0.4.7 相对 0.4.5 无公开 API/协议变化，见 §7/§8）· 协议版本始终 **1.0**
 
 本文基于真实代码与发布制品核对，不是凭记忆整理：
 
@@ -217,3 +217,19 @@ boolean isTimeInvariant(double t0, double t1)
   变化 path chunk 保守 STALE；`RecoverySession` 非计划 Output 携带当前 generation/requestId。
   公开 API 签名与 `public-api-v0.4.6.txt` 快照仍完全相同，协议 1.0，`Capabilities` 不变；
   725/725 测试；详见 `docs/PHASE45-BOUNDARY-HARDENING.md`。
+
+## 8. v0.4.7 增量（相对 v0.4.6）
+
+- 公开 API 签名：与 v0.4.6（及 v0.4.5/v0.4.1 新增 9 方法后的全部签名）**完全相同**
+  （`api-compat/public-api-v0.4.7.txt` 逐行一致）；协议 1.0、`PlanOutput`/`Capabilities`/门禁字段
+  无变化，`Capabilities` 仍不含 SPRINT/SNEAK（UNSUPPORTED）。
+- 本版收录 v0.4.6 tag 之后的修复：
+  - PHASE-45：`EntityObservation` 构造拒绝负/无限 `errorRatePerTick`（NaN 仍为 UNKNOWN）；
+    `PathVersionGate` 要求每个变化的 path chunk 被完整变更记录的 affected 区域覆盖，否则保守 STALE；
+    `RecoverySession` 非计划 Output 携带当前 generation 与 requestId。
+  - PHASE-46：`ActionMotionChecker` 构造拒绝非 WALK/SPRINT/SNEAK mode（IAE）；
+    `MinecraftPlayerProfiles.fromStateForMode` 拒绝 null mode（IAE）；新增 8 项 SNEAK/SPRINT
+    引擎侧边界测试（边缘保护、1.5 净空、速度因子/profile、重放拒绝与跳 boost 隔离）。
+- 测试 **733/733**；`build.gradle` version 0.4.7，release workflow jar 名称同步 0.4.7。
+- 制品与 release run 证据在发布后记录于本文 §1/§6；0.4.6 的 §7 内容仍保留（0.4.6 不包含
+  PHASE-45/46；需要这些修复的调用方应升级到 0.4.7）。

@@ -9,6 +9,8 @@ import io.geopath3d.runtime.EntityObservation;
 import io.geopath3d.runtime.EntityPrediction;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -46,5 +48,24 @@ class Phase44DynamicPredictionRecoveryTest {
         assertTrue(adaptedBounds.maxX() >= 10.0 + worstTravel + 0.3 - 1e-9,
                 "adapted obstacle boundsOver must stay conservative for delayed windows: maxX="
                         + adaptedBounds.maxX());
+    }
+
+    @Test
+    void negativeOrInfiniteObservationErrorRateIsRejected() {
+        var shape = new BoxShape(AABB.of(-0.3, 0, -0.3, 0.3, 1.8, 0.3));
+        var pos = new Vector3(0.0, F, 0.0);
+        var vel = new Vector3(0, 0, 0);
+        assertThrows(IllegalArgumentException.class, () -> new EntityObservation(1, "zombie", shape,
+                pos, vel, 0, "w", "overworld", 20, -0.1),
+                "negative error rate would make the error envelope shrink below zero");
+        assertThrows(IllegalArgumentException.class, () -> new EntityObservation(1, "zombie", shape,
+                pos, vel, 0, "w", "overworld", 20, Double.POSITIVE_INFINITY),
+                "infinite error rate is not a finite bound nor the NaN UNKNOWN marker");
+        assertThrows(IllegalArgumentException.class, () -> new EntityObservation(1, "zombie", shape,
+                pos, vel, 0, "w", "overworld", 20, Double.NEGATIVE_INFINITY));
+        // NaN remains the UNKNOWN marker and must stay accepted.
+        EntityObservation unknown = new EntityObservation(1, "zombie", shape, pos, vel, 0,
+                "w", "overworld", 20, Double.NaN);
+        assertEquals("UNKNOWN", unknown.motionCapability());
     }
 }

@@ -172,4 +172,20 @@ class Phase25RuntimeDynamicGateTest {
         assertTrue(s.generation() > gen, "generation must bump on dynamic risk");
         assertEquals(RecoveryState.INVALIDATED, s.state(), out.detail());
     }
+
+    @Test void invalidationOutputCarriesCurrentGenerationAndRequestId() {
+        World w = new World(); Ports ports = new Ports(w);
+        RecoverySession s = enterBraking(w, ports); // beginExecution requestId = 1
+        long gen = s.generation();
+        PlayerState airborne = PlayerState.ofMinecraftFeet(0.55, F + 0.5, 0.5, 0.6, 1.8,
+                false, false, false, false, false, false);
+        var air = new RecoverySession.RealState(airborne, 0, 0, 0, 0f, false, "world-A", "overworld");
+        var out = s.tick(50, air, ports);
+        assertEquals(RecoveryState.INVALIDATED, out.state(), out.detail());
+        assertTrue(s.generation() > gen);
+        assertEquals(s.generation(), out.generation(),
+                "Output.generation must match the session generation, not 0");
+        assertEquals(1L, out.requestId(),
+                "Output.requestId must match beginExecution requestId, not 0");
+    }
 }

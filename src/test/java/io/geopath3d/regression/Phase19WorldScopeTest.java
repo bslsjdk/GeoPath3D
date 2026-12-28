@@ -109,6 +109,24 @@ class Phase19WorldScopeTest {
         assertFalse(path.matches(after), "change on the path's chunks must invalidate the path");
     }
 
+    @Test void changedPathChunkUnexplainedByRecordsIsConservativeStale() {
+        W w = new W();
+        var keys = List.of(new ChunkKey(0, 0), new ChunkKey(1, 0));
+        RegionVersion before = RegionVersion.captureForChunks(w, "world", "overworld", keys);
+        var path = List.of(new Vector3(0.5, 1, 0.5), new Vector3(20.5, 1, 0.5));
+        w.bump(1, 0); // path chunk version changes
+        RegionVersion after = RegionVersion.captureForChunks(w, "world", "overworld", keys);
+        // complete records only contain an unrelated change in chunk (2,2): nothing explains
+        // the version change of path chunk (1,0), so the gate must stay conservative.
+        var unrelated = List.of(new WorldStateSource.BlockChange(42, 1, 42,
+                42, 1, 42, 42, 1, 42, 2, "block_update"));
+        var d = PathVersionGate.evaluate(before, after, unrelated, true, path, 0.9, 2.5);
+        assertTrue(d.stale(), "unexplained changed path chunk must stale: " + d.reason());
+        assertTrue(d.reason().toLowerCase().contains("explain")
+                        || d.reason().toLowerCase().contains("record"),
+                "reason should mention missing explaining record: " + d.reason());
+    }
+
     @Test void unloadInsidePathChunksInvalidatesEvenWithSameVersion() {
         W w = new W();
         RegionVersion path = RegionVersion.captureForChunks(w, "world", "overworld",

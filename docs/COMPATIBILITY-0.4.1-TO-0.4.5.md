@@ -1,7 +1,7 @@
 # GeoPath3D 0.4.1 → 0.4.5 公开 API / 语义 / 门禁兼容性摘要（给 mc-ai）
 
 日期：2026-12-28 · 对应仓库 `bslsjdk/GeoPath3D`（`bootstrap`）· 基线 **v0.4.1**（mc-ai 当前 pin）
-· 目标 **v0.4.5**（最新稳定 release）· 协议版本始终 **1.0**
+· 目标 **v0.4.5 / v0.4.6**（0.4.6 相对 0.4.5 无公开 API/协议变化，见 §7）· 协议版本始终 **1.0**
 
 本文基于真实代码与发布制品核对，不是凭记忆整理：
 
@@ -183,3 +183,18 @@ boolean isTimeInvariant(double t0, double t1)
   1 障碍 77.40 MB/5、长稳 196.75 MB、retained heap 10.1–10.5 MB）。
 - 详细 API 差异与 CI 说明见 `api-compat/README.md`；重跑：
   `python3 tools/check_api_compat.py check --baseline api-compat/public-api-v0.4.1.txt --current <current.txt> --snapshot api-compat/public-api-v0.4.5.txt`。
+
+## 7. v0.4.6 增量（相对 v0.4.5）
+
+- 公开 API 签名：与 v0.4.5 **完全相同**（`api-compat/public-api-v0.4.6.txt` 与
+  `public-api-v0.4.5.txt` 逐行一致）；协议 1.0、`PlanOutput`/`Capabilities`/门禁字段无变化，
+  `Capabilities` 仍不含 SPRINT/SNEAK。
+- 运行时修复（PHASE-44，先红后修，红测 `2618453` / 修复 `92266f9`）：
+  1. `EntityPrediction.conservativeBoundsOver` 的 UNKNOWN 分支改为按
+     `speed * max(0, hi - observedTick)` 计算最坏位移；原按查询区间宽度 `(t1-t0)` 会低估延迟
+     窗口（宽相剪枝可能漏掉真实风险），修复同时覆盖 `DynamicAdapter.boundsOver`。
+  2. `RecoverySession.checkEnvelopeConsistency` 始终检查 `dynamicRiskInEnvelope`（不再因
+     `currentDynamicRevision()==null` 跳过）；revision 过期检查仅在适配器支持 revision 时执行。
+- 测试 **722/722**（原 720 + PHASE-44 2 项回归）；`build.gradle` version 0.4.6，release workflow
+  jar 名称同步 0.4.6。制品与 release run 证据在发布后记录于本文 §1 / §6 与
+  `docs/STAGE8-PERFORMANCE-BASELINE.md`。

@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'io.geopath3d'
-version = '0.4.5'
+version = '0.4.6'
 
 base {
     archivesName = 'geopath3d'

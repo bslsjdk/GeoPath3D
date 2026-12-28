@@ -411,3 +411,8 @@ reps=5 rounds=12；同 commit build `52286637386`、external-consumer `522866373
   10.5–10.9 MB（线程 6）；快照 8.41 / 静态 0.79 / controller 0.13 MB。
 - 相对最初基线（928.2 / 6621.2 / 2561.4 MB）：空障碍 **-91.4%**、1 障碍 **-98.8%**、长稳 **-91.9%**。
   剩余 1 障碍与空障碍分配几乎相同（15.55 vs 16.02 MB/次），WAIT 时间维放大已消除。
+- 制品 v0.4.4：tag `v0.4.4`（commit `ededa40`，release run `52287143557` success）；
+  `geopath3d-0.4.4.jar` 792168 字节 / 392 classes / SHA-256
+  `6d202c67199b00f9e0c74f0c15b4ba044b88227dec0f628ff49f63431d38c13a`；sources SHA-256
+  `9dda1aafcf207edd9caf49a41289cc7f78201191cf522214a5a91937a297ee14`；用发布 jar 跑
+  `examples/extension-consumer` 31 项检查通过。

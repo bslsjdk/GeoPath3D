@@ -51,6 +51,12 @@ public final class EntityObservation {
             throw new IllegalArgumentException("non-finite position/velocity");
         }
         if (validToTick < observedTick) throw new IllegalArgumentException("validToTick before observedTick");
+        // NaN is the UNKNOWN error-model marker; any other non-finite or negative rate would
+        // let the error envelope shrink below zero / overflow and is rejected.
+        if (!Double.isNaN(errorRatePerTick)
+                && (!Double.isFinite(errorRatePerTick) || errorRatePerTick < 0)) {
+            throw new IllegalArgumentException("errorRatePerTick must be finite >= 0 or NaN");
+        }
         this.entityId = entityId;
         this.entityType = entityType;
         this.shape = shape;

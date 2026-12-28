@@ -52,17 +52,36 @@ public final class PathVersionGate {
 
         // Any version change must be explained by complete change records. A chunk lifecycle
         // change (load/unload/replacement/full refresh) is a version change too.
-        boolean versionChanged = false;
+        List<ChunkKey> changedChunks = new java.util.ArrayList<>();
         for (var e : before.chunks().entrySet()) {
             var b = after.chunks().get(e.getKey());
             if (b.version() != e.getValue().version()
-                    || b.lifecycle() != e.getValue().lifecycle()) { versionChanged = true; break; }
+                    || b.lifecycle() != e.getValue().lifecycle()) changedChunks.add(e.getKey());
         }
-        if (!versionChanged) return Decision.ok();
+        if (changedChunks.isEmpty()) return Decision.ok();
         if (!changeTrackingComplete || changes == null)
             return Decision.stale("path chunk version changed (no complete change records)");
         if (changes.isEmpty())
             return Decision.stale("path chunk version changed but no change records explain it");
+        // Every changed path chunk must be explained by at least one complete change record
+        // whose affected region overlaps that chunk column; an unrelated record elsewhere does
+        // not explain a missing/changed chunk version (conservative stale).
+        for (ChunkKey chunk : changedChunks) {
+            int minX = chunk.x() * 16, maxX = minX + 15;
+            int minZ = chunk.z() * 16, maxZ = minZ + 15;
+            boolean explained = false;
+            for (WorldStateSource.BlockChange c : changes) {
+                if (c == null) continue;
+                if (c.maxX() >= minX && c.minX() <= maxX
+                        && c.maxZ() >= minZ && c.minZ() <= maxZ) {
+                    explained = true;
+                    break;
+                }
+            }
+            if (!explained)
+                return Decision.stale("path chunk version changed but no change records explain it: "
+                        + chunk);
+        }
 
         double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
         for (Vector3 p : waypoints) { minY = Math.min(minY, p.y()); maxY = Math.max(maxY, p.y()); }

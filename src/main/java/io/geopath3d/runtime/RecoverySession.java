@@ -125,9 +125,6 @@ public final class RecoverySession {
             this(state, forward, sideways, yawDegrees, jump, releaseInput, readyPath, generation,
                     version, coverage, revision, requestId, failure, detail, null, -1);
         }
-        static Output of(RecoveryState s, boolean release, String detail) {
-            return new Output(s, 0, 0, Float.NaN, false, release, null, 0, null, null, 0, 0, null, detail);
-        }
     }
 
     private final ReplanStateMachine machine = new ReplanStateMachine();
@@ -177,6 +174,11 @@ public final class RecoverySession {
     }
     public ReplanFailureReason failure() { return failure; }
     public String failureDetail() { return failureDetail; }
+    /** Builds a non-plan output that still carries the current generation and request id. */
+    private Output output(RecoveryState s, boolean release, String detail) {
+        return new Output(s, 0, 0, Float.NaN, false, release, null, transaction.current(),
+                null, null, 0, requestId, null, detail);
+    }
     public long generation() { return transaction.current(); }
     public int attempts() { return retry.attempts(); }
     public String invalidationReason() { return invalidationReason; }
@@ -325,7 +327,7 @@ public final class RecoverySession {
                     transaction.current(), null, null, 0, requestId, null, "");
         }
         if (machine.state() == RecoveryState.FAILED)
-            return Output.of(machine.state(), true, failureDetail);
+            return output(machine.state(), true, failureDetail);
         totalRecoveryTicks++;
         // global guards: manual takeover / world switch always win
         if (real.manualTakeover()) {
@@ -351,8 +353,8 @@ public final class RecoverySession {
             case SNAPSHOT_REFRESH -> { return tickSnapshot(tick, real, ports); }
             case PLANNING -> { return tickPlanning(tick, real, ports); }
             case READY_TO_RESUME -> { return tickReady(tick, real, ports); }
-            case REPLAN_FAILED -> { return Output.of(RecoveryState.REPLAN_FAILED, true, failureDetail); }
-            default -> { return Output.of(machine.state(), true, failureDetail); }
+            case REPLAN_FAILED -> { return output(RecoveryState.REPLAN_FAILED, true, failureDetail); }
+            default -> { return output(machine.state(), true, failureDetail); }
         }
     }
 
@@ -408,7 +410,7 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.RECOVERY_RETRY_EXHAUSTED,
                         "local recovery snapshot cancelled");
             retry.onInvalidation(tick, tick);
-            return Output.of(RecoveryState.INVALIDATED, true, "local snapshot cancelled; restarting");
+            return output(RecoveryState.INVALIDATED, true, "local snapshot cancelled; restarting");
         }
         boolean done = localSnapshotSession.collectSlice(localBlocksPerSlice);
         chunkStatus = localSnapshotSession.chunkStatus();
@@ -425,7 +427,7 @@ public final class RecoverySession {
                         "local snapshot failed: " + inc);
             retry.attemptStarted(tick);
             retry.onInvalidation(tick, tick);
-            return Output.of(RecoveryState.INVALIDATED, true, "local snapshot restarted: " + inc);
+            return output(RecoveryState.INVALIDATED, true, "local snapshot restarted: " + inc);
         }
         if (!done || !localSnapshotSession.isComplete()) {
             chunkStatus = "CHUNK_RELOADING";
@@ -661,7 +663,7 @@ public final class RecoverySession {
             brakePlan = null;
             transaction.invalidate();
             machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true, "left ground during braking; re-evaluating");
+            return output(RecoveryState.INVALIDATED, true, "left ground during braking; re-evaluating");
         }
         int idx = Math.min(brakeTick, brakePlan.samples().size() - 1);
         Vector3 want = brakePlan.samples().get(idx).position();
@@ -870,7 +872,7 @@ public final class RecoverySession {
             return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
                     "replanning attempts exhausted (" + retry.attempts() + "/" + retry.maxAttempts() + ")");
         if (!retry.ready(tick)) {
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true,
+            return output(RecoveryState.SNAPSHOT_REFRESH, true,
                     "coalescing window before replan attempt");
         }
         retry.attemptStarted(tick);
@@ -900,7 +902,7 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.RECOVERY_RETRY_EXHAUSTED,
                         "snapshot cancelled before completion");
             retry.onInvalidation(tick, tick);
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, "snapshot cancelled; restarting");
+            return output(RecoveryState.SNAPSHOT_REFRESH, true, "snapshot cancelled; restarting");
         }
         boolean done = snapshot.collectSlice(blocksPerSlice);
         if (snapshot.inconsistency() != null) {
@@ -910,7 +912,7 @@ public final class RecoverySession {
             return replanFailed(ReplanFailureReason.WORLD_VERSION_UNRELIABLE, "snapshot inconsistent: " + why);
         }
         if (!done || !snapshot.isComplete()) {
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, "collecting snapshot");
+            return output(RecoveryState.SNAPSHOT_REFRESH, true, "collecting snapshot");
         }
         if (!real.atRest() || !real.onGround()) {
             // The player is still sliding/falling: re-evaluate from the real state (brake or
@@ -921,7 +923,7 @@ public final class RecoverySession {
                         "player moved while collecting the new snapshot");
             retry.onInvalidation(tick, tick);
             machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true,
+            return output(RecoveryState.INVALIDATED, true,
                     "player moved while collecting the new snapshot; re-evaluating from real state");
         }
         RegionVersion startVersion = snapshot.completedVersion();
@@ -939,7 +941,7 @@ public final class RecoverySession {
             return replanFailed(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "adapter could not submit plan");
         }
         machine.transition(RecoveryState.PLANNING);
-        return Output.of(RecoveryState.PLANNING, true, "planning generation " + planGeneration);
+        return output(RecoveryState.PLANNING, true, "planning generation " + planGeneration);
     }
 
     private Output tickPlanning(long tick, RealState real, Ports ports) {
@@ -954,11 +956,11 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.PLAYER_STATE_UNSTABLE, "player moved during planning");
             retry.onInvalidation(tick, tick);
             machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true,
+            return output(RecoveryState.INVALIDATED, true,
                     "player moved during planning; re-evaluating from real state");
         }
         if (!planHandle.done()) {
-            return Output.of(RecoveryState.PLANNING, true, "planning generation " + planGeneration);
+            return output(RecoveryState.PLANNING, true, "planning generation " + planGeneration);
         }
         long gen = planGeneration;
         boolean usable = planHandle.usable();
@@ -978,7 +980,7 @@ public final class RecoverySession {
             // failed with "no plan handle"); drop the old snapshot and go back to collection.
             if (snapshot != null) { snapshot.cancel(); snapshot = null; }
             machine.transition(RecoveryState.SNAPSHOT_REFRESH);
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true,
+            return output(RecoveryState.SNAPSHOT_REFRESH, true,
                     "discarded late result from generation " + gen + "; recollecting");
         }
         Long currentDyn = ports.currentDynamicRevision();
@@ -990,7 +992,7 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
                         "dynamic revision changed during planning: " + resDynamicRevision + " -> " + currentDyn);
             machine.transition(RecoveryState.SNAPSHOT_REFRESH);
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true,
+            return output(RecoveryState.SNAPSHOT_REFRESH, true,
                     "dynamic revision changed during planning: " + resDynamicRevision + " -> " + currentDyn + "; retrying");
         }
         if (!usable || path == null) {
@@ -999,7 +1001,7 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
                         "planning failed: " + note);
             machine.transition(RecoveryState.SNAPSHOT_REFRESH);
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, "planning failed: " + note + "; retrying");
+            return output(RecoveryState.SNAPSHOT_REFRESH, true, "planning failed: " + note + "; retrying");
         }
         // R_publish must equal R_start on the chunks the planned path crosses
         var pathChunks = RegionVersion.pathChunkKeys(corridorPoints(path), 1.0);
@@ -1013,7 +1015,7 @@ public final class RecoverySession {
                 return replanFailed(ReplanFailureReason.REPLAN_RETRY_EXHAUSTED,
                         pub.detail() + " after " + retry.attempts() + " attempts");
             machine.transition(RecoveryState.SNAPSHOT_REFRESH);
-            return Output.of(RecoveryState.SNAPSHOT_REFRESH, true, pub.detail() + "; retrying");
+            return output(RecoveryState.SNAPSHOT_REFRESH, true, pub.detail() + "; retrying");
         }
         // the planned start must be the real rest state used for planning
         plannedStart = real.player().feet();
@@ -1057,7 +1059,7 @@ public final class RecoverySession {
             clearReadyPlan();
             if (machine.state() == RecoveryState.READY_TO_RESUME)
                 machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true,
+            return output(RecoveryState.INVALIDATED, true,
                     "generation changed before resume; re-evaluating from real state");
         }
         if (real.manualTakeover()) return fail(ReplanFailureReason.MANUAL_TAKEOVER, "manual takeover before resume");
@@ -1071,7 +1073,7 @@ public final class RecoverySession {
             clearReadyPlan();
             retry.onInvalidation(tick, tick);
             machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true, why + "; re-evaluating from real state");
+            return output(RecoveryState.INVALIDATED, true, why + "; re-evaluating from real state");
         }
         if (readyPath == null || readyVersion == null || readyCoverage == null)
             return fail(ReplanFailureReason.PLAN_INVALID_AFTER_REVALIDATION, "no ready plan");
@@ -1093,7 +1095,7 @@ public final class RecoverySession {
             clearReadyPlan();
             retry.onInvalidation(tick, tick);
             machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true,
+            return output(RecoveryState.INVALIDATED, true,
                     "plan invalid after revalidation: " + pub.detail() + "; retrying");
         }
         Long currentDyn = ports.currentDynamicRevision();
@@ -1106,7 +1108,7 @@ public final class RecoverySession {
             clearReadyPlan();
             retry.onInvalidation(tick, tick);
             machine.transition(RecoveryState.INVALIDATED);
-            return Output.of(RecoveryState.INVALIDATED, true,
+            return output(RecoveryState.INVALIDATED, true,
                     "dynamic revision changed before resume: " + readyDynamicRevision + " -> " + currentDyn + "; retrying");
         }
         machine.transition(RecoveryState.RUNNING);

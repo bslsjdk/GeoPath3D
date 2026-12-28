@@ -98,6 +98,14 @@ public final class ActionTrajectoryVerifier {
         EnvironmentMotionQuery environment = profile.environmentQuery() != null
                 ? profile.environmentQuery() : EnvironmentMotionQuery.constant(motion);
         float yaw = parseYaw(action.params().get("yaw"));
+        String modeParam = action.params().get("mode");
+        boolean sprinting = false, sneaking = false;
+        if (modeParam != null) {
+            if ("SPRINT".equals(modeParam)) sprinting = true;
+            else if ("SNEAK".equals(modeParam)) sneaking = true;
+            else if (!"WALK".equals(modeParam))
+                return Result.invalid("unknown movement mode: " + modeParam, 0);
+        }
         ActionTrajectory.Sample first = samples.get(0);
         double px = first.position().x(), py = first.position().y(), pz = first.position().z();
         double vx = first.velocity().x(), vy = first.velocity().y(), vz = first.velocity().z();
@@ -107,7 +115,7 @@ public final class ActionTrajectoryVerifier {
             if (c.jumping() && i != 1)
                 return Result.invalid("jump input is only allowed on tick 1, found at tick " + i, 0);
             JumpDynamics.FastStep sr = JumpDynamics.stepFast(motion, world, shape,
-                    px, py, pz, vx, vy, vz, onGround, yaw, false,
+                    px, py, pz, vx, vy, vz, onGround, yaw, sprinting, sneaking,
                     c.forward(), c.sideways(), c.jumping(), environment);
             if (!sr.ok) return Result.unsupported("replay unsupported at tick " + i + ": " + sr.reason, 0);
             px = sr.px; py = sr.py; pz = sr.pz;

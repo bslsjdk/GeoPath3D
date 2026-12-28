@@ -158,7 +158,7 @@ public final class WaitAction {
         boolean exactRest = true;
         for (int t = 1; t <= maxTicks; t++) {
             JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
-                    px, py, pz, vx, vy, vz, onGround, 0f, false, 0.0, 0.0, false, env);
+                    px, py, pz, vx, vy, vz, onGround, 0f, false, false, 0.0, 0.0, false, env);
             if (!r.ok) break;
             px = r.px; py = r.py; pz = r.pz;
             vx = r.vx; vy = r.vy; vz = r.vz;
@@ -198,7 +198,7 @@ public final class WaitAction {
         boolean qg = true;
         for (int t = 1; t <= validUpTo; t++) {
             JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
-                    qx, qy, qz, qvx, qvy, qvz, qg, 0f, false, 0.0, 0.0, false, env);
+                    qx, qy, qz, qvx, qvy, qvz, qg, 0f, false, false, 0.0, 0.0, false, env);
             if (!r.ok) return 0;
             qx = r.px; qy = r.py; qz = r.pz;
             qvx = r.vx; qvy = r.vy; qvz = r.vz;
@@ -230,7 +230,7 @@ public final class WaitAction {
         samples.add(new ActionTrajectory.Sample(0, position, rest, true, ActionTrajectory.Control.NONE));
         for (int t = 1; t <= ticks; t++) {
             JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
-                    px, py, pz, vx, vy, vz, onGround, 0f, false, 0.0, 0.0, false, env);
+                    px, py, pz, vx, vy, vz, onGround, 0f, false, false, 0.0, 0.0, false, env);
             if (!r.ok) return null;
             px = r.px; py = r.py; pz = r.pz;
             vx = r.vx; vy = r.vy; vz = r.vz;

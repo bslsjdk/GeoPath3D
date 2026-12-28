@@ -243,4 +243,45 @@ class Phase21ExecutionTest {
         }
         assertEquals(NavigationExecutionController.State.ARRIVED, c.state(), c.note());
     }
+
+    @Test void actionOutputCarriesSprintAndSneakFlags() {
+        Phase21Fixture.Env env = new Phase21Fixture.Env().floor();
+        Rig rig = new Rig(env);
+        Vector3 from = new Vector3(0.5, F, 0.5), to = new Vector3(2.5, F, 0.5);
+        for (io.geopath3d.api.MovementMode mode : new io.geopath3d.api.MovementMode[]{
+                io.geopath3d.api.MovementMode.SPRINT, io.geopath3d.api.MovementMode.SNEAK}) {
+            Action act = rig.gen.generate(from, to, false, mode).action();
+            assertNotNull(act, "mode action generated: " + mode);
+            assertEquals(mode.name(), act.params().get("mode"));
+            Path p = validatedPath(rig, act);
+            rig.c.start(handle(rig.fw, p));
+            boolean sawMode = false;
+            double px = from.x(), py = from.y(), pz = from.z(), vx = 0, vy = 0, vz = 0;
+            boolean onGround = true;
+            int tickInAction = 0;
+            NavigationExecutionController.Output out = null;
+            for (int t = 0; t < 400; t++) {
+                out = rig.c.tick(input(rig.fw, state(px, py, pz, onGround), vx, vy, vz));
+                if (out.releaseInput()) break;
+                if (mode == io.geopath3d.api.MovementMode.SPRINT) {
+                    if (out.sprint()) sawMode = true;
+                    assertFalse(out.sneak());
+                } else {
+                    if (out.sneak()) sawMode = true;
+                    assertFalse(out.sprint());
+                }
+                ActionTrajectory.Sample next = act.trajectory().samples().get(Math.min(tickInAction + 1, act.ticks()));
+                vx = next.velocity().x(); vy = next.velocity().y(); vz = next.velocity().z();
+                px = next.position().x(); py = next.position().y(); pz = next.position().z();
+                onGround = next.onGround();
+                tickInAction++;
+                if (tickInAction >= act.ticks()) {
+                    out = rig.c.tick(input(rig.fw, state(px, py, pz, onGround), vx, vy, vz));
+                    break;
+                }
+            }
+            assertTrue(sawMode, "controller output must carry the mode flag for " + mode);
+            assertNotNull(out);
+        }
+    }
 }

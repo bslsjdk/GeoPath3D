@@ -80,11 +80,12 @@ class StepFastEquivalenceTest {
                 boolean onGround = rnd.nextBoolean();
                 float yaw = (float) (rnd.nextDouble() * 360.0 - 180.0);
                 boolean sprinting = rnd.nextInt(4) == 0;
+                boolean sneaking = rnd.nextInt(4) == 0;
                 double forward = rnd.nextInt(3) - 1;
                 double sideways = rnd.nextInt(3) - 1;
                 boolean jumping = rnd.nextInt(3) == 0;
                 JumpDynamics.State state = new JumpDynamics.State(new Vector3(px, py, pz),
-                        new Vector3(vx, vy, vz), onGround, yaw, sprinting);
+                        new Vector3(vx, vy, vz), onGround, yaw, sprinting, sneaking);
                 JumpDynamics.TickInput input = new JumpDynamics.TickInput(forward, sideways, jumping);
 
                 JumpDynamics.StepResult ref = JumpDynamics.stepReference(P, cw, body, state, input, 80, env);

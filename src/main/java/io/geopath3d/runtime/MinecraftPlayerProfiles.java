@@ -1,5 +1,6 @@
 package io.geopath3d.runtime;
 
+import io.geopath3d.api.MovementMode;
 import io.geopath3d.geometry.AABB;
 import io.geopath3d.geometry.BoxShape;
 import io.geopath3d.movement.MovementProfile;
@@ -13,6 +14,8 @@ import io.geopath3d.movement.MovementProfile;
 public final class MinecraftPlayerProfiles {
     public static final double WIDTH = 0.6;
     public static final double HEIGHT = 1.8;
+    /** PHASE-40: crouched (sneaking) player hitbox height, vanilla 1.5. */
+    public static final double SNEAK_HEIGHT = 1.5;
 
     private MinecraftPlayerProfiles() {}
 
@@ -66,15 +69,27 @@ public final class MinecraftPlayerProfiles {
     public static MovementProfile fromState(PlayerState state, io.geopath3d.action.MotionParameters motion,
                                             io.geopath3d.action.EnvironmentMotionQuery environmentQuery,
                                             boolean requireEnvironmentParameters) {
+        return fromStateForMode(state, motion, environmentQuery, requireEnvironmentParameters, MovementMode.WALK);
+    }
+
+    /**
+     * PHASE-40: profile for a movement mode. SNEAK uses the crouched player height 1.5 (vanilla
+     * crouching hitbox); other modes use the captured player height. The shape is used for
+     * collision, standability, support and verification of the generated sneak actions.
+     */
+    public static MovementProfile fromStateForMode(PlayerState state, io.geopath3d.action.MotionParameters motion,
+                                                   io.geopath3d.action.EnvironmentMotionQuery environmentQuery,
+                                                   boolean requireEnvironmentParameters, MovementMode mode) {
         if (state == null) throw new IllegalArgumentException("player state required");
         if (!state.groundNavigationEligible())
             throw new IllegalArgumentException("player state is not eligible for ground navigation: "
                     + "onGround=" + state.onGround() + " inWater=" + state.inWater()
                     + " inLava=" + state.inLava() + " flying=" + state.flying()
                     + " swimming=" + state.swimming() + " passenger=" + state.passenger());
+        double height = mode == MovementMode.SNEAK ? SNEAK_HEIGHT : state.height();
         MovementProfile.Builder b = MovementProfile.builder("minecraft_player",
                         new BoxShape(AABB.of(-state.width() / 2, 0, -state.width() / 2,
-                                state.width() / 2, state.height(), state.width() / 2)))
+                                state.width() / 2, height, state.width() / 2)))
                 .maxHorizontalStep(0.5).maxUpStep(motion == null ? 0.6 : motion.stepHeight()).maxDownStep(3.0)
                 .requiresGroundSupport(true).groundSupportProbe(0.05);
         if (motion != null) b.motion(motion);

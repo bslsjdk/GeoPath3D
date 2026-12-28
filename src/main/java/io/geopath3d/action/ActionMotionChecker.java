@@ -9,6 +9,7 @@ import io.geopath3d.math.Transform3D;
 import io.geopath3d.math.Vector3;
 import io.geopath3d.movement.MovementProfile;
 import io.geopath3d.movement.SupportModel;
+import io.geopath3d.api.MovementMode;
 import io.geopath3d.validation.MoveCheck;
 import io.geopath3d.validation.MotionChecker;
 
@@ -134,24 +135,38 @@ public final class ActionMotionChecker implements MotionChecker {
     private final ActionStats stats = new ActionStats();
     private final long snapshotRevision;
     private final boolean allowJump;
+    private final MovementMode mode;
 
     public ActionMotionChecker(CollisionWorld world, MovementProfile profile) {
         this(world, profile, true);
     }
 
     public ActionMotionChecker(CollisionWorld world, MovementProfile profile, boolean allowJump) {
+        this(world, profile, allowJump, MovementMode.WALK);
+    }
+
+    /**
+     * PHASE-40: checker that generates actions in the given movement mode (WALK/SPRINT/SNEAK).
+     * The cache is per checker instance, so different modes must use different instances.
+     */
+    public ActionMotionChecker(CollisionWorld world, MovementProfile profile, boolean allowJump, MovementMode mode) {
         if (world == null || profile == null) throw new IllegalArgumentException("world and profile required");
         if (profile.motion() == null) throw new IllegalArgumentException("profile has no motion parameters");
         Shape3D shape = profile.collisionShape();
         if (!(shape instanceof BoxShape)) throw new IllegalArgumentException("body shape must be a BoxShape");
+        if (mode == null) throw new IllegalArgumentException("movement mode required");
         this.world = world;
         this.profile = profile;
         this.generator = new ActionGenerator(profile, world);
         this.generator.setStats(stats);
         this.support = new SupportModel(world, world.defaultPolicy());
         this.allowJump = allowJump;
+        this.mode = mode;
         this.snapshotRevision = world.snapshot().revision();
     }
+
+    /** PHASE-40: movement mode this checker generates actions in. */
+    public MovementMode mode() { return mode; }
 
     public ActionGenerator generator() { return generator; }
     public CollisionWorld world() { return world; }
@@ -182,7 +197,7 @@ public final class ActionMotionChecker implements MotionChecker {
             stats.incFailureCacheHit();
             return MoveCheck.reject(failed, 1);
         }
-        ActionGenerator.Result res = generator.generate(from, to, allowJump);
+        ActionGenerator.Result res = generator.generate(from, to, allowJump, mode);
         stats.addCandidateNanos(System.nanoTime() - t0);
         if (!res.ok()) {
             stats.incRejected();
@@ -213,7 +228,7 @@ public final class ActionMotionChecker implements MotionChecker {
             stats.incFailureCacheHit();
             return null;
         }
-        ActionGenerator.Result res = generator.generate(from, to, allowJump);
+        ActionGenerator.Result res = generator.generate(from, to, allowJump, mode);
         if (!res.ok()) {
             stats.incRejected();
             if (ActionOptimization.failureCacheEnabled()) edgeStore.put(from, to, res.reason());

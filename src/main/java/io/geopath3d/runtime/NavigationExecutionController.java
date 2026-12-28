@@ -101,12 +101,20 @@ public final class NavigationExecutionController {
     /** Per-tick movement intent. When state != RUNNING, forward/sideways are 0. */
     public record Output(State state, double forward, double sideways, float yawDegrees,
                          Vector3 waypoint, int waypointIndex, boolean releaseInput, String note,
-                         boolean jump, ActionPhase actionPhase, String actionKind) {
+                         boolean jump, ActionPhase actionPhase, String actionKind,
+                         boolean sprint, boolean sneak) {
         /** PHASE-19/20 compatibility constructor (no action). */
         public Output(State state, double forward, double sideways, float yawDegrees,
                       Vector3 waypoint, int waypointIndex, boolean releaseInput, String note) {
             this(state, forward, sideways, yawDegrees, waypoint, waypointIndex, releaseInput, note,
-                    false, ActionPhase.NONE, null);
+                    false, ActionPhase.NONE, null, false, false);
+        }
+        /** Pre-PHASE-40 compatibility constructor (action without sprint/sneak flags). */
+        public Output(State state, double forward, double sideways, float yawDegrees,
+                      Vector3 waypoint, int waypointIndex, boolean releaseInput, String note,
+                      boolean jump, ActionPhase actionPhase, String actionKind) {
+            this(state, forward, sideways, yawDegrees, waypoint, waypointIndex, releaseInput, note,
+                    jump, actionPhase, actionKind, false, false);
         }
     }
 
@@ -651,8 +659,11 @@ public final class NavigationExecutionController {
         lastForward = forward; lastSideways = sideways;
         lastPlayer = p;
         lastNote = "action " + action.kind() + " tick " + actionTick + "/" + action.ticks();
+        String modeParam = action.params().get("mode");
+        boolean sprint = "SPRINT".equals(modeParam);
+        boolean sneak = "SNEAK".equals(modeParam);
         return new Output(state, forward, sideways, yaw, end, waypointIndex, false, lastNote,
-                jump, phase, action.kind().name());
+                jump, phase, action.kind().name(), sprint, sneak);
     }
 
     private Output out() {

@@ -39,16 +39,25 @@ public final class JumpDynamics {
 
     private JumpDynamics() {}
 
-    /** Complete per-tick state of a body (feet reference point). */
-    public record State(Vector3 position, Vector3 velocity, boolean onGround, float yawDegrees, boolean sprinting) {
+    /**
+     * Complete per-tick state of a body (feet reference point). PHASE-40: {@code sneaking} is
+     * the crouch state (sneak ground speed factor, edge back-off, no sprint); the 5-argument
+     * constructor is kept for source/binary compatibility and means "not sneaking".
+     */
+    public record State(Vector3 position, Vector3 velocity, boolean onGround, float yawDegrees,
+                        boolean sprinting, boolean sneaking) {
         public State {
             if (position == null || velocity == null) throw new IllegalArgumentException("position/velocity required");
         }
-        public static State grounded(Vector3 position) {
-            return new State(position, Vector3.ZERO, true, 0f, false);
+        public State(Vector3 position, Vector3 velocity, boolean onGround, float yawDegrees, boolean sprinting) {
+            this(position, velocity, onGround, yawDegrees, sprinting, false);
         }
-        public State withYaw(float yaw) { return new State(position, velocity, onGround, yaw, sprinting); }
-        public State withSprinting(boolean s) { return new State(position, velocity, onGround, yawDegrees, s); }
+        public static State grounded(Vector3 position) {
+            return new State(position, Vector3.ZERO, true, 0f, false, false);
+        }
+        public State withYaw(float yaw) { return new State(position, velocity, onGround, yaw, sprinting, sneaking); }
+        public State withSprinting(boolean s) { return new State(position, velocity, onGround, yawDegrees, s, sneaking); }
+        public State withSneaking(boolean s) { return new State(position, velocity, onGround, yawDegrees, sprinting, s); }
     }
 
     /** Per-tick movement input; forward/sideways in [-1,1], jumping is a one-tick button press. */
@@ -180,11 +189,11 @@ public final class JumpDynamics {
         boolean ok = stepCore(p, world, bodyShape,
                 state.position().x(), state.position().y(), state.position().z(),
                 state.velocity().x(), state.velocity().y(), state.velocity().z(),
-                state.onGround(), state.yawDegrees(), state.sprinting(),
+                state.onGround(), state.yawDegrees(), state.sprinting(), state.sneaking(),
                 input.forward(), input.sideways(), input.jumping(), environment, out, colliders);
         if (!ok) return StepResult.unsupported(out.reason);
         State next = new State(new Vector3(out.px, out.py, out.pz), new Vector3(out.vx, out.vy, out.vz),
-                out.onGround, state.yawDegrees(), state.sprinting());
+                out.onGround, state.yawDegrees(), state.sprinting(), state.sneaking());
         return new StepResult(next, new Vector3(out.rvx, out.rvy, out.rvz),
                 new Vector3(out.ax, out.ay, out.az), out.hitX, out.hitZ, out.groundCollision,
                 out.steppedUp, true, null);
@@ -197,18 +206,18 @@ public final class JumpDynamics {
      */
     static FastStep stepFast(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
                              double px, double py, double pz, double vx, double vy, double vz,
-                             boolean onGround, float yawDegrees, boolean sprinting,
+                             boolean onGround, float yawDegrees, boolean sprinting, boolean sneaking,
                              double forward, double sideways, boolean jumping,
                              EnvironmentMotionQuery environment) {
         FastStep out = STEP_BUFFER.get();
-        stepCore(p, world, bodyShape, px, py, pz, vx, vy, vz, onGround, yawDegrees, sprinting,
+        stepCore(p, world, bodyShape, px, py, pz, vx, vy, vz, onGround, yawDegrees, sprinting, sneaking,
                 forward, sideways, jumping, environment, out, null);
         return out;
     }
 
     private static boolean stepCore(MotionParameters p, CollisionWorld world, Shape3D bodyShape,
                                     double px, double py, double pz, double vx, double vy, double vz,
-                                    boolean onGround, float yawDegrees, boolean sprinting,
+                                    boolean onGround, float yawDegrees, boolean sprinting, boolean sneaking,
                                     double forward, double sideways, boolean jumping,
                                     EnvironmentMotionQuery environment, FastStep out, List<AABB> colliderSink) {
         out.ok = false;
@@ -236,10 +245,13 @@ public final class JumpDynamics {
             if (Math.abs(vz) < zt) vz = 0;
         }
 
+        // PHASE-40: sneaking cancels sprinting (vanilla sneak/sprint are mutually exclusive)
+        boolean effectiveSprint = sprinting && !sneaking;
+
         // 2. jump impulse
         if (jumping && onGround) {
             vy = p.jumpVelocity() * surface.jumpVelocityMultiplier();
-            if (sprinting && p.sprintJumpBoost() > 0) {
+            if (effectiveSprint && p.sprintJumpBoost() > 0) {
                 double rad = Math.toRadians(yawDegrees);
                 vx += -Math.sin(rad) * p.sprintJumpBoost();
                 vz += Math.cos(rad) * p.sprintJumpBoost();
@@ -252,8 +264,13 @@ public final class JumpDynamics {
         double speed;
         if (onGround) {
             speed = p.groundSpeed() * p.groundSpeedFactor() / (slip * slip * slip);
+            if (sneaking) {
+                speed *= p.sneakGroundSpeedFactor();
+            } else if (sprinting) {
+                speed *= p.sprintGroundSpeedFactor();
+            }
         } else {
-            speed = sprinting ? p.sprintAirSpeed() : p.airSpeed();
+            speed = effectiveSprint ? p.sprintAirSpeed() : p.airSpeed();
         }
         double inScale = p.inputScale();
         {
@@ -279,12 +296,35 @@ public final class JumpDynamics {
 
         // 4. move with collision resolution
         out.rvx = vx; out.rvy = vy; out.rvz = vz;
+        // PHASE-40: sneak edge protection (vanilla LivingEntity.maybeBackOffFromEdge): while
+        // sneaking on the ground, back the horizontal delta off in sneakEdgeBackOff steps until
+        // the body's shifted-down box overlaps a collider (there is ground below the new spot).
+        double moveVx = vx, moveVz = vz;
+        if (onGround && sneaking && p.sneakEdgeBackOff() > 0) {
+            double bo = p.sneakEdgeBackOff();
+            double d = moveVx, e = moveVz;
+            while (d != 0.0 && noSupportBelow(world, box, d, 0.0)) {
+                if (Math.abs(d) <= bo) { d = 0.0; break; }
+                d -= Math.signum(d) * bo;
+            }
+            while (e != 0.0 && noSupportBelow(world, box, 0.0, e)) {
+                if (Math.abs(e) <= bo) { e = 0.0; break; }
+                e -= Math.signum(e) * bo;
+            }
+            while (d != 0.0 && e != 0.0 && noSupportBelow(world, box, d, e)) {
+                if (Math.abs(d) <= bo) { d = 0.0; break; }
+                if (Math.abs(e) <= bo) { e = 0.0; break; }
+                d -= Math.signum(d) * bo;
+                e -= Math.signum(e) * bo;
+            }
+            moveVx = d; moveVz = e;
+        }
         ColliderBuffer colliders = STEP_COLLIDERS.get();
         colliders.clear();
         // query = box stretched by the signed requested delta and then upward by stepHeight
-        double qx0 = box[0] + Math.min(vx, 0), qy0 = box[1] + Math.min(vy, 0), qz0 = box[2] + Math.min(vz, 0);
-        double qx1 = box[3] + Math.max(vx, 0), qy1 = box[4] + Math.max(vy, 0) + p.stepHeight(),
-                qz1 = box[5] + Math.max(vz, 0);
+        double qx0 = box[0] + Math.min(moveVx, 0), qy0 = box[1] + Math.min(vy, 0), qz0 = box[2] + Math.min(moveVz, 0);
+        double qx1 = box[3] + Math.max(moveVx, 0), qy1 = box[4] + Math.max(vy, 0) + p.stepHeight(),
+                qz1 = box[5] + Math.max(moveVz, 0);
         String unsupported = collectCollidersFast(world, qx0, qy0, qz0, qx1, qy1, qz1, colliders);
         if (colliderSink != null) {
             colliderSink.clear();
@@ -297,10 +337,12 @@ public final class JumpDynamics {
         if (unsupported != null) { out.reason = unsupported; return false; }
 
         double[] adjustedOut = ADJ_SCRATCH.get();
-        boolean steppedUp = resolveFast(vx, vy, vz, box, colliders.boxes, colliders.count,
+        boolean steppedUp = resolveFast(moveVx, vy, moveVz, box, colliders.boxes, colliders.count,
                 p.stepHeight(), onGround, adjustedOut);
         double ax = adjustedOut[0], ay = adjustedOut[1], az = adjustedOut[2];
 
+        // hit is measured against the requested (pre-back-off) delta, so a back-off at a sneak
+        // edge counts as a horizontal block and zeroes that velocity component below.
         boolean hitX = Math.abs(vx - ax) > 1e-7;
         boolean hitZ = Math.abs(vz - az) > 1e-7;
         boolean verticalCollision = Math.abs(vy - ay) > 1e-7;
@@ -368,10 +410,11 @@ public final class JumpDynamics {
             if (Math.abs(vz) < zt) vz = 0;
         }
         boolean onGround = state.onGround();
+        boolean effectiveSprint = state.sprinting() && !state.sneaking();
 
         if (input.jumping() && onGround) {
             vy = p.jumpVelocity() * surface.jumpVelocityMultiplier();
-            if (state.sprinting() && p.sprintJumpBoost() > 0) {
+            if (effectiveSprint && p.sprintJumpBoost() > 0) {
                 double rad = Math.toRadians(state.yawDegrees());
                 vx += -Math.sin(rad) * p.sprintJumpBoost();
                 vz += Math.cos(rad) * p.sprintJumpBoost();
@@ -383,8 +426,13 @@ public final class JumpDynamics {
         double speed;
         if (onGround) {
             speed = p.groundSpeed() * p.groundSpeedFactor() / (slip * slip * slip);
+            if (state.sneaking()) {
+                speed *= p.sneakGroundSpeedFactor();
+            } else if (state.sprinting()) {
+                speed *= p.sprintGroundSpeedFactor();
+            }
         } else {
-            speed = state.sprinting() ? p.sprintAirSpeed() : p.airSpeed();
+            speed = effectiveSprint ? p.sprintAirSpeed() : p.airSpeed();
         }
         double inScale = p.inputScale();
         {
@@ -409,15 +457,35 @@ public final class JumpDynamics {
         }
 
         Vector3 requested = new Vector3(vx, vy, vz);
+        double moveVx = vx, moveVz = vz;
+        if (onGround && state.sneaking() && p.sneakEdgeBackOff() > 0) {
+            double bo = p.sneakEdgeBackOff();
+            double d = moveVx, e = moveVz;
+            while (d != 0.0 && noSupportBelow(world, box, d, 0.0)) {
+                if (Math.abs(d) <= bo) { d = 0.0; break; }
+                d -= Math.signum(d) * bo;
+            }
+            while (e != 0.0 && noSupportBelow(world, box, 0.0, e)) {
+                if (Math.abs(e) <= bo) { e = 0.0; break; }
+                e -= Math.signum(e) * bo;
+            }
+            while (d != 0.0 && e != 0.0 && noSupportBelow(world, box, d, e)) {
+                if (Math.abs(d) <= bo) { d = 0.0; break; }
+                if (Math.abs(e) <= bo) { e = 0.0; break; }
+                d -= Math.signum(d) * bo;
+                e -= Math.signum(e) * bo;
+            }
+            moveVx = d; moveVz = e;
+        }
         List<AABB> colliders = new ArrayList<>();
-        double qx0 = box[0] + Math.min(vx, 0), qy0 = box[1] + Math.min(vy, 0), qz0 = box[2] + Math.min(vz, 0);
-        double qx1 = box[3] + Math.max(vx, 0), qy1 = box[4] + Math.max(vy, 0) + p.stepHeight(),
-                qz1 = box[5] + Math.max(vz, 0);
+        double qx0 = box[0] + Math.min(moveVx, 0), qy0 = box[1] + Math.min(vy, 0), qz0 = box[2] + Math.min(moveVz, 0);
+        double qx1 = box[3] + Math.max(moveVx, 0), qy1 = box[4] + Math.max(vy, 0) + p.stepHeight(),
+                qz1 = box[5] + Math.max(moveVz, 0);
         String unsupported = collectColliders(world, AABB.of(qx0, qy0, qz0, qx1, qy1, qz1), colliders);
         if (unsupported != null) return StepResult.unsupported(unsupported);
 
         double[] adjustedOut = ADJ_SCRATCH.get();
-        boolean steppedUp = resolveFast(vx, vy, vz, box, colliders, p.stepHeight(), onGround, adjustedOut);
+        boolean steppedUp = resolveFast(moveVx, vy, moveVz, box, colliders, p.stepHeight(), onGround, adjustedOut);
         double ax = adjustedOut[0], ay = adjustedOut[1], az = adjustedOut[2];
         Vector3 adjusted = new Vector3(ax, ay, az);
 
@@ -443,7 +511,7 @@ public final class JumpDynamics {
         vx *= mult; vy *= mult; vz *= mult;
 
         State next = new State(afterMove, new Vector3(vx, vy, vz),
-                groundCollision, state.yawDegrees(), state.sprinting());
+                groundCollision, state.yawDegrees(), state.sprinting(), state.sneaking());
         return new StepResult(next, requested, adjusted, hitX, hitZ, groundCollision,
                 steppedUp, true, null);
     }
@@ -462,6 +530,30 @@ public final class JumpDynamics {
         double cos = (double) (float) Math.cos(rad);
         // vanilla: input vector is (sideways, 0, forward); rotate by yaw
         return new Vector3(side * cos - fwd * sin, 0.0, fwd * cos + side * sin);
+    }
+
+    private static final ThreadLocal<ColliderBuffer> SNEAK_COLLIDERS = ThreadLocal.withInitial(ColliderBuffer::new);
+
+    /**
+     * PHASE-40: true when the body box translated by (dx, 0, dz) and moved down by one block
+     * has NO positive overlap with any collider (i.e. there is no ground within one block below
+     * the candidate position). Used by the sneak edge back-off. Unsupported shapes are
+     * conservatively treated as ground (no back-off).
+     */
+    private static boolean noSupportBelow(CollisionWorld world, double[] box, double dx, double dz) {
+        double qx0 = box[0] + dx, qx1 = box[3] + dx;
+        double qy0 = box[1] - 1.0, qy1 = box[4] - 1.0;
+        double qz0 = box[2] + dz, qz1 = box[5] + dz;
+        ColliderBuffer cs = SNEAK_COLLIDERS.get();
+        cs.clear();
+        if (collectCollidersFast(world, qx0, qy0, qz0, qx1, qy1, qz1, cs) != null) return false;
+        for (int i = 0; i < cs.count; i++) {
+            int o = i * 6;
+            if (cs.boxes[o] < qx1 && cs.boxes[o + 3] > qx0
+                    && cs.boxes[o + 1] < qy1 && cs.boxes[o + 4] > qy0
+                    && cs.boxes[o + 2] < qz1 && cs.boxes[o + 5] > qz0) return false;
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------ allocation-light helpers (PHASE-38)

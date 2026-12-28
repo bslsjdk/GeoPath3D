@@ -1,0 +1,89 @@
+# 阶段 7/8 · SPRINT / SNEAK 引擎侧支持（PHASE-40）
+
+日期：2026-12-28 · 对应制品：GeoPath3D 0.4.1（协议 1.0，向后兼容新增）· Agent A（GeoPath3D）
+
+任务书 §7.3 移动模式要求考虑 SPRINT/SNEAK；导航验收至少覆盖「潜行」；复杂移动程序示例包含
+「到达后潜行」「冲刺到坐标 C」。此前两者在 `Capabilities` 中明确为 `UNSUPPORTED`。本次把引擎侧
+能力补齐（参数化、旧行为不变），真实客户端验证需要 mc-ai Bridge 配合（见 §6）。
+
+## 1. 运动参数（MotionParameters，向后兼容）
+
+新增 3 个字段，`minecraftDefaults()` 取 vanilla 参考值：
+
+| 字段 | 含义 | vanilla 参考 | 15 参兼容构造默认 |
+|---|---|---|---|
+| `sprintGroundSpeedFactor` | 疾跑时地面输入速度因子 | 1.3 | 1.0（保持旧行为） |
+| `sneakGroundSpeedFactor` | 潜行时地面输入速度因子 | 0.3 | 1.0（保持旧行为） |
+| `sneakEdgeBackOff` | 潜行边缘退让步长（格） | 0.05 | 0.0（禁用） |
+
+- 新增 15 参兼容构造（旧调用方零改动，语义与旧版完全一致）；`withSlipperiness/withStepHeight/
+  withJumpVelocity/withVelocityZeroThreshold` 保留新字段；新增 `withSprintGroundSpeedFactor`、
+  `withSneakGroundSpeedFactor`、`withSneakEdgeBackOff`。
+- 校验：三者必须有限且 >= 0。
+
+## 2. 状态与逐 tick 动力学（JumpDynamics）
+
+- `State` 增加 `boolean sneaking`（6 参 canonical；保留 5 参兼容构造 = 不潜行）；`grounded`/
+  `withYaw`/`withSprinting` 保留 sneaking；新增 `withSneaking`。
+- `stepCore`/`stepFast`/`step`/`stepReference` 透传 sneaking：
+  - 潜行取消疾跑（`effectiveSprint = sprinting && !sneaking`）：空中速度用 airSpeed、无 sprint-jump boost；
+  - 地面输入速度：潜行 × `sneakGroundSpeedFactor`，否则疾跑 × `sprintGroundSpeedFactor`；
+  - **潜行边缘保护**（vanilla `LivingEntity.maybeBackOffFromEdge` 风格）：在 `onGround && sneaking &&
+    sneakEdgeBackOff > 0` 时，对水平位移 (x, z, 对角) 逐次按步长回退，直到「身体盒平移后的候选位置
+    下移 1 格」与场景碰撞盒有正重叠（即下方有地）；不支持形状保守视为有地（不回退）。回退后的
+    位移用于碰撞解析，hitX/hitZ 仍按**回退前**的请求位移比较，因此被边缘挡住的轴速度会被清零
+    （不会在边缘累积速度）。
+  - 非潜行/非疾跑状态的所有运算与旧实现逐位一致（`StepFastEquivalenceTest` 现在同时随机
+    sprinting/sneaking，2400 组与 `stepReference` 逐位相等；旧 `dec2bf8` 构建的 1316 行动作输出
+    与 WAIT 场景 206 行仍逐位一致）。
+
+## 3. 动作生成与验证
+
+- `ActionGenerator.generate(from, to, allowJump, MovementMode mode)`：支持 `WALK`/`SPRINT`/`SNEAK`，
+  其余模式明确 reject（`unsupported movement mode`）。WALK 输出与旧版逐位一致，params 不变；
+  SPRINT/SNEAK 动作 params 追加 `mode=<MODE>`。`generateJump(from, to, mode)` 同步支持（疾跑跳
+  有 sprint-jump boost；潜行时按 WALK 速度因子且无 boost）。地面制动预测的 `groundInput` 按模式
+  因子缩放。
+- `ActionMotionChecker(world, profile, allowJump, MovementMode mode)`：按模式生成动作，`mode()` 查询；
+  旧 2/3 参构造 = WALK。
+- `ActionTrajectoryVerifier`：从 `params.mode` 读取模式并以此重放（SPRINT/SNEAK 逐 tick 速度按模式
+  因子验证）；未知 mode 值直接 invalid。
+- `MinecraftPlayerProfiles.fromStateForMode(state, motion, env, requireEnv, mode)`：SNEAK 使用 1.5
+  高潜行碰撞箱（`SNEAK_HEIGHT = 1.5`），其余用采集到的身高；旧 `fromState` 委托 WALK。
+- `NavigationExecutionController.Output` 新增 `sprint()`/`sneak()`（旧 8/11 参兼容构造 = false），
+  动作执行时按 action params 的 `mode` 设置，供适配器向客户端注入疾跑/潜行按键。
+
+## 4. 测试
+
+- `SprintSneakDynamicsTest`（4 项）：
+  - 疾跑/潜行地面速度因子 1.3/0.3（单 tick 速度比逐位验证），中性 15 参构造保持旧行为；
+  - 平台边缘：不潜行走会掉落，潜行停在边缘（1.0 < x ≤ 1.31）且不下落、被退让轴速度清零；
+  - 生成器+验证器：WALK/SPRINT/SNEAK 均生成并通过验证，疾跑 tick 更少、潜行更多，WALK params
+    不含 mode，SWIM 被 reject，checker 模式透传；
+  - 低天花板（65.5）：站立 1.8 高被拒，潜行 1.5 高通过。
+- `Phase21ExecutionTest.actionOutputCarriesSprintAndSneakFlags`：控制器执行 SPRINT/SNEAK 动作时
+  Output 分别携带 sprint=true / sneak=true。
+- 全量 709/709 通过；新旧构建对拍（`dec2bf8` vs 新构建）动作 1316 行 + WAIT 206 行完全一致。
+
+## 5. 能力声明（诚实标注）
+
+**本次不改 `Capabilities`**：`supportedMovementModes` 仍不含 SPRINT/SNEAK——真实客户端探针
+（把实际疾跑/潜行轨迹与引擎模拟逐 tick 对比、确认 1.3/0.3/0.05/1.5 等常数与边缘退让行为）尚未
+进行。等 mc-ai Bridge 增加输入/状态字段并跑通真实客户端探针后，再在下一个版本把它们加入
+`Capabilities`（属于能力表变更，需双方确认）。
+
+## 6. 需要 mc-ai Bridge 配合（待办）
+
+- `set_input`：增加 `sneak` / `sprint` 按键（或写原版 `Input` 对应字段），`release_input` 一并清零。
+- `player_state`：增加 `sneaking` / `sprinting` 标记（如可直接取 `isCrouching()`/`isSprinting()`）；
+  潜行时碰撞箱高 1.5 / eyeHeight 1.27 若客户端字段可取一并上报，适配器用
+  `MinecraftPlayerProfiles.fromStateForMode` 与 `GoalContext` 的 eyeHeight。
+- 适配器：按模式构造 profile/checker，执行时把 `Output.sprint()/sneak()` 写回输入。
+- 真实客户端探针：WALK vs SPRINT 同距离 tick 数对比（约 1.3×）；SNEAK 沿平台边缘走不掉落；
+  潜行穿过 1.5 高缝隙；把实测轨迹与引擎轨迹对拍。
+
+## 7. 版本
+
+- 0.4.1（tag `v0.4.1`，commit 见下）新增上述全部引擎侧 API（均为向后兼容新增/兼容构造），协议
+  1.0 不变；`Capabilities` 未变。发布后 mc-ai 可先升级 pin 并在 Bridge 侧开发，探针通过后再把
+  SPRINT/SNEAK 加入能力表。

@@ -1,5 +1,6 @@
 package io.geopath3d.action;
 
+import io.geopath3d.api.MovementMode;
 import io.geopath3d.environment.CollisionWorld;
 import io.geopath3d.geometry.AABB;
 import io.geopath3d.geometry.BoxShape;
@@ -97,7 +98,20 @@ public final class ActionGenerator {
      * may be within {@link #LANDING_TOLERANCE} of the target.
      */
     public Result generate(Vector3 from, Vector3 to, boolean allowJump) {
+        return generate(from, to, allowJump, MovementMode.WALK);
+    }
+
+    /**
+     * PHASE-40: generates an action in the given movement mode. WALK is the default and behaves
+     * exactly like the 3-argument overload; SPRINT applies the sprint ground speed factor (and
+     * the sprint-jump boost when jumping); SNEAK applies the sneak ground speed factor and the
+     * edge back-off. Other modes (SWIM/CLIMB/...) are rejected explicitly.
+     */
+    public Result generate(Vector3 from, Vector3 to, boolean allowJump, MovementMode mode) {
         if (from == null || to == null) return Result.reject("positions required");
+        if (mode == null) throw new IllegalArgumentException("movement mode required");
+        if (mode != MovementMode.WALK && mode != MovementMode.SPRINT && mode != MovementMode.SNEAK)
+            return Result.reject("unsupported movement mode: " + mode);
         double dx = to.x() - from.x(), dz = to.z() - from.z();
         double horizontal = Math.hypot(dx, dz);
         double dy = to.y() - from.y();
@@ -112,11 +126,11 @@ public final class ActionGenerator {
         boolean targetSupport = true;
         if ((canGround || wantJump) && ActionOptimization.candidateFilterEnabled())
             targetSupport = hasTargetSupport(to, horizontal);
-        Result ground = canGround ? walk(from, to, yaw, horizontal, false, startSupport, targetSupport)
+        Result ground = canGround ? walk(from, to, yaw, horizontal, false, startSupport, targetSupport, mode)
                 : Result.reject("target above step height");
         if (ground.ok()) return ground;
         if (wantJump) {
-            Result jump = jump(from, to, yaw, horizontal, startSupport, targetSupport);
+            Result jump = jump(from, to, yaw, horizontal, startSupport, targetSupport, mode);
             if (jump.ok()) return jump;
             if (!ground.ok() && !jump.ok()) return Result.reject("no action: ground=" + ground.reason() + "; jump=" + jump.reason());
         }
@@ -125,12 +139,20 @@ public final class ActionGenerator {
 
     /** Generates a jump action regardless of whether a ground move would work. */
     public Result generateJump(Vector3 from, Vector3 to) {
+        return generateJump(from, to, MovementMode.WALK);
+    }
+
+    /** PHASE-40: jump action in the given mode (SPRINT jump gets the sprint-jump boost). */
+    public Result generateJump(Vector3 from, Vector3 to, MovementMode mode) {
+        if (mode == null) throw new IllegalArgumentException("movement mode required");
+        if (mode != MovementMode.WALK && mode != MovementMode.SPRINT && mode != MovementMode.SNEAK)
+            return Result.reject("unsupported movement mode: " + mode);
         double dx = to.x() - from.x(), dz = to.z() - from.z();
         double horizontal = Math.hypot(dx, dz);
         float yaw = horizontal < 1e-9 ? 0f : (float) Math.toDegrees(Math.atan2(-dx, dz));
         boolean startSupport = !profile.requiresGroundSupport() || supported(from);
         boolean targetSupport = !ActionOptimization.candidateFilterEnabled() || hasTargetSupport(to, horizontal);
-        return jump(from, to, yaw, horizontal, startSupport, targetSupport);
+        return jump(from, to, yaw, horizontal, startSupport, targetSupport, mode);
     }
 
     /** Generates a fall action (walk off an edge or drop straight down). */
@@ -139,11 +161,11 @@ public final class ActionGenerator {
         double horizontal = Math.hypot(dx, dz);
         float yaw = horizontal < 1e-9 ? 0f : (float) Math.toDegrees(Math.atan2(-dx, dz));
         boolean startSupport = !profile.requiresGroundSupport() || supported(from);
-        return walk(from, to, yaw, horizontal, true, startSupport, true);
+        return walk(from, to, yaw, horizontal, true, startSupport, true, MovementMode.WALK);
     }
 
     private Result walk(Vector3 from, Vector3 to, float yaw, double horizontal, boolean forceFall,
-                        boolean startSupport, boolean targetSupport) {
+                        boolean startSupport, boolean targetSupport, MovementMode mode) {
         if (stats != null) { if (forceFall) stats.incFall(); else stats.incWalk(); }
         if (!startSupport)
             return Result.reject("start lacks ground support");
@@ -169,7 +191,11 @@ public final class ActionGenerator {
         int stalled = 0;
         double prevDist = Double.MAX_VALUE;
         double ux = dxUnit(from, to, true), uz = dxUnit(from, to, false);
-        double groundInput = motion.effectiveGroundSpeed() * motion.inputScale();
+        boolean sprinting = mode == MovementMode.SPRINT;
+        boolean sneaking = mode == MovementMode.SNEAK;
+        double modeFactor = sneaking ? motion.sneakGroundSpeedFactor()
+                : (sprinting ? motion.sprintGroundSpeedFactor() : 1.0);
+        double groundInput = motion.effectiveGroundSpeed() * modeFactor * motion.inputScale();
         for (int t = 1; t <= maxTicks; t++) {
             double remAlong = (to.x() - px) * ux + (to.z() - pz) * uz;
             double vAlong = vx * ux + vz * uz;
@@ -201,7 +227,7 @@ public final class ActionGenerator {
             }
             long tSim0 = System.nanoTime();
             JumpDynamics.FastStep r = JumpDynamics.stepFast(motion, world, body,
-                    px, py, pz, vx, vy, vz, onGround, yaw, false, forward, 0.0, false, environment);
+                    px, py, pz, vx, vy, vz, onGround, yaw, sprinting, sneaking, forward, 0.0, false, environment);
             if (stats != null) { stats.addSimTicks(1); stats.addSimulationNanos(System.nanoTime() - tSim0); }
             if (!r.ok) return Result.reject("walk step unsupported: " + r.reason);
             if (r.steppedUp) steppedUp = true;
@@ -222,7 +248,7 @@ public final class ActionGenerator {
                 double tol = falling ? LANDING_TOLERANCE : tolerance;
                 boolean atRest = Math.abs(vx) < 1e-9 && Math.abs(vz) < 1e-9;
                 if (atRest && targetDist <= tol) {
-                    return finish(from, px, py, pz, yaw, false, steppedUp, onGround, vx, vy, vz, maxDrop);
+                    return finish(from, px, py, pz, yaw, false, steppedUp, onGround, vx, vy, vz, maxDrop, mode);
                 }
                 if (atRest && targetDist > tol) {
                     // stopped short: keep walking toward the target from rest
@@ -256,7 +282,7 @@ public final class ActionGenerator {
     }
 
     private Result jump(Vector3 from, Vector3 to, float yaw, double horizontal,
-                        boolean startSupport, boolean targetSupport) {
+                        boolean startSupport, boolean targetSupport, MovementMode mode) {
         if (stats != null) stats.incJump();
         if (!startSupport)
             return Result.reject("start lacks ground support");
@@ -272,7 +298,11 @@ public final class ActionGenerator {
         recordSample(px, py, pz, vx, vy, vz, 0.0, 0.0, false, true);
         boolean leftGround = false;
         double ux = dxUnit(from, to, true), uz = dxUnit(from, to, false);
-        double groundInput = motion.effectiveGroundSpeed() * motion.inputScale();
+        boolean sprinting = mode == MovementMode.SPRINT;
+        boolean sneaking = mode == MovementMode.SNEAK;
+        double modeFactor = sneaking ? motion.sneakGroundSpeedFactor()
+                : (sprinting ? motion.sprintGroundSpeedFactor() : 1.0);
+        double groundInput = motion.effectiveGroundSpeed() * modeFactor * motion.inputScale();
         boolean landed = false;
         for (int t = 1; t <= maxTicks; t++) {
             double forward;
@@ -298,7 +328,7 @@ public final class ActionGenerator {
             boolean jumping = t == 1;
             long tSim0 = System.nanoTime();
             JumpDynamics.FastStep r = JumpDynamics.stepFast(motion, world, body,
-                    px, py, pz, vx, vy, vz, onGround, yaw, false, forward, 0.0, jumping, environment);
+                    px, py, pz, vx, vy, vz, onGround, yaw, sprinting, sneaking, forward, 0.0, jumping, environment);
             if (stats != null) { stats.addSimTicks(1); stats.addSimulationNanos(System.nanoTime() - tSim0); }
             if (!r.ok) return Result.reject("jump step unsupported: " + r.reason);
             px = r.px; py = r.py; pz = r.pz;
@@ -321,7 +351,7 @@ public final class ActionGenerator {
                 if (atRest) {
                     if (dist <= LANDING_TOLERANCE && Math.abs(dy) <= 0.12)
                         return finish(from, px, py, pz, yaw, true, false, onGround, vx, vy, vz,
-                                Math.max(0.0, from.y() - py));
+                                Math.max(0.0, from.y() - py), mode);
                     if (dist > LANDING_TOLERANCE)
                         return Result.reject("cannot stop within " + LANDING_TOLERANCE + " of target (dist=" + dist + ")");
                     if (Math.abs(dy) > 0.12)
@@ -347,7 +377,7 @@ public final class ActionGenerator {
 
     private Result finish(Vector3 from, double ex, double ey, double ez, float yaw,
                           boolean jump, boolean stepped, boolean onGround,
-                          double endVx, double endVy, double endVz, double maxSingleDrop) {
+                          double endVx, double endVy, double endVz, double maxSingleDrop, MovementMode mode) {
         if (!onGround) return Result.reject("action does not end on ground");
         if (Math.abs(endVx) >= motion.velocityZeroThreshold()
                 || Math.abs(endVz) >= motion.velocityZeroThreshold())
@@ -384,6 +414,7 @@ public final class ActionGenerator {
         params.put("yaw", Float.toString(yaw));
         params.put("residualVy", Double.toString(endVy));
         params.put("kind", kind.name());
+        if (mode != null && mode != MovementMode.WALK) params.put("mode", mode.name());
         Vector3 initial = samples.get(0).velocity();
         Vector3 terminal = samples.get(samples.size() - 1).velocity();
         Action action = new Action(kind, from, end, ticks, initial, terminal,

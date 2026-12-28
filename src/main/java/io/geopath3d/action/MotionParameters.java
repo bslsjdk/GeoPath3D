@@ -32,7 +32,24 @@ public record MotionParameters(
         double velocityMultiplier,
         double velocityZeroThreshold,
         double inputScale,
-        int jumpCooldownTicks) {
+        int jumpCooldownTicks,
+        double sprintGroundSpeedFactor,
+        double sneakGroundSpeedFactor,
+        double sneakEdgeBackOff) {
+
+    /**
+     * Backward-compatible constructor (pre-SPRINT/SNEAK): neutral mode factors (1.0) and no
+     * sneak edge back-off, so existing callers keep their exact previous behaviour.
+     */
+    public MotionParameters(double gravity, double verticalDrag, double horizontalDrag,
+                            double groundSlipperiness, double groundSpeed, double groundSpeedFactor,
+                            double airSpeed, double sprintAirSpeed, double jumpVelocity,
+                            double sprintJumpBoost, double stepHeight, double velocityMultiplier,
+                            double velocityZeroThreshold, double inputScale, int jumpCooldownTicks) {
+        this(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed, groundSpeedFactor,
+                airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, stepHeight, velocityMultiplier,
+                velocityZeroThreshold, inputScale, jumpCooldownTicks, 1.0, 1.0, 0.0);
+    }
 
     public MotionParameters {
         requireNonNegative("gravity", gravity);
@@ -52,6 +69,9 @@ public record MotionParameters(
         if (!Double.isFinite(inputScale) || inputScale <= 0 || inputScale > 1)
             throw new IllegalArgumentException("inputScale must be in (0, 1]");
         if (jumpCooldownTicks < 0) throw new IllegalArgumentException("jumpCooldownTicks must be >= 0");
+        requireNonNegative("sprintGroundSpeedFactor", sprintGroundSpeedFactor);
+        requireNonNegative("sneakGroundSpeedFactor", sneakGroundSpeedFactor);
+        requireNonNegative("sneakEdgeBackOff", sneakEdgeBackOff);
     }
 
     private static void requireNonNegative(String name, double v) {
@@ -66,31 +86,59 @@ public record MotionParameters(
     public static MotionParameters minecraftDefaults() {
         return new MotionParameters(
                 0.08, 0.9800000190734863, 0.91, 0.6, 0.1, 0.21600002, 0.02, 0.025999999,
-                0.42, 0.2, 0.6, 1.0, 0.003, 0.98, 10);
+                0.42, 0.2, 0.6, 1.0, 0.003, 0.98, 10, 1.3, 0.3, 0.05);
     }
 
     public MotionParameters withSlipperiness(double slip) {
         return new MotionParameters(gravity, verticalDrag, horizontalDrag, slip, groundSpeed, groundSpeedFactor,
                 airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, stepHeight, velocityMultiplier,
-                velocityZeroThreshold, inputScale, jumpCooldownTicks);
+                velocityZeroThreshold, inputScale, jumpCooldownTicks,
+                sprintGroundSpeedFactor, sneakGroundSpeedFactor, sneakEdgeBackOff);
     }
 
     public MotionParameters withStepHeight(double h) {
         return new MotionParameters(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed,
                 groundSpeedFactor, airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, h,
-                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks);
+                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks,
+                sprintGroundSpeedFactor, sneakGroundSpeedFactor, sneakEdgeBackOff);
     }
 
     public MotionParameters withJumpVelocity(double v) {
         return new MotionParameters(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed,
                 groundSpeedFactor, airSpeed, sprintAirSpeed, v, sprintJumpBoost, stepHeight,
-                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks);
+                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks,
+                sprintGroundSpeedFactor, sneakGroundSpeedFactor, sneakEdgeBackOff);
     }
 
     public MotionParameters withVelocityZeroThreshold(double t) {
         return new MotionParameters(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed,
                 groundSpeedFactor, airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, stepHeight,
-                velocityMultiplier, t, inputScale, jumpCooldownTicks);
+                velocityMultiplier, t, inputScale, jumpCooldownTicks,
+                sprintGroundSpeedFactor, sneakGroundSpeedFactor, sneakEdgeBackOff);
+    }
+
+    /** Ground speed multiplier while sprinting (vanilla reference 1.3; 1.0 disables). */
+    public MotionParameters withSprintGroundSpeedFactor(double f) {
+        return new MotionParameters(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed,
+                groundSpeedFactor, airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, stepHeight,
+                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks,
+                f, sneakGroundSpeedFactor, sneakEdgeBackOff);
+    }
+
+    /** Ground speed multiplier while sneaking (vanilla reference 0.3; 1.0 disables). */
+    public MotionParameters withSneakGroundSpeedFactor(double f) {
+        return new MotionParameters(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed,
+                groundSpeedFactor, airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, stepHeight,
+                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks,
+                sprintGroundSpeedFactor, f, sneakEdgeBackOff);
+    }
+
+    /** Sneak edge-protection back-off step in blocks (vanilla reference 0.05; 0 disables). */
+    public MotionParameters withSneakEdgeBackOff(double step) {
+        return new MotionParameters(gravity, verticalDrag, horizontalDrag, groundSlipperiness, groundSpeed,
+                groundSpeedFactor, airSpeed, sprintAirSpeed, jumpVelocity, sprintJumpBoost, stepHeight,
+                velocityMultiplier, velocityZeroThreshold, inputScale, jumpCooldownTicks,
+                sprintGroundSpeedFactor, sneakGroundSpeedFactor, step);
     }
 
     /** Friction factor applied by the game after the move: on ground slipperiness*horizontalDrag. */

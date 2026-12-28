@@ -55,6 +55,7 @@ class Phase25RuntimeDynamicGateTest {
         final World w;
         final AtomicBoolean risk = new AtomicBoolean(false);
         final AtomicLong dynRev = new AtomicLong(DynamicRevision.current());
+        boolean revisionSupported = true;
         Ports(World w) { this.w = w; }
         @Override public RecoverySession.SnapshotSession startSnapshot(int a, int b, int c, int d, int e, int f) {
             Snap s = new Snap(w, a, b, c, d, e, f);
@@ -81,7 +82,9 @@ class Phase25RuntimeDynamicGateTest {
         @Override public RegionVersion liveVersionForChunks(java.util.Set<ChunkKey> chunks) {
             return RegionVersion.captureForChunks(w, "world-A", "overworld", chunks);
         }
-        @Override public Long currentDynamicRevision() { return dynRev.get(); }
+        @Override public Long currentDynamicRevision() {
+            return revisionSupported ? dynRev.get() : null;
+        }
         @Override public boolean dynamicRiskInEnvelope(long nowTick, List<AABB> remaining) { return risk.get(); }
     }
 
@@ -152,5 +155,21 @@ class Phase25RuntimeDynamicGateTest {
         var out = s.tick(50, grounded(0.55, 0.12), ports);
         assertEquals(gen, s.generation(), "no risk must not bump generation");
         assertEquals(RecoveryState.BRAKING, s.state(), out.detail());
+    }
+
+    @Test void dynamicRiskStillInvalidatesWhenRevisionUnsupported() {
+        // PHASE-44 red test: Ports.dynamicRiskInEnvelope is an independent safety callback.
+        // currentDynamicRevision() == null only means stale-revision tracking is unsupported;
+        // it must not skip the risk callback entirely when the adapter reports an entity in the
+        // remaining recovery envelope.
+        World w = new World(); Ports ports = new Ports(w);
+        RecoverySession s = enterBraking(w, ports);
+        long gen = s.generation();
+        ports.revisionSupported = false;
+        ports.risk.set(true);
+        var out = s.tick(50, grounded(0.55, 0.12), ports);
+        assertTrue(out.releaseInput(), "dynamic risk must release old trajectory input");
+        assertTrue(s.generation() > gen, "generation must bump on dynamic risk");
+        assertEquals(RecoveryState.INVALIDATED, s.state(), out.detail());
     }
 }

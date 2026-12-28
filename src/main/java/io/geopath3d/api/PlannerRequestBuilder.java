@@ -17,6 +17,7 @@ public final class PlannerRequestBuilder {
     private SearchBudget budget = SearchBudget.unlimited();
     private CancellationToken cancellation = new CancellationToken();
     private boolean useOctile = true;
+    private MovementMode mode = MovementMode.WALK;
 
     PlannerRequestBuilder(ContactPolicy policy) { this.policy = policy; }
 
@@ -29,12 +30,22 @@ public final class PlannerRequestBuilder {
     public PlannerRequestBuilder budget(SearchBudget b) { this.budget = b; return this; }
     public PlannerRequestBuilder cancellation(CancellationToken c) { this.cancellation = c; return this; }
     public PlannerRequestBuilder useOctile(boolean v) { this.useOctile = v; return this; }
+    /**
+     * PHASE-41: movement mode for the planned actions (WALK default, SPRINT, SNEAK). Unsupported
+     * modes or a non-WALK mode without a profile with motion parameters are rejected at build().
+     */
+    public PlannerRequestBuilder mode(MovementMode m) {
+        if (m == null) throw new IllegalArgumentException("movement mode required");
+        this.mode = m;
+        return this;
+    }
 
     public PlannerRequest build() {
         if (grid == null && snapshot != null) {
             io.geopath3d.geometry.AABB wb = snapshot.worldBounds();
             grid = GridSpec.uniform(new Vector3(0, 0, 0), 0.5, wb);
         }
-        return new PlannerRequest(start, goal, profile, snapshot, grid, algorithm, budget, cancellation, policy, useOctile);
+        return new PlannerRequest(start, goal, profile, snapshot, grid, algorithm, budget, cancellation, policy,
+                useOctile, mode);
     }
 }

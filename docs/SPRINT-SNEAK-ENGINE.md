@@ -87,3 +87,23 @@
 - 0.4.1（tag `v0.4.1`，commit 见下）新增上述全部引擎侧 API（均为向后兼容新增/兼容构造），协议
   1.0 不变；`Capabilities` 未变。发布后 mc-ai 可先升级 pin 并在 Bridge 侧开发，探针通过后再把
   SPRINT/SNEAK 加入能力表。
+
+## 8. 0.4.3：facade 请求入口支持 movement mode
+
+0.4.1 的 SPRINT/SNEAK 动作只能通过低层 `ActionGenerator`/`ActionMotionChecker` 使用；本轮把模式
+接到公开 facade：
+
+- `PlannerRequestBuilder.mode(MovementMode)`（默认 `WALK`）与 `PlannerRequest.mode()`；
+  `withGoal(...)` 保留 mode。
+- 校验（构造请求时抛 `IllegalArgumentException`）：mode 为 null；既非 WALK/SPRINT/SNEAK；非 WALK
+  但 profile 没有 motion 参数。`ActionMotionChecker` 按 mode 生成动作，因此 facade `plan()`
+  返回的路径段动作带 `params.mode=SPRINT/SNEAK`，`planOutput` 同路径同样生效；WALK 默认行为与
+  输出逐位不变。
+- `MinecraftPlayerProfiles.fromStateForMode(state, motion, env, requireEnv, MovementMode.SNEAK)`
+  给潜行 1.5 高碰撞箱（与上一节一致）。
+- 测试 `PlannerRequestModeTest`（3 项）：facade 规划 WALK/SPRINT/SNEAK —— sprint 路径 tick 少于
+  walk、sneak 多于 walk、SPRINT/SNEAK 动作 params.mode 正确且 WALK 不含 mode；`planOutput(request)`
+  与 `planOutput(request, WorldPosition, ctx, ...)` 均保留模式；SWIM/null/无 motion profile 抛 IAE；
+  低天花板下站立 profile 即使 mode=SNEAK 也不能通过、潜行 profile（1.5 高）通过。
+- 全量 **717/717** 测试；旧构建对拍动作 1316 行 + WAIT 206 行仍完全一致。
+- 版本 0.4.3（协议 1.0 不变，`Capabilities` 仍不声明 SPRINT/SNEAK，等真实客户端探针）。

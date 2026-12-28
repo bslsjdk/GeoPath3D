@@ -26,25 +26,42 @@ public final class PlannerRequest {
     private final CancellationToken cancellation;
     private final ContactPolicy policy;
     private final boolean useOctile;
+    private final MovementMode mode;
     private final PathValidator validator;
     private final io.geopath3d.validation.MotionChecker checker;
 
     PlannerRequest(Vector3 start, Vector3 goal, MovementProfile profile, EnvironmentSnapshot snapshot,
                    GridSpec grid, SearchAlgorithm algorithm, SearchBudget budget, CancellationToken cancellation,
                    ContactPolicy policy, boolean useOctile) {
+        this(start, goal, profile, snapshot, grid, algorithm, budget, cancellation, policy, useOctile,
+                MovementMode.WALK);
+    }
+
+    PlannerRequest(Vector3 start, Vector3 goal, MovementProfile profile, EnvironmentSnapshot snapshot,
+                   GridSpec grid, SearchAlgorithm algorithm, SearchBudget budget, CancellationToken cancellation,
+                   ContactPolicy policy, boolean useOctile, MovementMode mode) {
         if (start == null || goal == null || profile == null || snapshot == null || grid == null
-                || algorithm == null || budget == null || cancellation == null || policy == null) {
+                || algorithm == null || budget == null || cancellation == null || policy == null
+                || mode == null) {
             throw new IllegalArgumentException("all request fields required");
         }
+        if (mode != MovementMode.WALK && mode != MovementMode.SPRINT && mode != MovementMode.SNEAK)
+            throw new IllegalArgumentException("unsupported request movement mode: " + mode
+                    + " (facade planning supports WALK/SPRINT/SNEAK)");
+        if (mode != MovementMode.WALK && profile.motion() == null)
+            throw new IllegalArgumentException("movement mode " + mode
+                    + " requires a profile with motion parameters");
         this.start = start; this.goal = goal; this.profile = profile; this.snapshot = snapshot;
         this.grid = grid; this.algorithm = algorithm; this.budget = budget;
         this.cancellation = cancellation; this.policy = policy; this.useOctile = useOctile;
+        this.mode = mode;
         CollisionWorld world = new CollisionWorld(snapshot);
         // PHASE-21: a profile with per-tick motion parameters uses the unified action model for
         // edge checks (WALK/STEP_UP/STEP_DOWN/JUMP/FALL); earlier profiles keep the straight-line
-        // checker unchanged.
+        // checker unchanged. PHASE-41: the request movement mode selects the action generator
+        // mode (WALK/SPRINT/SNEAK); WALK is the default and keeps earlier behaviour.
         this.checker = profile.motion() != null
-                ? new io.geopath3d.action.ActionMotionChecker(world, profile)
+                ? new io.geopath3d.action.ActionMotionChecker(world, profile, true, mode)
                 : new ProfileMotionChecker(world, new ContinuousCollisionDetector(), profile, policy, 0);
         this.validator = new PathValidator(world, new ContinuousCollisionDetector(), policy);
     }
@@ -55,7 +72,7 @@ public final class PlannerRequest {
     /** Returns a copy of this request with a different goal (same profile/snapshot/grid/budget). */
     public PlannerRequest withGoal(Vector3 newGoal) {
         if (newGoal == null) throw new IllegalArgumentException("newGoal required");
-        return new PlannerRequest(start, newGoal, profile, snapshot, grid, algorithm, budget, cancellation, policy, useOctile);
+        return new PlannerRequest(start, newGoal, profile, snapshot, grid, algorithm, budget, cancellation, policy, useOctile, mode);
     }
     public MovementProfile profile() { return profile; }
     public EnvironmentSnapshot snapshot() { return snapshot; }
@@ -64,6 +81,8 @@ public final class PlannerRequest {
     public SearchBudget budget() { return budget; }
     public CancellationToken cancellation() { return cancellation; }
     public boolean useOctile() { return useOctile; }
+    /** PHASE-41: movement mode used to generate action edges (WALK/SPRINT/SNEAK; default WALK). */
+    public MovementMode mode() { return mode; }
     public PathValidator validator() { return validator; }
     public io.geopath3d.validation.MotionChecker checker() { return checker; }
 

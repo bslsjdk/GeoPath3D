@@ -13,6 +13,8 @@ PlannerRequest req = api.request()
     .grid(GridSpec.uniform(Vector3.ZERO, 0.5, snapshot.worldBounds()))
     .algorithm(SearchAlgorithm.ASTAR)
     .budget(SearchBudget.unlimited())
+    // optional PHASE-41: MovementMode.WALK (default) / SPRINT / SNEAK
+    .mode(MovementMode.WALK)
     .build();
 
 PathResult result = api.plan(req);

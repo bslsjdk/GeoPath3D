@@ -209,3 +209,11 @@ boolean isTimeInvariant(double t0, double t1)
   - 同 commit `6efbf96` bootstrap 六条 workflow 全绿：build `52299691938`、api-compat
     `52299691958`、external-consumer `52299691895`、benchmark-stage8 `52299691828`、benchmark
     `52299691939`、benchmark-phase2 `52299691827`。
+
+### 0.4.6 之后（bootstrap post-release，PHASE-45）
+
+- commit `abb34d6`（红测 `f6a5757`）在 `v0.4.6` 发布 tag 之后修复三处边界，**不在 v0.4.6 资产内**：
+  `EntityObservation` 构造拒绝负/无限 `errorRatePerTick`；`PathVersionGate` 对未被变更记录覆盖的
+  变化 path chunk 保守 STALE；`RecoverySession` 非计划 Output 携带当前 generation/requestId。
+  公开 API 签名与 `public-api-v0.4.6.txt` 快照仍完全相同，协议 1.0，`Capabilities` 不变；
+  725/725 测试；详见 `docs/PHASE45-BOUNDARY-HARDENING.md`。

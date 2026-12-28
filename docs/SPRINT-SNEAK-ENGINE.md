@@ -70,7 +70,7 @@
 
 ## 5. 能力声明（诚实标注）
 
-**本次不改 `Capabilities`**：`supportedMovementModes` 仍不含 SPRINT/SNEAK——真实客户端探针
+**（0.4.1 当时）本次不改 `Capabilities`**：`supportedMovementModes` 仍不含 SPRINT/SNEAK——真实客户端探针
 （把实际疾跑/潜行轨迹与引擎模拟逐 tick 对比、确认 1.3/0.3/0.05/1.5 等常数与边缘退让行为）尚未
 进行。等 mc-ai Bridge 增加输入/状态字段并跑通真实客户端探针后，再在下一个版本把它们加入
 `Capabilities`（属于能力表变更，需双方确认）。
@@ -143,3 +143,24 @@
 - 上述 PHASE-45/46 修复已随 **v0.4.7** 发布（tag `v0.4.7` → commit `7f3d51b`，release run
   `52306883270`，`geopath3d-0.4.7.jar` SHA-256 `54266cf4…f22499`，392 classes，协议 1.0）；
   `api-compat/public-api-v0.4.7.txt` 与 v0.4.6 逐行一致。
+
+## 10. 0.5.0：能力表开启（2026-12-28）
+
+- 真实客户端证据（mc-ai PR #125 merge `cd96dda` / head `1064cb6` / 探针 `6ea173a`，run
+  `52340232591` job `161882076938`，artifact `18067843578`）：
+  - 逐 tick 稳态（30 预热 + 40 采样，tick 连续、输入回显恒定）：WALK 0.21586、SPRINT 0.28062
+    （1.3000×）、SNEAK 0.06476（0.3000×）、SNEAK+SPRINT 0.06476 且 `sprinting=false`；
+    SNEAK bbox height=1.500、eyeHeight=1.270；
+  - 跳跃 boost：SPRINT 0.2000，WALK/SNEAK/SNEAK+SPRINT 0；边缘保护 8 方向（overhang ≤0.2944、
+    全程 onGround、lastStep=0）、WALK/SPRINT 掉落、`sneakEdgeBackOff=0` 模拟掉落；
+    1.50 净空 SNEAK 通过/站立+疾跑被挡、1.375 净空 SNEAK 被挡（精确 1.49 由引擎单测覆盖）；
+  - 逐 tick 重放：WALK/SPRINT/SNEAK 均 VALID，位置误差 ≤1.4e-8、速度误差 ≤2e-8（容差 1e-6），
+    tamper/BOGUS mode INVALID；
+  - 输出/清零：NORMAL/PAUSE/FAIL 均 `cleared=true`；能力门禁：adapter 在 0.4.7（未开表）下
+    拒绝 undeclared SPRINT/SNEAK，`SWIM`/`CLIMB` 被 `ActionMotionChecker` 拒绝。
+- GeoPath3D 复核报告：`docs/0.5.0-REVIEW-R2-2026-12-28.md`（2.1–2.9 通过，2.10 按管理员判定
+  不阻塞）；双方确认记录已写入契约 §18。
+- 0.5.0 变更：`GeoPath3D.CAPABILITIES.supportedMovementModes` 加入 `MovementMode.SPRINT`、
+  `MovementMode.SNEAK`；`motionModel` 文案更新（`...WAIT/SPRINT/SNEAK); SWIM/CLIMB unsupported`）；
+  协议保持 1.0；公开 API 签名与 v0.4.7 完全相同；测试 733/733。发布制品与 CI 证据见
+  `docs/COMPATIBILITY-0.4.1-TO-0.4.5.md` §9。

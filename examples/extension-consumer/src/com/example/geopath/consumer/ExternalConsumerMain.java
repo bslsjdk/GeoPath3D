@@ -181,7 +181,10 @@ public final class ExternalConsumerMain {
         Capabilities baseCaps = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING).capabilities();
         check("plain engine does not advertise the extension plan kind",
                 !baseCaps.supportedPlanKinds().contains(PLAN_KIND));
-        check("plain engine does not advertise SNEAK", !baseCaps.supportsMovementMode(MovementMode.SNEAK));
+        check("plain engine advertises SNEAK since 0.5.0", baseCaps.supportsMovementMode(MovementMode.SNEAK));
+        check("plain engine keeps SWIM/CLIMB unsupported",
+                !baseCaps.supportsMovementMode(MovementMode.SWIM)
+                        && !baseCaps.supportsMovementMode(MovementMode.CLIMB));
 
         // --- goal resolution through the extension ---
         GoalResolution resolution = api.resolveGoal(spec, ctx);

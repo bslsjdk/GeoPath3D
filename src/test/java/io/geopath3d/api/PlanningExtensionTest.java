@@ -123,21 +123,22 @@ class PlanningExtensionTest {
     @Test
     void extensionCapabilitiesAreMergedIntoReport() {
         GeoPath3D plain = new GeoPath3D();
-        assertFalse(plain.capabilities().supportsMovementMode(MovementMode.SNEAK));
+        assertTrue(plain.capabilities().supportsMovementMode(MovementMode.SNEAK), "0.5.0 base supports SNEAK");
+        assertFalse(plain.capabilities().supportsMovementMode(MovementMode.CLIMB), "CLIMB stays unsupported");
         assertFalse(plain.capabilities().supportedPlanKinds().contains("PLUGIN_REGION_PICK"));
         assertTrue(plain.extensions().isEmpty());
 
         PickFeetExtension ext = new PickFeetExtension(new Vector3(2.5, 0, 0.5),
-                Set.of(GoalType.REGION), Set.of(MovementMode.SNEAK), Set.of("PLUGIN_REGION_PICK"));
+                Set.of(GoalType.REGION), Set.of(MovementMode.CLIMB), Set.of("PLUGIN_REGION_PICK"));
         GeoPath3D api = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING, List.of(ext));
         Capabilities caps = api.capabilities();
         assertEquals("1.0", caps.protocolVersion());
-        assertTrue(caps.supportsMovementMode(MovementMode.SNEAK), "extension-declared movement mode");
+        assertTrue(caps.supportsMovementMode(MovementMode.CLIMB), "extension-declared movement mode");
         assertTrue(caps.supportedPlanKinds().contains("PLUGIN_REGION_PICK"), "extension plan kind");
         assertTrue(caps.supportedPlanKinds().contains("PATH"), "builtin plan kinds preserved");
         assertTrue(caps.motionModel().contains("extension test.pick-feet:1"), caps.motionModel());
         assertEquals(plain.capabilities().limits(), caps.limits());
-        assertFalse(plain.capabilities().supportsMovementMode(MovementMode.SNEAK),
+        assertFalse(plain.capabilities().supportsMovementMode(MovementMode.CLIMB),
                 "a plain engine must not be affected by another instance's extensions");
     }
 

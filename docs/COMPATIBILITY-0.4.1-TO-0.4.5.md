@@ -1,7 +1,7 @@
 # GeoPath3D 0.4.1 → 0.4.5 公开 API / 语义 / 门禁兼容性摘要（给 mc-ai）
 
 日期：2026-12-28 · 对应仓库 `bslsjdk/GeoPath3D`（`bootstrap`）· 基线 **v0.4.1**（mc-ai 当前 pin）
-· 目标 **v0.4.5 / v0.4.6 / v0.4.7**（0.4.6/0.4.7 相对 0.4.5 无公开 API/协议变化，见 §7/§8）· 协议版本始终 **1.0**
+· 目标 **v0.4.5 / v0.4.6 / v0.4.7 / v0.5.0**（0.4.6/0.4.7 无公开 API 变化；0.5.0 仅能力值变化，见 §7/§8/§9）· 协议版本始终 **1.0**
 
 本文基于真实代码与发布制品核对，不是凭记忆整理：
 
@@ -245,3 +245,24 @@ boolean isTimeInvariant(double t0, double t1)
   - 同 commit `7f3d51b` bootstrap 六条 workflow 全绿：build `52306873626`、api-compat
     `52306873546`、external-consumer `52306873543`、benchmark-stage8 `52306873520`、benchmark
     `52306873623`、benchmark-phase2 `52306873618`。
+
+## 9. v0.5.0 增量（相对 v0.4.7）：SPRINT/SNEAK 能力表开启
+
+- **公开 API 签名**：与 v0.4.7（以及 v0.4.6/v0.4.5）完全相同
+  （`api-compat/public-api-v0.5.0.txt` 逐行一致）；协议仍 **1.0**，`PlanOutput`/门禁字段/schema 无变化。
+- **唯一行为变化**：`GeoPath3D.CAPABILITIES.supportedMovementModes` 加入 `MovementMode.SPRINT`、
+  `MovementMode.SNEAK`（`SWIM`/`CLIMB` 仍缺席）；`motionModel` 文案由
+  `...WAIT); SPRINT/SNEAK/SWIM/CLIMB unsupported` 改为
+  `...WAIT/SPRINT/SNEAK); SWIM/CLIMB unsupported`。`ProgramCompiler` 现在接受
+  `ProgramNode.Move(SPRINT|SNEAK)`（仍拒绝 SWIM/CLIMB）；扩展合并逻辑不变（可继续声明
+  WALK/SPRINT/SNEAK 之外的模式如 CLIMB 测试合并，或声明 SPRINT/SNEAK 与基础重合）。
+- **开表依据**：mc-ai PR #125 merge `cd96dda` / head `1064cb6` / 探针 run `52340232591` job
+  `161882076938`（artifact `18067843578`）真实客户端证据 2.1–2.9 全过、2.10 按管理员判定
+  不阻塞；GeoPath3D 第二轮复核 `docs/0.5.0-REVIEW-R2-2026-12-28.md` 通过；双方确认记录写入
+  `docs/INTEGRATION_CONTRACT.md` §18。
+- **测试**：733/733（`CapabilitiesPlanOutputTest` 改为断言 SPRINT/SNEAK 已声明、SWIM/CLIMB 仍未
+  声明、`motionModel` 0.5.0 文案；`PlanningExtensionTest` 用 CLIMB 验证扩展合并；`ProgramCompilerTest`/
+  `Stage6ProgramInteractionChainTest` 改为 SPRINT/SNEAK 编译通过、SWIM/CLIMB 被拒绝）；
+  `examples/extension-consumer` 断言同步（plain engine 0.5.0 声明 SNEAK，仍不声明 SWIM/CLIMB）。
+- **制品**：tag `v0.5.0`（版本号/release workflow 制品名同步 0.5.0），发布后资产、manifest 与
+  CI run 证据记录于本节/§1 与交接文件。

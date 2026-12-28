@@ -193,8 +193,16 @@ class Stage6ProgramInteractionChainTest {
         ProgramCompiler.CompileResult sprint = ProgramCompiler.compile(
                 new ProgramNode.Move(MovementMode.SPRINT, moveGoal), Map.of(),
                 api.capabilities(), api.capabilities().limits());
-        assertFalse(sprint.ok(), "SPRINT is unsupported and must be rejected");
-        assertTrue(sprint.errors().stream().anyMatch(e -> e.contains("SPRINT")), sprint.errors().toString());
+        assertTrue(sprint.ok(), "0.5.0 declares SPRINT: " + sprint.errors());
+        ProgramCompiler.CompileResult sneak = ProgramCompiler.compile(
+                new ProgramNode.Move(MovementMode.SNEAK, moveGoal), Map.of(),
+                api.capabilities(), api.capabilities().limits());
+        assertTrue(sneak.ok(), "0.5.0 declares SNEAK: " + sneak.errors());
+        ProgramCompiler.CompileResult swim = ProgramCompiler.compile(
+                new ProgramNode.Move(MovementMode.SWIM, moveGoal), Map.of(),
+                api.capabilities(), api.capabilities().limits());
+        assertFalse(swim.ok(), "SWIM is unsupported and must be rejected");
+        assertTrue(swim.errors().stream().anyMatch(e -> e.contains("SWIM")), swim.errors().toString());
 
         ProgramCompiler.CompileResult unknown = ProgramCompiler.compile(
                 new ProgramNode.Task("missing", Map.of()), Map.of(),

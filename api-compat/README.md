@@ -10,10 +10,11 @@ descriptor，由 JDK `javap -protected -s` 生成），用于拦截破坏性公�
 | `public-api-v0.4.1.txt` | 发布 jar `geopath3d-0.4.1.jar`（789495 B，SHA-256 `c2bb02ece0bcfeaeec9f991bad0064345571f559dd12b8f0397e87720777d7e7`） | **兼容性基线**（mc-ai 当前 pin 的版本），只应更新以显式放弃旧兼容性 |
 | `public-api-v0.4.5.txt` | 发布 jar `geopath3d-0.4.5.jar`（792503 B，SHA-256 `8188bed237e49754984689ece8d0a801997a76f43a52e3da224a21e03e4e2d64`） | 0.4.5 发布快照（历史） |
 | `public-api-v0.4.6.txt` | 发布 jar `geopath3d-0.4.6.jar`（792502 B，SHA-256 `7389547133dbfac666374273e37198059cf8e07550fdd5c15c3e9f41a8bd87e3`；与 v0.4.5 公开 API 逐行一致） | 0.4.6 发布快照（历史） |
-| `public-api-v0.4.7.txt` | 发布 jar `geopath3d-0.4.7.jar`（793049 B，SHA-256 `54266cf489b0a6f93445b3394f821e3fbaf5bd74e51efc83ae0800a185f22499`；与 v0.4.6 公开 API 逐行一致） | **当前公开 API 快照** |
+| `public-api-v0.4.7.txt` | 发布 jar `geopath3d-0.4.7.jar`（793049 B，SHA-256 `54266cf489b0a6f93445b3394f821e3fbaf5bd74e51efc83ae0800a185f22499`；与 v0.4.6 公开 API 逐行一致） | 0.4.7 发布快照（历史） |
+| `public-api-v0.5.0.txt` | 当前源码/发布快照（与 v0.4.7 公开 API 逐行一致；0.5.0 只开 SPRINT/SNEAK 能力值） | **当前公开 API 快照** |
 
 两版 jars 均为 392 class files（其中 public/protected 类型 341 个），协议版本均为 1.0。
-从 v0.4.1 到 v0.4.5（以及 0.4.6/0.4.7）公开签名只新增 9 个方法，无类/字段新增、无签名删除或修改：
+从 v0.4.1 到 v0.4.5（以及 0.4.6/0.4.7/0.5.0）公开签名只新增 9 个方法，无类/字段新增、无签名删除或修改：
 
 ```
 GeoPath3D.planOutput(String, PlannerRequest, long)
@@ -40,15 +41,15 @@ python3 tools/check_api_compat.py extract --classes build/classes/java/main --ou
 python3 tools/check_api_compat.py check \
   --baseline api-compat/public-api-v0.4.1.txt \
   --current /tmp/current.txt \
-  --snapshot api-compat/public-api-v0.4.7.txt
+  --snapshot api-compat/public-api-v0.5.0.txt
 
 # 人工查看基线到当前的新增/变化
 python3 tools/check_api_compat.py diff \
-  --from api-compat/public-api-v0.4.1.txt --to api-compat/public-api-v0.4.7.txt
+  --from api-compat/public-api-v0.4.1.txt --to api-compat/public-api-v0.5.0.txt
 ```
 
 CI 工作流：`.github/workflows/api-compat.yml`（push / PR / 手动触发）。步骤：自测检查器 → 用
-javac 编译 `src/main/java` → 提取当前签名 → 对照 v0.4.1 基线检查破坏性变更 + 对照 v0.4.7
+javac 编译 `src/main/java` → 提取当前签名 → 对照 v0.4.1 基线检查破坏性变更 + 对照 v0.5.0
 快照检查未记录漂移；报告作为 artifact `api-compat-report` 上传。
 
 ## 拦截规则
@@ -63,7 +64,7 @@ javac 编译 `src/main/java` → 提取当前签名 → 对照 v0.4.1 基线检�
 - 方法 static 修饰变化、非 final 变 final、非 abstract 变 abstract、varargs 丢失；
 - 向已存在的 public interface 新增 abstract 方法（新增 **default** 方法兼容）。
 
-快照规则：当前公开签名必须与 `public-api-v0.4.7.txt` 逐行一致。任何有意的新增公开 API 必须
+快照规则：当前公开签名必须与 `public-api-v0.5.0.txt` 逐行一致。任何有意的新增公开 API 必须
 同时把新签名写入新版本快照文件并更新 CI 引用，避免意外暴露公开面。
 
 ## 范围与限制

@@ -56,13 +56,19 @@ class ProgramCompilerTest {
 
     @Test
     void refusesUnsupportedMovementModeAndGoalType() {
-        ProgramCompiler.CompileResult sprint = compile(move(MovementMode.SPRINT), Map.of());
-        assertFalse(sprint.ok());
-        assertTrue(sprint.errors().stream().anyMatch(e -> e.contains("unsupported movement mode: SPRINT")));
+        ProgramCompiler.CompileResult swim = compile(move(MovementMode.SWIM), Map.of());
+        assertFalse(swim.ok());
+        assertTrue(swim.errors().stream().anyMatch(e -> e.contains("unsupported movement mode: SWIM")));
 
+        ProgramCompiler.CompileResult climb = compile(move(MovementMode.CLIMB), Map.of());
+        assertFalse(climb.ok());
+        assertTrue(climb.errors().stream().anyMatch(e -> e.contains("unsupported movement mode: CLIMB")));
+
+        // 0.5.0: SPRINT/SNEAK are declared by default capabilities and compile successfully.
+        ProgramCompiler.CompileResult sprint = compile(move(MovementMode.SPRINT), Map.of());
+        assertTrue(sprint.ok(), "SPRINT must compile in 0.5.0: " + sprint.errors());
         ProgramCompiler.CompileResult sneak = compile(move(MovementMode.SNEAK), Map.of());
-        assertFalse(sneak.ok());
-        assertTrue(sneak.errors().stream().anyMatch(e -> e.contains("unsupported movement mode: SNEAK")));
+        assertTrue(sneak.ok(), "SNEAK must compile in 0.5.0: " + sneak.errors());
 
         Capabilities narrow = new Capabilities(CAPS.protocolVersion(), Set.of(GoalType.WORLD_POSITION),
                 EnumSet.of(MovementMode.WALK), CAPS.supportedActions(), CAPS.supportedPlanKinds(), LIMITS,

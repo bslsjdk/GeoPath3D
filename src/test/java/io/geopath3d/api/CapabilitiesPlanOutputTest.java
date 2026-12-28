@@ -112,8 +112,8 @@ class CapabilitiesPlanOutputTest {
         assertTrue(caps.supportsMovementMode(MovementMode.WAIT));
         assertTrue(caps.supportsMovementMode(MovementMode.STOP));
         assertTrue(caps.supportsMovementMode(MovementMode.LOOK_AT));
-        assertFalse(caps.supportsMovementMode(MovementMode.SPRINT));
-        assertFalse(caps.supportsMovementMode(MovementMode.SNEAK));
+        assertTrue(caps.supportsMovementMode(MovementMode.SPRINT));
+        assertTrue(caps.supportsMovementMode(MovementMode.SNEAK));
         assertFalse(caps.supportsMovementMode(MovementMode.SWIM));
         assertFalse(caps.supportsMovementMode(MovementMode.CLIMB));
         assertFalse(caps.supportsMovementMode(null));
@@ -126,6 +126,10 @@ class CapabilitiesPlanOutputTest {
         assertTrue(caps.limits().defaultInteractionReach() > 0);
         assertThrows(UnsupportedOperationException.class, () -> caps.supportedGoalTypes().clear());
         assertNotNull(caps.motionModel());
+        assertTrue(caps.motionModel().contains("SPRINT/SNEAK"), "0.5.0 capability text: " + caps.motionModel());
+        assertTrue(caps.motionModel().contains("SWIM/CLIMB unsupported"), caps.motionModel());
+        assertFalse(caps.motionModel().contains("SPRINT/SNEAK/SWIM/CLIMB unsupported"),
+                "stale pre-0.5.0 capability text: " + caps.motionModel());
         assertNotNull(caps.dynamicEntityModel());
         assertFalse(caps.worldStateRequirements().isEmpty());
         assertTrue(caps.supportedPlanKinds().contains("PROGRAM_COMPILE"));

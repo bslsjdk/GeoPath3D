@@ -174,5 +174,12 @@ boolean isTimeInvariant(double t0, double t1)
     `RecoverySession` 曾把 `dynamicRiskInEnvelope` 检查放在 `currentDynamicRevision() != null`
     分支内，适配器不支持 revision 跟踪时会跳过动态风险回调。修复为 revision 检查（支持时）
     与风险回调始终都检查（风险时立即 releaseInput + generation bump + INVALIDATED）。
+- commit 链：红测 `2618453`（新增测试，未修代码时本地失败：UNKNOWN 保守包络 maxX=20.3 < 30.3；
+  generation 未 bump）→ 修复 `92266f9` → 门禁/文档/CI `3242171`。push 到 `bootstrap` 后
+  `3242171` 六条 workflow 全绿：build `52297988192`（test job `161737601914`）、api-compat
+  `52297988171`（job `161737481737`：341 classes / 243 fields / 3085→3094 methods，9 项新增、
+  0 破坏性、快照完全一致）、external-consumer `52297988381`、benchmark `52297988241`、
+  benchmark-phase2 `52297988150`、benchmark-stage8 `52297988181`（空障碍 77.10 MB/5、
+  1 障碍 77.40 MB/5、长稳 196.75 MB、retained heap 10.1–10.5 MB）。
 - 详细 API 差异与 CI 说明见 `api-compat/README.md`；重跑：
   `python3 tools/check_api_compat.py check --baseline api-compat/public-api-v0.4.1.txt --current <current.txt> --snapshot api-compat/public-api-v0.4.5.txt`。

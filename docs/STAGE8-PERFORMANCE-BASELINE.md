@@ -333,3 +333,39 @@ Step 4 后空障碍 19.55 MB/次、1 障碍 89.78 MB/次。继续看剩余分配
 相对最初基线（`eb4cd61`/run `52121435483`，928.2 / 6621.2 / 2561.4 MB）：空障碍 **-91.3%**、
 1 障碍 **-94.5%**、长稳 **-92.0%**。剩余分配为输出轨迹/搜索节点/checker `MoveCheck` 与 WAIT
 动作对象本身，临时对象已基本归零。
+
+## 13. Step 6（0.4.2）：扩展 API 外部可用性与性能回归
+
+本轮目标不是优化而是验证：新增 `PlanningExtension.plan(planKind, request)` 钩子与
+`GeoPath3D.planOutput(planKind, ...)` 入口（仅扩展路径），以及外部消费者示例/CI。核心规划热路径
+未改动，性能用于确认没有回归。
+
+**验证范围**：提交 `d19a6aa`（功能 + 示例 + 文档）、`b3bedff`（修复误截断的 build.gradle /
+release.yml）。CI（`b3bedff`）：
+- `external-consumer` run **`52280647283`** success：`./gradlew jar` 后仅把发布 jar 放到 classpath，
+  用公开 API 编译并运行 `examples/extension-consumer`（26 项检查通过；导入白名单检查；`jdeps -s`
+  仅 java.base/java.management/jdk.management，无 Minecraft/Fabric/模组加载器依赖）。
+- `build` run `52280647146` success（含 714/714 测试，新增 `PlanningExtensionPlanKindTest` 5 项 +
+  null ctx 回归）；`benchmark` `52280647284`、`benchmark-phase2` `52280647123` success。
+- `benchmark-stage8` run **`52280647140`** success（CPU EPYC 7763，-Xmx1g，reps=5 rounds=12）。
+
+**云端 Stage8 基准（分配是 `ThreadMXBean` 字节口径；RSS 不在本基准内，客户端 RSS 见 §10，不混报）**：
+
+| 指标（reps=5 合计） | step 5 `e070317` | 0.4.1 `66c7d6f` | 0.4.2 `b3bedff` | 结论 |
+|---|---|---|---|---|
+| 动态规划空障碍 分配 | 80.95 MB（16.19/次） | 80.32 MB（16.06/次） | 80.48 MB（16.10/次） | 持平（噪声内） |
+| 动态规划 1 障碍 分配 | 362.77 MB（72.55/次） | 358.68 MB（71.74/次） | 356.23 MB（71.25/次） | 持平/略降 |
+| 长稳 12 轮 分配 | 206.15 MB | 206.61 MB | 207.06 MB | 持平 |
+| retained heap（12 轮） | 10.5–11.0 MB | 10.5–10.9 MB | 10.5–10.9 MB（线程 6） | 无泄漏/无增长 |
+| 快照 / 静态 / controller 分配 | 8.41 / 0.79 / 0.13 MB | 8.41 / 0.79 / 0.13 MB | 8.41 / 0.79 / 0.13 MB | 持平 |
+| 静态规划 P50 | 1.195 ms | 2.891 ms* | 1.914 ms | CPU 型号不同，时钟用同机对比 |
+
+\* 0.4.1 那轮为 Xeon 6975P-C，与 step 5 同机；0.4.2 为 EPYC 7763，时钟不可跨 CPU 直接比较，
+分配/保留堆口径与 CPU 无关（分配字节近乎恒定）。
+
+本地手机同机（aarch64，-Xmx512m，reps=5 rounds=12）：空障碍 78.85 MB/5（15.77/次）vs step 5
+76.85/5（15.37/次，轮间噪声约 ±3%）；1 障碍 359.89 MB/5（71.98/次）vs 355.18/5（71.04/次）；
+长稳 12 轮 207.12 MB；retained heap 10.4 MB 稳定，线程 6。
+
+结论：扩展 API 变更不影响核心规划分配、缓存与长稳；`retained heap` 与 `allocation` 分开记录，
+RSS 仍由 mc-ai 客户端侧单独测量。

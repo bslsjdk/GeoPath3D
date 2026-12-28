@@ -80,3 +80,17 @@ GoalResolution r = api.resolveGoal(spec, ctx); // 走扩展 -> 内置解析器
 - 测试 704/704（新增 `PlanningExtensionTest` 5 项）；云基准 run `52269836499`（CPU Xeon 6975P-C）
   与 step 5 持平：空障碍 80.32 MB/5 次（16.06/次）、1 障碍 358.68 MB/5 次（71.74/次）、长稳 12 轮
   206.61 MB、retained heap 10.5–10.9 MB 无泄漏——facade/扩展新增未引入性能回退。
+
+## 6. 0.4.2 外部可用性补全
+
+- 新增 `PlanningExtension.plan(String planKind, PlannerRequest request)` 自定义计划钩子与 facade
+  入口 `GeoPath3D.planOutput(planKind, request, ...)`、`planOutput(planKind, request, spec, ctx, ...)`
+  （组合扩展目标解析）；facade 对扩展返回路径做 `VALID` 标记检查、快照 revision 检查与
+  `request.validator()` 独立重验，伪造/碰撞/过期路径返回 `INTERNAL_ERROR`；未处理 kind 返回
+  `UNSUPPORTED`。
+- 修复 `resolveGoal(null, ctx)`：先抛 `IllegalArgumentException`，不再把 null 传给扩展。
+- 外部消费者工程 `examples/extension-consumer/` + CI `external-consumer.yml`（只用发布 jar 编译运行，
+  `jdeps` 校验无外部依赖）；第三方开发者指南 `docs/EXTERNAL-CONSUMER-GUIDE.md`。
+- 报告：714/714 测试；云基准 `benchmark-stage8` run `52280647140`（commit `b3bedff`，0.4.2）分配/
+  长稳与基线持平（详见 `docs/STAGE8-PERFORMANCE-BASELINE.md` §13）。
+- 制品 v0.4.2：见 GitHub Release `v0.4.2`（tag commit 见仓库）。

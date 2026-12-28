@@ -141,14 +141,21 @@ public final class WaitAction {
                     new io.geopath3d.movement.SupportModel(world, world.defaultPolicy());
             if (!support.isSupported(profile, position)) return 0;
         }
+        // PHASE-38 step 4: static body overlap is checked once. For a body that stays exactly at
+        // rest (the usual case) every sample is the same static position, so the verifier's
+        // per-sample overlap/support/sweep checks collapse to this single check plus the support
+        // check above; the simulation below then covers the grounded/at-rest conditions. If any
+        // tick drifts at all (even within 1e-9), fall back to materialising the samples and
+        // running the real verifier so the acceptance rule stays identical to buildPrefixes.
+        if (world.firstBlocking(profile.collisionShape(),
+                io.geopath3d.math.Transform3D.translation(position), world.defaultPolicy()) != null) return 0;
         io.geopath3d.math.Vector3 rest = JumpDynamics.restVelocity(profile.motion());
         EnvironmentMotionQuery env = EnvironmentMotionQuery.constant(profile.motion());
         double px = position.x(), py = position.y(), pz = position.z();
         double vx = rest.x(), vy = rest.y(), vz = rest.z();
         boolean onGround = true;
         int validUpTo = 0;
-        List<ActionTrajectory.Sample> samples = new ArrayList<>();
-        samples.add(new ActionTrajectory.Sample(0, position, rest, true, ActionTrajectory.Control.NONE));
+        boolean exactRest = true;
         for (int t = 1; t <= maxTicks; t++) {
             JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
                     px, py, pz, vx, vy, vz, onGround, 0f, false, 0.0, 0.0, false, env);
@@ -159,13 +166,46 @@ public final class WaitAction {
             if (!onGround) break;
             double dx = px - position.x(), dy = py - position.y(), dz = pz - position.z();
             if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 1e-9) break;
-            samples.add(new ActionTrajectory.Sample(t, new io.geopath3d.math.Vector3(px, py, pz),
-                    new io.geopath3d.math.Vector3(vx, vy, vz), true, ActionTrajectory.Control.NONE));
+            if (Double.compare(px, position.x()) != 0 || Double.compare(py, position.y()) != 0
+                    || Double.compare(pz, position.z()) != 0
+                    || Double.compare(vx, rest.x()) != 0 || Double.compare(vy, rest.y()) != 0
+                    || Double.compare(vz, rest.z()) != 0)
+                exactRest = false;
             validUpTo = t;
         }
         if (validUpTo == 0) return 0;
-        // same acceptance rule as buildPrefixes: the longest wait must pass the verifier; every
-        // shorter duration is an exact prefix of that verified replay and valid by construction.
+        boolean fastRest = exactRest;
+        if (fastRest) {
+            // The verifier replays with profile.environmentQuery() (not the constant query used
+            // by the WAIT simulation): its surface must be known at the position and its
+            // velocity multiplier must be 1.0, otherwise the replay velocity differs from the
+            // stored rest velocity. Anything else falls back to the exact verifier path.
+            EnvironmentMotionQuery replayEnv = profile.environmentQuery();
+            if (replayEnv != null) {
+                EnvironmentMotionQuery.Surface at = replayEnv.atFeet(position);
+                EnvironmentMotionQuery.Surface vm = replayEnv.velocityMultiplierAt(position);
+                if (at == null || !at.known() || vm == null || !vm.known()
+                        || vm.velocityMultiplier() != 1.0)
+                    fastRest = false;
+            }
+        }
+        if (fastRest) return validUpTo;
+        // rare drifting or non-constant-environment case: materialise and verify exactly like buildPrefixes
+        List<ActionTrajectory.Sample> samples = new ArrayList<>();
+        samples.add(new ActionTrajectory.Sample(0, position, rest, true, ActionTrajectory.Control.NONE));
+        double qx = position.x(), qy = position.y(), qz = position.z();
+        double qvx = rest.x(), qvy = rest.y(), qvz = rest.z();
+        boolean qg = true;
+        for (int t = 1; t <= validUpTo; t++) {
+            JumpDynamics.FastStep r = JumpDynamics.stepFast(profile.motion(), world, profile.collisionShape(),
+                    qx, qy, qz, qvx, qvy, qvz, qg, 0f, false, 0.0, 0.0, false, env);
+            if (!r.ok) return 0;
+            qx = r.px; qy = r.py; qz = r.pz;
+            qvx = r.vx; qvy = r.vy; qvz = r.vz;
+            qg = r.onGround;
+            samples.add(new ActionTrajectory.Sample(t, new io.geopath3d.math.Vector3(qx, qy, qz),
+                    new io.geopath3d.math.Vector3(qvx, qvy, qvz), true, ActionTrajectory.Control.NONE));
+        }
         Action longest = buildFrom(profile, world, position, validUpTo, samples);
         return longest == null ? 0 : validUpTo;
     }
@@ -196,8 +236,16 @@ public final class WaitAction {
             vx = r.vx; vy = r.vy; vz = r.vz;
             onGround = r.onGround;
             if (!onGround) return null;
-            samples.add(new ActionTrajectory.Sample(t, new io.geopath3d.math.Vector3(px, py, pz),
-                    new io.geopath3d.math.Vector3(vx, vy, vz), true, ActionTrajectory.Control.NONE));
+            // PHASE-38 step 4: share the immutable position/velocity records with the rest state
+            // when the tick stayed bit-identical (the normal at-rest case). Values are identical;
+            // only the allocation is removed (a 60-tick wait used to create 120 Vector3s).
+            io.geopath3d.math.Vector3 sp = (Double.compare(px, position.x()) == 0
+                    && Double.compare(py, position.y()) == 0 && Double.compare(pz, position.z()) == 0)
+                    ? position : new io.geopath3d.math.Vector3(px, py, pz);
+            io.geopath3d.math.Vector3 sv = (Double.compare(vx, rest.x()) == 0
+                    && Double.compare(vy, rest.y()) == 0 && Double.compare(vz, rest.z()) == 0)
+                    ? rest : new io.geopath3d.math.Vector3(vx, vy, vz);
+            samples.add(new ActionTrajectory.Sample(t, sp, sv, true, ActionTrajectory.Control.NONE));
         }
         return new Action(ActionKind.WAIT, position, position, ticks,
                 samples.get(0).velocity(), samples.get(samples.size() - 1).velocity(),

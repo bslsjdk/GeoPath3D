@@ -9,7 +9,7 @@ descriptor，由 JDK `javap -protected -s` 生成），用于拦截破坏性公�
 |---|---|---|
 | `public-api-v0.4.1.txt` | 发布 jar `geopath3d-0.4.1.jar`（789495 B，SHA-256 `c2bb02ece0bcfeaeec9f991bad0064345571f559dd12b8f0397e87720777d7e7`） | **兼容性基线**（mc-ai 当前 pin 的版本），只应更新以显式放弃旧兼容性 |
 | `public-api-v0.4.5.txt` | 发布 jar `geopath3d-0.4.5.jar`（792503 B，SHA-256 `8188bed237e49754984689ece8d0a801997a76f43a52e3da224a21e03e4e2d64`） | 0.4.5 发布快照（历史） |
-| `public-api-v0.4.6.txt` | 当前源码/发布快照（与 v0.4.5 公开 API 逐行一致；0.4.6 仅修复运行时 bug） | **当前公开 API 快照** |
+| `public-api-v0.4.6.txt` | 发布 jar `geopath3d-0.4.6.jar`（792502 B，SHA-256 `7389547133dbfac666374273e37198059cf8e07550fdd5c15c3e9f41a8bd87e3`；与 v0.4.5 公开 API 逐行一致） | **当前公开 API 快照** |
 
 两版 jars 均为 392 class files（其中 public/protected 类型 341 个），协议版本均为 1.0。
 从 v0.4.1 到 v0.4.5（以及 0.4.6）公开签名只新增 9 个方法，无类/字段新增、无签名删除或修改：

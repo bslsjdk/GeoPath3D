@@ -30,10 +30,12 @@ WALK/SPRINT/SNEAK 模式、0.4.4 的 `DynamicObstacle.isTimeInvariant` 默认 fa
 | v0.4.3 | `cae26f9` | facade movement mode | 791750 B / 392 | `04a93c07ac89985825f9a3449d54d0beb67fa28d18467391d3d984d594de8393` | 717 |
 | v0.4.4 | `ededa40`（代码 `89e190d`） | 时间不变障碍跳过 WAIT | 792168 B / 392 | `6d202c67199b00f9e0c74f0c15b4ba044b88227dec0f628ff49f63431d38c13a` | 720 |
 | v0.4.5 | `c8fa3fb`（代码 `e2fa545`） | 动作物化/支撑查询分配优化 | 792503 B / 392 | `8188bed237e49754984689ece8d0a801997a76f43a52e3da224a21e03e4e2d64` | 720 |
+| v0.4.6 | `6efbf96`（tag `v0.4.6`） | PHASE-44 动态预测/恢复门禁修复发布 | 792502 B / 392 | `7389547133dbfac666374273e37198059cf8e07550fdd5c15c3e9f41a8bd87e3` | 722 |
 
 所有版本 manifest 均为 `GeoPath3D-Protocol-Version: 1.0`，`Implementation-Version` 随版本更新；
 POM/依赖不变（纯 JDK，无第三方运行时依赖）。sources jar 各版本随 release 上传，0.4.5 sources
-SHA-256 `df2219e49c4fd7322b3839acae5a70bcf876086f58ab6620f4f8b9c210dab2de`。
+SHA-256 `df2219e49c4fd7322b3839acae5a70bcf876086f58ab6620f4f8b9c210dab2de`；0.4.6 sources
+370277 B，SHA-256 `9b3aade13590c1be888766dd647fec4f91f61ef22ba83ebfe83f28893069da83`。
 
 ## 2. 公开 API 签名差异（0.4.1 → 0.4.5）
 
@@ -196,5 +198,14 @@ boolean isTimeInvariant(double t0, double t1)
   2. `RecoverySession.checkEnvelopeConsistency` 始终检查 `dynamicRiskInEnvelope`（不再因
      `currentDynamicRevision()==null` 跳过）；revision 过期检查仅在适配器支持 revision 时执行。
 - 测试 **722/722**（原 720 + PHASE-44 2 项回归）；`build.gradle` version 0.4.6，release workflow
-  jar 名称同步 0.4.6。制品与 release run 证据在发布后记录于本文 §1 / §6 与
-  `docs/STAGE8-PERFORMANCE-BASELINE.md`。
+  jar 名称同步 0.4.6。
+- 制品（tag `v0.4.6`，commit `6efbf96`，release run `52299699889` success；
+  manifest `GeoPath3D-Protocol-Version: 1.0` / `Implementation-Version: 0.4.6`）：
+  - `geopath3d-0.4.6.jar` 792502 B / 392 classes / SHA-256
+    `7389547133dbfac666374273e37198059cf8e07550fdd5c15c3e9f41a8bd87e3`
+  - `geopath3d-0.4.6-sources.jar` 370277 B / 205 java / SHA-256
+    `9b3aade13590c1be888766dd647fec4f91f61ef22ba83ebfe83f28893069da83`
+  - `SHA256SUMS` 下载后 `sha256sum -c` 通过，`tools/check_release_jar.py` 通过
+  - 同 commit `6efbf96` bootstrap 六条 workflow 全绿：build `52299691938`、api-compat
+    `52299691958`、external-consumer `52299691895`、benchmark-stage8 `52299691828`、benchmark
+    `52299691939`、benchmark-phase2 `52299691827`。

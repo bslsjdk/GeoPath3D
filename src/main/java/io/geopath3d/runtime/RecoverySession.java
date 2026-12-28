@@ -598,14 +598,14 @@ public final class RecoverySession {
         }
         // PHASE-25: dynamic entity gate — any risk inside the remaining envelope invalidates the
         // old trajectory exactly like a static envelope change (generation bump, no old input).
+        // The revision gate only applies when the adapter tracks dynamic revisions; the risk
+        // callback is an independent safety probe and must always be consulted (PHASE-44).
         Long dynRev = ports.currentDynamicRevision();
-        if (dynRev != null) {
-            if (!DynamicRevision.isCurrent(dynRev)) {
-                return secondaryInvalidation(tick, null, "dynamic observation stale (revision " + dynRev + ")");
-            }
-            if (ports.dynamicRiskInEnvelope(tick, envelope.remainingVolumes)) {
-                return secondaryInvalidation(tick, null, "dynamic entity risk inside remaining recovery envelope");
-            }
+        if (dynRev != null && !DynamicRevision.isCurrent(dynRev)) {
+            return secondaryInvalidation(tick, null, "dynamic observation stale (revision " + dynRev + ")");
+        }
+        if (ports.dynamicRiskInEnvelope(tick, envelope.remainingVolumes)) {
+            return secondaryInvalidation(tick, null, "dynamic entity risk inside remaining recovery envelope");
         }
         // shrink envelope window with progress index so passed positions drop out
         return null;

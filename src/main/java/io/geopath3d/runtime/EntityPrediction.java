@@ -108,8 +108,12 @@ public final class EntityPrediction {
                     new Vector3(Math.max(b0.maxX(), b1.maxX()) + err, Math.max(b0.maxY(), b1.maxY()) + err,
                             Math.max(b0.maxZ(), b1.maxZ()) + err));
         }
-        // UNKNOWN: worst-case travel in ANY direction from the observed position (pruning only)
-        double travel = speed * Math.max(0, hi - lo);
+        // UNKNOWN: worst-case travel in ANY direction from the OBSERVED position (pruning only).
+        // The envelope is anchored at the observation instant, so the radius must grow with
+        // (hi - observedTick), not with the queried interval width (hi - lo): otherwise a
+        // delayed query [t0,t1] with t0 > observedTick under-approximates and could prune an
+        // UNKNOWN entity that is actually inside the path (PHASE-44).
+        double travel = speed * Math.max(0, hi - o.observedTick());
         AABB base = o.boundsAtObservation();
         return new AABB(
                 new Vector3(base.minX() - travel, base.minY() - travel, base.minZ() - travel),

@@ -416,3 +416,26 @@ reps=5 rounds=12；同 commit build `52286637386`、external-consumer `522866373
   `6d202c67199b00f9e0c74f0c15b4ba044b88227dec0f628ff49f63431d38c13a`；sources SHA-256
   `9dda1aafcf207edd9caf49a41289cc7f78201191cf522214a5a91937a297ee14`；用发布 jar 跑
   `examples/extension-consumer` 31 项检查通过。
+
+## 15. Step 8（0.4.5）：动作物化/支撑查询的剩余分配优化
+
+Step 7 后 1 障碍（静态）与空障碍分配几乎相同（~15.5 MB/次），剩余大头是冷边动作物化与支撑检查：
+probe 测得单条冷接受边 `ActionGenerator.generate` 4455 B + `verify` 1128 B，计划内约 920 条接受边。
+
+改动（`0.4.5`，无 API 签名/语义变化，输出逐位不变）：
+- `ActionGenerator.finish`：同一动作内连续相同的控制输入（forward/sideways/jumping）复用同一个
+  `ActionTrajectory.Control` 记录；params 直接构造不可变 `Map.of`，`Action` 的 `Map.copyOf`
+  返回同一实例，去掉每动作一次 LinkedHashMap + 拷贝。
+- `WaitAction.paramsFor` 同样改用不可变 `Map.of`。
+- `SupportModel`：默认 provider 的 `supportSurfaces`/`supportIndex` 构建用 supplier 在构造时
+  创建一次（捕获不可变 snapshot），每次支撑查询不再分配捕获 lambda（快照本身仍懒构建 1 次）。
+- 本地 probe：`generate` 4455→3545 B/call（-20%），`verify` 1128→1034 B/call；单次 1 障碍规划
+  分配 15.87→15.15 MB（-4.5%）。
+
+验证：全量 **720/720** 测试通过；与旧构建对拍动作/拒绝 1316 行 + WAIT 场景 206 行逐位一致
+（`params` 打印用排序 TreeMap，值完全一致）。
+
+**本地手机同机**（aarch64，-Xmx512m，reps=5 rounds=12）：空障碍 **78.66→76.87 MB/5**
+（15.73→15.37/次）、1 障碍 **74.61→73.44 MB/5**（14.92→14.69/次）、长稳 12 轮
+**205.88→193.84 MB**（-5.8%）；快照 8.41 / 静态 0.79 / controller 0.11 MB 持平；retained heap
+保持稳定（约 10.4–10.8 MB，见云端时间线）。

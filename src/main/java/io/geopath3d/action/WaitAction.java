@@ -254,11 +254,9 @@ public final class WaitAction {
     }
 
     private static java.util.Map<String, String> paramsFor(ActionTrajectory.Sample last) {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("yaw", "0.0");
-        params.put("residualVy", Double.toString(last.velocity().y()));
-        params.put("kind", ActionKind.WAIT.name());
-        return params;
+        // PHASE-43: immutable map -> Action's Map.copyOf returns the same instance.
+        return Map.of("yaw", "0.0", "residualVy", Double.toString(last.velocity().y()),
+                "kind", ActionKind.WAIT.name());
     }
 
     private static Action buildFrom(MovementProfile profile, CollisionWorld world,

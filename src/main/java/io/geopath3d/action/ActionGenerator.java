@@ -402,19 +402,30 @@ public final class ActionGenerator {
         }
         // Materialise the recorded trajectory only now: rejected candidates never allocate samples.
         List<ActionTrajectory.Sample> samples = new ArrayList<>(trajCount);
+        // PHASE-43: most ticks of an action share the same control input; reuse one immutable
+        // Control record for consecutive equal (forward, sideways, jumping) values.
+        ActionTrajectory.Control lastControl = null;
+        double lastForward = 0, lastSideways = 0;
+        boolean lastJumping = false;
         for (int i = 0; i < trajCount; i++) {
             int o = i * 10;
+            double cf = traj[o + 6], cs = traj[o + 7];
+            boolean cj = traj[o + 8] != 0.0;
+            if (lastControl == null || cf != lastForward || cs != lastSideways || cj != lastJumping) {
+                lastControl = new ActionTrajectory.Control(cf, cs, cj);
+                lastForward = cf; lastSideways = cs; lastJumping = cj;
+            }
             samples.add(new ActionTrajectory.Sample(i,
                     new Vector3(traj[o], traj[o + 1], traj[o + 2]),
                     new Vector3(traj[o + 3], traj[o + 4], traj[o + 5]),
-                    traj[o + 9] != 0.0,
-                    new ActionTrajectory.Control(traj[o + 6], traj[o + 7], traj[o + 8] != 0.0)));
+                    traj[o + 9] != 0.0, lastControl));
         }
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("yaw", Float.toString(yaw));
-        params.put("residualVy", Double.toString(endVy));
-        params.put("kind", kind.name());
-        if (mode != null && mode != MovementMode.WALK) params.put("mode", mode.name());
+        // PHASE-43: pass an immutable map so Action's Map.copyOf returns the same instance
+        // (no LinkedHashMap + defensive copy per action).
+        String yawS = Float.toString(yaw), resS = Double.toString(endVy);
+        Map<String, String> params = (mode != null && mode != MovementMode.WALK)
+                ? Map.of("yaw", yawS, "residualVy", resS, "kind", kind.name(), "mode", mode.name())
+                : Map.of("yaw", yawS, "residualVy", resS, "kind", kind.name());
         Vector3 initial = samples.get(0).velocity();
         Vector3 terminal = samples.get(samples.size() - 1).velocity();
         Action action = new Action(kind, from, end, ticks, initial, terminal,

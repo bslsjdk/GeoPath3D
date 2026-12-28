@@ -41,6 +41,9 @@ public final class SupportModel {
     private final SurfaceProvider surfaces;
     private final double minContactArea;
     private final boolean defaultProvider;
+    /** PHASE-43: snapshot-scoped cache builders created once per model (no per-query lambda). */
+    private final java.util.function.Supplier<List<SupportSurface>> surfaceBuilder;
+    private final java.util.function.Supplier<SupportSurfaceIndex> indexBuilder;
 
     // ---- PHASE-17 statistics ----
     private static final AtomicInteger SURFACE_LIST_BUILDS = new AtomicInteger();
@@ -69,6 +72,20 @@ public final class SupportModel {
         this.surfaces = surfaces;
         this.minContactArea = minContactArea;
         this.defaultProvider = defaultProvider;
+        if (defaultProvider) {
+            EnvironmentSnapshot snapshot = world.snapshot();
+            this.surfaceBuilder = () -> {
+                SURFACE_LIST_BUILDS.incrementAndGet();
+                return deriveSurfaces(snapshot);
+            };
+            this.indexBuilder = () -> {
+                SURFACE_LIST_BUILDS.incrementAndGet();
+                return SupportSurfaceIndex.build(deriveSurfaces(snapshot));
+            };
+        } else {
+            this.surfaceBuilder = null;
+            this.indexBuilder = null;
+        }
     }
 
     /** Default provider: box tops and compound child box tops. No invented surface for other shapes. */
@@ -101,18 +118,12 @@ public final class SupportModel {
     // ---- surface cache attached to the immutable snapshot ----
     private List<SupportSurface> cachedSurfaces(EnvironmentSnapshot snapshot) {
         if (!defaultProvider) return surfaces.surfaces(snapshot);
-        return snapshot.supportSurfaces(() -> {
-            SURFACE_LIST_BUILDS.incrementAndGet();
-            return deriveSurfaces(snapshot);
-        });
+        return snapshot.supportSurfaces(surfaceBuilder);
     }
 
     private SupportSurfaceIndex cachedIndex(EnvironmentSnapshot snapshot) {
         if (!defaultProvider) return null; // custom provider: no index, full scan (user semantics)
-        return snapshot.supportIndex(() -> {
-            SURFACE_LIST_BUILDS.incrementAndGet();
-            return SupportSurfaceIndex.build(deriveSurfaces(snapshot));
-        });
+        return snapshot.supportIndex(indexBuilder);
     }
 
     /**

@@ -43,6 +43,16 @@ public interface DynamicObstacle {
      * boundsOver; the default delegates to boundsOver, implementations should override it to
      * avoid allocating an AABB per query.
      */
+    /**
+     * PHASE-42: true only when this obstacle provably occupies the same volume at every time in
+     * [t0, t1] (no motion and no error-envelope growth inside its validity window). The temporal
+     * planners use this to skip WAIT transitions when waiting cannot change any obstacle state.
+     * Unknown/custom obstacles MUST keep the default false so time-expanded search stays on.
+     */
+    default boolean isTimeInvariant(double t0, double t1) {
+        return false;
+    }
+
     default void boundsOverBox(double t0, double t1, double[] out) {
         AABB b = boundsOver(t0, t1);
         out[0] = b.minX(); out[1] = b.minY(); out[2] = b.minZ();

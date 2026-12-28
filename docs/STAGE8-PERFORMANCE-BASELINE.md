@@ -374,3 +374,30 @@ RSS 仍由 mc-ai 客户端侧单独测量。
 空障碍 79.25 MB/5（15.85/次）、1 障碍 358.26 MB/5（71.65/次）、长稳 12 轮 207.39 MB、retained
 heap 10.5–10.9 MB（线程 6）、快照 8.41 / 静态 0.79 / controller 0.13 MB——与 0.4.2 分配持平；
 旧构建对拍动作 1316 行 + WAIT 206 行逐位一致。
+
+## 14. Step 7（0.4.4）：时间不变障碍跳过 WAIT 展开
+
+benchmark `dynamic_plan_1obstacle` 的场景是**零速度、零误差、有效期内静止**的障碍物（位于离
+路径 5.5 格远处），但规划器仅凭 `!obstacles.isEmpty()` 就生成 WAIT 转移，时间维把状态/分配放大
+约 4.3×：`expanded 2337→10066`、`generated 56064→241560`、`waitTransitions 120780`、单次分配
+70.95 MB（空障碍 15.6 MB）。静止障碍的占用在时间上不变，等待只会推迟到达并缩短剩余有效期，
+不可能改善可行性 → WAIT 转移可安全跳过。
+
+改动（`0.4.4`，向后兼容）：
+- `DynamicObstacle` 新增 default 方法 `isTimeInvariant(double t0, double t1)`，默认 `false`
+  （未知/自定义障碍保持时间扩展搜索，保守）；`ConstantVelocityObstacle` 仅在 **速度为零、
+  `errorRate==0`、且 [t0,t1] 完全位于有效期内** 时返回 true（误差包络不增长）。
+- `CompactTemporalActionPlanner` 与参考 `TemporalActionPlanner`：规划开始前对全部障碍检查
+  `isTimeInvariant(startTick, predictionWindowEnd)`，全部满足时跳过 WAIT 边（与空障碍同一路径）；
+  有任一移动/未知障碍时行为不变。
+- 测试 `TimeInvariantWaitSkipTest`（3 项）：`isTimeInvariant` 语义（静止 true；移动、误差增长、
+  有效期外、反区间、NaN、自定义默认 false）；静止障碍下 Compact 与参考规划器 `waitTransitions=0`、
+  arrival/expanded 与 `allowWait=false` 相同、`waitTicks=0`；移动障碍仍保留 WAIT 转移。
+- 全量 **720/720** 测试；与旧构建对拍：动作/拒绝 1316 行 + WAIT 场景（走廊+移动僵尸，CMP/REF
+  206 行）逐位一致（移动障碍路径完全不变）。
+
+**本地手机同机**（aarch64，-Xmx512m，reps=5 rounds=12）：
+- `dynamic_plan_1obstacle`：分配 **359.89 → 74.61 MB/5 次（71.98 → 14.92 MB/次，-79.3%）**；
+  P50 **590.6 → 161.7 ms（-72.6%）**；`expanded 10066→2337`。
+- `dynamic_plan_empty`：78.66 MB/5（15.73/次，持平）；长稳 12 轮 205.88 MB、retained heap
+  10.4–10.8 MB（持平）；快照 8.41 / 静态 0.79 / controller 0.11 MB。

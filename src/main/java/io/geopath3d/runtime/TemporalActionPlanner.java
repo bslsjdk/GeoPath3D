@@ -173,6 +173,18 @@ public final class TemporalActionPlanner {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
         long searchStart = System.nanoTime();
+        // PHASE-42: skip WAIT transitions when every obstacle provably stays time-invariant over
+        // the search window (same rule as CompactTemporalActionPlanner; default false for
+        // unknown/custom obstacles).
+        boolean timeInvariantObstacles = !obstacles.isEmpty();
+        if (timeInvariantObstacles) {
+            for (DynamicObstacle ob : obstacles) {
+                if (!ob.isTimeInvariant(startTick, predictionWindowEnd)) {
+                    timeInvariantObstacles = false;
+                    break;
+                }
+            }
+        }
         support = new SupportModel(world, world.defaultPolicy());
         // PHASE-26: a macro rest start requires real ground support; an unsupported start must
         // never become a WAIT source or a goal-equal shortcut.
@@ -278,7 +290,7 @@ public final class TemporalActionPlanner {
             // --- expansion 2: WAIT edge (only from real supported rest; bounded; granular) ---
             if (cfg.allowWait()) {
                 boolean rest = supportCache.computeIfAbsent(cur.key.pos, p -> support.isSupported(profile, p));
-                if (rest && cfg.maxWaitTicks() > 0) {
+                if (rest && cfg.maxWaitTicks() > 0 && !obstacles.isEmpty() && !timeInvariantObstacles) {
                     int wait = cfg.waitGranularity();
                     while (wait <= cfg.maxWaitTicks()) {
                         long tAfter = cur.key.tick + wait;

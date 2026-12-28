@@ -226,6 +226,18 @@ public final class CompactTemporalActionPlanner {
             return new Result(null, -1, false, "arguments required", new Stats(0, 0, 0, 0, 0, 0, 0, 0));
         }
         long searchStart = System.nanoTime();
+        // PHASE-42: when every obstacle provably stays time-invariant over the search window,
+        // waiting cannot change any obstacle state (it only delays arrival and shrinks the
+        // remaining validity window), so WAIT transitions are skipped as for the empty case.
+        boolean timeInvariantObstacles = !obstacles.isEmpty();
+        if (timeInvariantObstacles) {
+            for (DynamicObstacle ob : obstacles) {
+                if (!ob.isTimeInvariant(startTick, predictionWindowEnd)) {
+                    timeInvariantObstacles = false;
+                    break;
+                }
+            }
+        }
         support = new SupportModel(world, world.defaultPolicy());
         // PHASE-26: a macro rest start requires real ground support; an unsupported start must
         // never become a WAIT source or a goal-equal shortcut.
@@ -367,7 +379,7 @@ public final class CompactTemporalActionPlanner {
                 // time-expanded graph collapses to a static shortest path; generating WAIT
                 // transitions there only multiplies (position, tick) states and exhausts the
                 // expansion budget on medium-length flat paths.
-                if (rest && cfg.maxWaitTicks() > 0 && !obstacles.isEmpty()) {
+                if (rest && cfg.maxWaitTicks() > 0 && !obstacles.isEmpty() && !timeInvariantObstacles) {
                     Key posKey = new Key(cur.key.qx, cur.key.qy, cur.key.qz, 0L);
                     Boolean startOk = waitStartOkCache.get(posKey);
                     if (startOk == null) {

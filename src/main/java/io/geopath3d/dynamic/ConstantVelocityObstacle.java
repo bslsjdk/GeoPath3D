@@ -98,6 +98,16 @@ public final class ConstantVelocityObstacle implements DynamicObstacle {
 
     public Vector3 velocity() { return velocity; }
 
+    /**
+     * PHASE-42: time-invariant exactly when the velocity is zero, the prediction error does not
+     * grow (errorRate == 0) and [t0, t1] stays inside this obstacle's validity window.
+     */
+    @Override public boolean isTimeInvariant(double t0, double t1) {
+        if (!Double.isFinite(t0) || !Double.isFinite(t1) || t0 > t1) return false;
+        if (t0 < validFrom || t1 > validTo) return false;
+        return velocity.x() == 0.0 && velocity.y() == 0.0 && velocity.z() == 0.0 && errorRate == 0.0;
+    }
+
     @Override public MotionSegment motionOver(double t0, double t1) {
         if (t0 < validFrom || t1 > validTo || t0 > t1) return MotionSegment.unknown();
         // errorRate > 0 means the true position may deviate from the constant-velocity model;

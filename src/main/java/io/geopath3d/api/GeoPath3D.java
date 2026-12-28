@@ -20,6 +20,8 @@ import io.geopath3d.api.goal.GoalResolution;
 import io.geopath3d.api.goal.GoalResolver;
 import io.geopath3d.api.goal.GoalSpec;
 import io.geopath3d.api.goal.ResolvedGoal;
+import io.geopath3d.api.goal.GoalType;
+import io.geopath3d.api.extension.PlanningExtension;
 import io.geopath3d.action.ActionKind;
 import io.geopath3d.action.Action;
 import io.geopath3d.action.ActionTrajectory;
@@ -28,8 +30,12 @@ import io.geopath3d.runtime.TemporalActionPlanner;
 import io.geopath3d.runtime.TimedPath;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -59,17 +65,122 @@ public final class GeoPath3D {
                     "chunk_version", "chunk_lifecycle_version", "world_identity", "dimension",
                     "change_history", "player_state", "entity_observations", "session_tick"));
 
-    public GeoPath3D() { this(ContactPolicy.ALLOW_TOUCHING); }
-    public GeoPath3D(ContactPolicy policy) { this.policy = policy; }
+    /** PHASE-39: registered planning extensions (empty for the built-in engine). */
+    private final List<PlanningExtension> extensions;
+    private final Capabilities capabilities;
+
+    public GeoPath3D() { this(ContactPolicy.ALLOW_TOUCHING, List.of()); }
+    public GeoPath3D(ContactPolicy policy) { this(policy, List.of()); }
+
+    /**
+     * PHASE-39 (stage 7): constructs an engine facade with registered planning extensions. The
+     * extensions are validated (non-null, unique non-blank ids, non-null declarations) and
+     * consulted in registration order; the built-in behaviour is unchanged when the list is empty.
+     */
+    public GeoPath3D(ContactPolicy policy, List<PlanningExtension> extensions) {
+        if (policy == null) throw new IllegalArgumentException("policy required");
+        if (extensions == null) throw new IllegalArgumentException("extensions required");
+        Map<String, PlanningExtension> byId = new LinkedHashMap<>();
+        for (PlanningExtension ext : extensions) {
+            if (ext == null) throw new IllegalArgumentException("extension must not be null");
+            String id = ext.id();
+            if (id == null || id.isBlank()) throw new IllegalArgumentException("extension id required");
+            if (byId.put(id, ext) != null) throw new IllegalArgumentException("duplicate extension id: " + id);
+            checkDeclared(ext.goalTypes(), id, "goalTypes");
+            checkDeclared(ext.movementModes(), id, "movementModes");
+            checkDeclared(ext.actionKinds(), id, "actionKinds");
+            checkDeclared(ext.planKinds(), id, "planKinds");
+        }
+        this.policy = policy;
+        this.extensions = List.copyOf(extensions);
+        this.capabilities = buildCapabilities(this.extensions);
+    }
+
+    /** Convenience factory: engine with extensions and the default contact policy. */
+    public static GeoPath3D withExtensions(PlanningExtension... extensions) {
+        return withExtensions(ContactPolicy.ALLOW_TOUCHING, extensions);
+    }
+
+    /** Convenience factory: engine with extensions and an explicit contact policy. */
+    public static GeoPath3D withExtensions(ContactPolicy policy, PlanningExtension... extensions) {
+        if (extensions == null) throw new IllegalArgumentException("extensions required");
+        return new GeoPath3D(policy, Arrays.asList(extensions));
+    }
+
+    private static <T> void checkDeclared(Set<T> declared, String id, String field) {
+        if (declared == null)
+            throw new IllegalArgumentException("extension " + id + " declared null " + field);
+        for (T value : declared)
+            if (value == null)
+                throw new IllegalArgumentException("extension " + id + " declared null element in " + field);
+    }
+
+    private static Capabilities buildCapabilities(List<PlanningExtension> extensions) {
+        if (extensions.isEmpty()) return CAPABILITIES;
+        EnumSet<GoalType> goalTypes = EnumSet.noneOf(GoalType.class);
+        goalTypes.addAll(CAPABILITIES.supportedGoalTypes());
+        EnumSet<MovementMode> modes = EnumSet.noneOf(MovementMode.class);
+        modes.addAll(CAPABILITIES.supportedMovementModes());
+        EnumSet<ActionKind> actions = EnumSet.noneOf(ActionKind.class);
+        actions.addAll(CAPABILITIES.supportedActions());
+        LinkedHashSet<String> planKinds = new LinkedHashSet<>(CAPABILITIES.supportedPlanKinds());
+        StringBuilder model = new StringBuilder(CAPABILITIES.motionModel());
+        for (PlanningExtension ext : extensions) {
+            goalTypes.addAll(ext.goalTypes());
+            modes.addAll(ext.movementModes());
+            actions.addAll(ext.actionKinds());
+            planKinds.addAll(ext.planKinds());
+            model.append("; extension ").append(ext.id()).append(':').append(ext.version());
+        }
+        return new Capabilities(CAPABILITIES.protocolVersion(), goalTypes, modes, actions, planKinds,
+                CAPABILITIES.limits(), model.toString(), CAPABILITIES.dynamicEntityModel(),
+                CAPABILITIES.worldStateRequirements());
+    }
+
+    /** PHASE-39: registered planning extensions in registration order (immutable). */
+    public List<PlanningExtension> extensions() { return extensions; }
 
     public PlannerRequestBuilder request() { return new PlannerRequestBuilder(policy); }
 
-    /** Capability report for integration adapters (contract §12). */
-    public Capabilities capabilities() { return CAPABILITIES; }
+    /** Capability report for integration adapters (contract §12); includes extension declarations. */
+    public Capabilities capabilities() { return capabilities; }
 
-    /** Resolves a precise GoalSpec into standable candidates (contract §11). */
+    /**
+     * Resolves a precise GoalSpec into standable candidates (contract §11). Extensions that
+     * declare the spec's goal type are consulted first in registration order; when none of them
+     * returns a resolution the built-in resolver runs; if the built-in result is UNSUPPORTED the
+     * remaining (undeclared) extensions are tried as a fallback.
+     */
     public GoalResolution resolveGoal(GoalSpec spec, GoalContext ctx) {
+        if (spec != null && !extensions.isEmpty()) {
+            GoalType type = spec.type();
+            boolean[] tried = new boolean[extensions.size()];
+            for (int i = 0; i < extensions.size(); i++) {
+                PlanningExtension ext = extensions.get(i);
+                if (!ext.goalTypes().contains(type)) continue;
+                tried[i] = true;
+                GoalResolution r = resolveWithExtension(ext, spec, ctx);
+                if (r != null) return r;
+            }
+            GoalResolution builtin = new GoalResolver(policy).resolve(spec, ctx);
+            if (builtin.resolved() || builtin.status() != GoalResolution.Status.UNSUPPORTED) return builtin;
+            for (int i = 0; i < extensions.size(); i++) {
+                if (tried[i]) continue;
+                GoalResolution r = resolveWithExtension(extensions.get(i), spec, ctx);
+                if (r != null) return r;
+            }
+            return builtin;
+        }
         return new GoalResolver(policy).resolve(spec, ctx);
+    }
+
+    private static GoalResolution resolveWithExtension(PlanningExtension ext, GoalSpec spec, GoalContext ctx) {
+        GoalResolution resolution = ext.resolveGoal(spec, ctx);
+        if (resolution == null) return null;
+        if (resolution.type() != spec.type())
+            throw new IllegalArgumentException("extension " + ext.id() + " returned resolution for "
+                    + resolution.type() + " but the spec is " + spec.type());
+        return resolution;
     }
 
     /** Plans and wraps the result in the unified adapter envelope (contract §13). */

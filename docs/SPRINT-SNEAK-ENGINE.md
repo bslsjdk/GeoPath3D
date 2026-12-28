@@ -139,4 +139,7 @@
     `JumpDynamics.step`/`ActionMotionChecker(...,mode)` 文档流程一致。
 - 全量测试 **733/733**（原 725 + 8 项新边界测试）；公开 API 与 `public-api-v0.4.6.txt` 逐行一致。
 - 0.5.0 开能力表的前置证据与双方确认流程见 `docs/0.5.0-CAPABILITY-OPEN-CHECKLIST.md`；
-  `Capabilities` 本轮仍不声明 SPRINT/SNEAK。
+  `Capabilities` 仍不声明 SPRINT/SNEAK。
+- 上述 PHASE-45/46 修复已随 **v0.4.7** 发布（tag `v0.4.7` → commit `7f3d51b`，release run
+  `52306883270`，`geopath3d-0.4.7.jar` SHA-256 `54266cf4…f22499`，392 classes，协议 1.0）；
+  `api-compat/public-api-v0.4.7.txt` 与 v0.4.6 逐行一致。

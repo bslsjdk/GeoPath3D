@@ -31,11 +31,13 @@ WALK/SPRINT/SNEAK 模式、0.4.4 的 `DynamicObstacle.isTimeInvariant` 默认 fa
 | v0.4.4 | `ededa40`（代码 `89e190d`） | 时间不变障碍跳过 WAIT | 792168 B / 392 | `6d202c67199b00f9e0c74f0c15b4ba044b88227dec0f628ff49f63431d38c13a` | 720 |
 | v0.4.5 | `c8fa3fb`（代码 `e2fa545`） | 动作物化/支撑查询分配优化 | 792503 B / 392 | `8188bed237e49754984689ece8d0a801997a76f43a52e3da224a21e03e4e2d64` | 720 |
 | v0.4.6 | `6efbf96`（tag `v0.4.6`） | PHASE-44 动态预测/恢复门禁修复发布 | 792502 B / 392 | `7389547133dbfac666374273e37198059cf8e07550fdd5c15c3e9f41a8bd87e3` | 722 |
+| v0.4.7 | `7f3d51b`（tag `v0.4.7`） | 收录 PHASE-45/46 修复与边界校验 | 793049 B / 392 | `54266cf489b0a6f93445b3394f821e3fbaf5bd74e51efc83ae0800a185f22499` | 733 |
 
 所有版本 manifest 均为 `GeoPath3D-Protocol-Version: 1.0`，`Implementation-Version` 随版本更新；
 POM/依赖不变（纯 JDK，无第三方运行时依赖）。sources jar 各版本随 release 上传，0.4.5 sources
 SHA-256 `df2219e49c4fd7322b3839acae5a70bcf876086f58ab6620f4f8b9c210dab2de`；0.4.6 sources
-370277 B，SHA-256 `9b3aade13590c1be888766dd647fec4f91f61ef22ba83ebfe83f28893069da83`。
+370277 B，SHA-256 `9b3aade13590c1be888766dd647fec4f91f61ef22ba83ebfe83f28893069da83`；0.4.7 sources
+370722 B，SHA-256 `0624b0ed59b30581afacbe321e2b1f2d682b4a1b820c6b7a5d0637d8dbd099d0`。
 
 ## 2. 公开 API 签名差异（0.4.1 → 0.4.5）
 
@@ -233,3 +235,13 @@ boolean isTimeInvariant(double t0, double t1)
 - 测试 **733/733**；`build.gradle` version 0.4.7，release workflow jar 名称同步 0.4.7。
 - 制品与 release run 证据在发布后记录于本文 §1/§6；0.4.6 的 §7 内容仍保留（0.4.6 不包含
   PHASE-45/46；需要这些修复的调用方应升级到 0.4.7）。
+- 制品（tag `v0.4.7`，commit `7f3d51b`，release run `52306883270` success；
+  manifest `GeoPath3D-Protocol-Version: 1.0` / `Implementation-Version: 0.4.7`）：
+  - `geopath3d-0.4.7.jar` 793049 B / 392 classes / 424 entries / SHA-256
+    `54266cf489b0a6f93445b3394f821e3fbaf5bd74e51efc83ae0800a185f22499`
+  - `geopath3d-0.4.7-sources.jar` 370722 B / 205 java / SHA-256
+    `0624b0ed59b30581afacbe321e2b1f2d682b4a1b820c6b7a5d0637d8dbd099d0`
+  - `SHA256SUMS` 下载后 `sha256sum -c` 通过，`tools/check_release_jar.py` 通过
+  - 同 commit `7f3d51b` bootstrap 六条 workflow 全绿：build `52306873626`、api-compat
+    `52306873546`、external-consumer `52306873543`、benchmark-stage8 `52306873520`、benchmark
+    `52306873623`、benchmark-phase2 `52306873618`。

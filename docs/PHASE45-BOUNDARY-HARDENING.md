@@ -43,5 +43,6 @@
   `PathVersionGate` 对未解释的 path chunk 版本变化更保守（可能多报 STALE，不会少报）；
   `RecoverySession` 输出字段值修正（原为 0）。无协议字段、门禁 schema、`Capabilities` 变化；
   `Capabilities` 仍不含 SPRINT/SNEAK（UNSUPPORTED）。
-- 制品：本修复在 `v0.4.6` tag 之后，下一次 release（0.4.7 或由管理员决定）才包含；
-  `v0.4.6` 发布资产保持不变（`geopath3d-0.4.6.jar` SHA-256 `73895471…87e3`）。
+- 制品：本修复在 `v0.4.6` tag 之后完成，已随 **v0.4.7** 发布（tag `v0.4.7` → commit `7f3d51b`，
+  release run `52306883270`，`geopath3d-0.4.7.jar` SHA-256 `54266cf4…f22499`）；`v0.4.6`
+  发布资产保持不变（`geopath3d-0.4.6.jar` SHA-256 `73895471…87e3`，不包含 PHASE-45/46）。

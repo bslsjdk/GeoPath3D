@@ -155,6 +155,9 @@ public final class ActionMotionChecker implements MotionChecker {
         Shape3D shape = profile.collisionShape();
         if (!(shape instanceof BoxShape)) throw new IllegalArgumentException("body shape must be a BoxShape");
         if (mode == null) throw new IllegalArgumentException("movement mode required");
+        if (mode != MovementMode.WALK && mode != MovementMode.SPRINT && mode != MovementMode.SNEAK)
+            throw new IllegalArgumentException("unsupported movement mode: " + mode
+                    + " (checker supports WALK/SPRINT/SNEAK)");
         this.world = world;
         this.profile = profile;
         this.generator = new ActionGenerator(profile, world);

@@ -45,11 +45,14 @@
   有 sprint-jump boost；潜行时按 WALK 速度因子且无 boost）。地面制动预测的 `groundInput` 按模式
   因子缩放。
 - `ActionMotionChecker(world, profile, allowJump, MovementMode mode)`：按模式生成动作，`mode()` 查询；
-  旧 2/3 参构造 = WALK。
+  旧 2/3 参构造 = WALK。构造时校验 mode 必须是 WALK/SPRINT/SNEAK，其余（含 SWIM/CLIMB/
+  STEP_UP 等）抛 `IllegalArgumentException`（生成器 `generate` 对不支持的 mode 仍返回
+  `Result.reject("unsupported movement mode: ...")`）。
 - `ActionTrajectoryVerifier`：从 `params.mode` 读取模式并以此重放（SPRINT/SNEAK 逐 tick 速度按模式
   因子验证）；未知 mode 值直接 invalid。
 - `MinecraftPlayerProfiles.fromStateForMode(state, motion, env, requireEnv, mode)`：SNEAK 使用 1.5
-  高潜行碰撞箱（`SNEAK_HEIGHT = 1.5`），其余用采集到的身高；旧 `fromState` 委托 WALK。
+  高潜行碰撞箱（`SNEAK_HEIGHT = 1.5`），其余用采集到的身高；mode 为 null 抛 `IllegalArgumentException`；
+  旧 `fromState` 委托 WALK。
 - `NavigationExecutionController.Output` 新增 `sprint()`/`sneak()`（旧 8/11 参兼容构造 = false），
   动作执行时按 action params 的 `mode` 设置，供适配器向客户端注入疾跑/潜行按键。
 
@@ -115,3 +118,25 @@
 - 云端基准 run `52282549944`（Xeon 8573C，reps=5 rounds=12）：空障碍 79.25 MB/5（15.85/次）、
   1 障碍 358.26 MB/5（71.65/次）、长稳 207.39 MB、retained heap 10.5–10.9 MB 无泄漏——与 0.4.2
   持平；外部消费者用 v0.4.3 发布 jar 跑通 31 项检查。
+
+## 9. PHASE-46：SNEAK/SPRINT 引擎侧边界补测（给 mc-ai 真实客户端探针兜底）
+
+红测先行（`SprintSneakBoundaryTest` 8 项：先在旧 main `0847d79` 上运行，2 项失败；修后 8/8 全绿）：
+
+- `ActionMotionChecker` 构造曾接受 `SWIM`/`CLIMB`/`STEP_UP` 等不支持的 mode，之后所有边静默 reject；
+  修复为构造时抛 `IllegalArgumentException`（只允许 WALK/SPRINT/SNEAK）。
+- `MinecraftPlayerProfiles.fromStateForMode(..., null)` 曾静默按 captured height 构造 profile；
+  修复为抛 `IllegalArgumentException("movement mode required")`。
+- 边界用例（全部通过）：
+  - 潜行在平台四方向 + 四对角方向走 80 tick：不掉落、不离开地面、体盒可悬边但不超过约 0.3 格、
+    轴速度清零；`sneakEdgeBackOff=0` 时保护禁用并掉下平台。
+  - 净空边界：顶棚间隙 1.50 / 1.49 / 1.51 与站立 1.8 的通过/拒绝矩阵；profile 高度
+    SNEAK=1.5、WALK/SPRINT=1.8、宽度 0.6。
+  - 速度因子 1.3/0.3、`with*` 保留新字段、15 参中性构造 1.0/1.0/0、三模式 profile 携带调用方
+    motion 不变；ActionGenerator 三模式 tick 顺序与 `params.mode`；疾跑跳 boost 隔离、潜行取消疾跑。
+  - 重放规则：`ActionTrajectoryVerifier` 从 `params.mode` 读取模式并用 `stepFast` 重放；
+    篡改 mode（WALK/SPRINT/BOGUS）或低顶棚下用站立 profile 验证 SNEAK 动作均被拒绝；与代码
+    `JumpDynamics.step`/`ActionMotionChecker(...,mode)` 文档流程一致。
+- 全量测试 **733/733**（原 725 + 8 项新边界测试）；公开 API 与 `public-api-v0.4.6.txt` 逐行一致。
+- 0.5.0 开能力表的前置证据与双方确认流程见 `docs/0.5.0-CAPABILITY-OPEN-CHECKLIST.md`；
+  `Capabilities` 本轮仍不声明 SPRINT/SNEAK。

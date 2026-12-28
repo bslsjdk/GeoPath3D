@@ -81,6 +81,7 @@ public final class MinecraftPlayerProfiles {
                                                    io.geopath3d.action.EnvironmentMotionQuery environmentQuery,
                                                    boolean requireEnvironmentParameters, MovementMode mode) {
         if (state == null) throw new IllegalArgumentException("player state required");
+        if (mode == null) throw new IllegalArgumentException("movement mode required");
         if (!state.groundNavigationEligible())
             throw new IllegalArgumentException("player state is not eligible for ground navigation: "
                     + "onGround=" + state.onGround() + " inWater=" + state.inWater()

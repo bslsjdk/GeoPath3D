@@ -66,6 +66,20 @@ public record Capabilities(
         return mode != null && supportedMovementModes.contains(mode);
     }
 
+    /**
+     * True only for modes accepted by {@link PlannerRequestBuilder#mode(MovementMode)} in the
+     * facade (WALK/SPRINT/SNEAK). Other supported movement modes (STEP_UP/STEP_DOWN/JUMP/FALL/
+     * WAIT/STOP/LOOK_AT) are action or execution primitives and are not request modes.
+     */
+    public boolean supportsRequestMode(MovementMode mode) {
+        return requestModeSupported(mode);
+    }
+
+    /** Static form of {@link #supportsRequestMode(MovementMode)} for capability-matrix checks. */
+    public static boolean requestModeSupported(MovementMode mode) {
+        return mode == MovementMode.WALK || mode == MovementMode.SPRINT || mode == MovementMode.SNEAK;
+    }
+
     public boolean supportsAction(ActionKind kind) {
         return kind != null && supportedActions.contains(kind);
     }

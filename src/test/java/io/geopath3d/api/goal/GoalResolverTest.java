@@ -281,4 +281,25 @@ class GoalResolverTest {
         assertThrows(IllegalArgumentException.class, () -> new GoalSpec.CustomGeometry(List.of()));
         assertNotNull(new GoalSpec.WorldPosition(new Vector3(0, 0, 0)).type());
     }
+
+    @Test
+    void allIneligiblePlayerStatesAreUnsupportedForGoalResolution() {
+        EnvironmentSnapshot snapshot = new Env().floor().snapshot(1);
+        boolean[][] flags = {
+                {true, false, false, false, false},
+                {false, true, false, false, false},
+                {false, false, true, false, false},
+                {false, false, false, true, false},
+                {false, false, false, false, true}
+        };
+        for (boolean[] f : flags) {
+            PlayerState ineligible = PlayerState.ofMinecraftFeet(0, 0, 0, 0.6, 1.8,
+                    true, f[0], f[1], f[2], f[3], f[4]);
+            GoalContext ctx = new GoalContext(snapshot, ineligible, 0f, 12L, Map.of(),
+                    MinecraftPlayerProfiles.standing(), 4.5, 1.62);
+            GoalResolution res = resolver().resolve(new GoalSpec.WorldPosition(new Vector3(1, 0, 0)), ctx);
+            assertEquals(GoalResolution.Status.UNSUPPORTED, res.status(),
+                    "must be UNSUPPORTED for " + java.util.Arrays.toString(f));
+        }
+    }
 }

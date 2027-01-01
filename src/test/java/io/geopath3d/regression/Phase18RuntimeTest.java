@@ -271,4 +271,39 @@ class Phase18RuntimeTest {
             ex.shutdownNow();
         }
     }
+
+    @Test void allIneligiblePlayerStatesAreRejectedByCoordinator() throws Exception {
+        TestWorld w = new TestWorld();
+        w.load(0, 0, 15, 15);
+        w.floor(0, 0, 15, 15, 1.0);
+        IncrementalSnapshotCollector c = collect(w);
+        ExecutorService ex = Executors.newSingleThreadExecutor();
+        try {
+            NavigationCoordinator coord = new NavigationCoordinator(ex);
+            coord.bindWorld("w", "overworld");
+            // onGround stays true so eligibility must come from the explicit exclusion flags.
+            boolean[][] flags = {
+                    {true, false, false, false, false},   // inWater
+                    {false, true, false, false, false},   // inLava
+                    {false, false, true, false, false},   // flying
+                    {false, false, false, true, false},   // swimming
+                    {false, false, false, false, true},   // passenger (vehicle)
+                    {true, true, true, true, true}        // all
+            };
+            for (boolean[] f : flags) {
+                PlayerState ineligible = PlayerState.ofMinecraftFeet(0.5, 1.0, 0.5, 0.6, 1.8,
+                        true, f[0], f[1], f[2], f[3], f[4]);
+                assertFalse(ineligible.groundNavigationEligible(), "ineligible flag must reject: "
+                        + java.util.Arrays.toString(f));
+                var res = coord.submit(c, ineligible, new Vector3(5.5, 1.0, 0.5), 0.5,
+                        SearchBudget.of(20_000_000_000L, 2_000_000, 20_000_000, 2_000_000, 2_000_000))
+                        .get(10, TimeUnit.SECONDS);
+                assertEquals(NavigationCoordinator.Status.REJECTED, res.status(),
+                        "must reject, not downgrade: " + java.util.Arrays.toString(f) + " -> " + res.note());
+                assertFalse(res.usable());
+            }
+        } finally {
+            ex.shutdownNow();
+        }
+    }
 }

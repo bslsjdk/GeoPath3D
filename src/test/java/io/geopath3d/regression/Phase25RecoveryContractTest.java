@@ -263,4 +263,32 @@ class Phase25RecoveryContractTest {
         assertEquals(0, s.airborneRecomputations(), "secondary invalidation must NOT invent alternate landings");
     }
 
+
+    @Test void recoveryRefusesAllIneligibleStatesExplicitly() {
+        boolean[][] flags = {
+                {true, false, false, false, false},
+                {false, true, false, false, false},
+                {false, false, true, false, false},
+                {false, false, false, true, false},
+                {false, false, false, false, true}
+        };
+        for (boolean[] f : flags) {
+            World w = new World();
+            Ports ports = new Ports(w);
+            RecoverySession s = enterBraking(w, ports);
+            PlayerState ineligible = PlayerState.ofMinecraftFeet(0.55, F, 0.5, 0.6, 1.8,
+                    true, f[0], f[1], f[2], f[3], f[4]);
+            RecoverySession.RealState real = new RecoverySession.RealState(ineligible, 0.12,
+                    -0.0784000015258789, 0, 0f, false, "world-A", "overworld");
+            var out = s.tick(50, real, ports);
+            assertEquals(RecoveryState.FAILED, s.state(),
+                    "recovery must explicitly fail for " + java.util.Arrays.toString(f));
+            assertEquals(ReplanFailureReason.PLAYER_STATE_UNSTABLE, out.failure());
+            assertTrue(out.releaseInput());
+            assertEquals(0.0, out.forward());
+            assertEquals(0.0, out.sideways());
+            assertFalse(out.jump());
+            assertTrue(out.detail().contains("not eligible"), out.detail());
+        }
+    }
 }

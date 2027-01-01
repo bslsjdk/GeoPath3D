@@ -256,4 +256,52 @@ class Phase19ExecutionControllerTest {
         var out = c.tick(input(w, at(6.5, 0.5, false)));
         assertNotEquals(NavigationExecutionController.State.ARRIVED, c.state());
     }
+
+    @Test void controllerFailsAndReleasesInputForAllIneligibleStates() {
+        W w = new W(); w.load(0, 0, 15, 15); w.floor(0, 0, 15, 15, 1.0);
+        boolean[][] flags = {
+                {true, false, false, false, false},
+                {false, true, false, false, false},
+                {false, false, true, false, false},
+                {false, false, false, true, false},
+                {false, false, false, false, true}
+        };
+        for (boolean[] f : flags) {
+            NavigationExecutionController c = new NavigationExecutionController();
+            Path p = path(new Vector3(0.5, 1.0, 0.5), new Vector3(5.5, 1.0, 0.5));
+            c.start(handle(w, p));
+            PlayerState ineligible = PlayerState.ofMinecraftFeet(0.5, 1.0, 0.5, 0.6, 1.8,
+                    true, f[0], f[1], f[2], f[3], f[4]);
+            NavigationExecutionController.Input in = input(w, ineligible);
+            NavigationExecutionController.Output out = c.tick(in);
+            assertEquals(NavigationExecutionController.State.FAILED, c.state(),
+                    "ineligible state must fail explicitly: " + java.util.Arrays.toString(f));
+            assertTrue(out.releaseInput());
+            assertEquals(0.0, out.forward());
+            assertEquals(0.0, out.sideways());
+            assertFalse(out.jump());
+        }
+    }
+
+    @Test void randomizedIneligibleStatesNeverProduceControl() {
+        java.util.Random rnd = new java.util.Random(20270102L);
+        W w = new W(); w.load(0, 0, 15, 15); w.floor(0, 0, 15, 15, 1.0);
+        for (int i = 0; i < 64; i++) {
+            boolean[] f = {false, false, false, false, false};
+            int set = 1 + rnd.nextInt(5);
+            for (int j = 0; j < set; j++) f[rnd.nextInt(5)] = true;
+            NavigationExecutionController c = new NavigationExecutionController();
+            Path p = path(new Vector3(0.5, 1.0, 0.5), new Vector3(5.5, 1.0, 0.5));
+            c.start(handle(w, p));
+            PlayerState ineligible = PlayerState.ofMinecraftFeet(0.5 + rnd.nextDouble() * 0.2, 1.0,
+                    0.5 + rnd.nextDouble() * 0.2, 0.6, 1.8, true, f[0], f[1], f[2], f[3], f[4]);
+            NavigationExecutionController.Output out = c.tick(input(w, ineligible));
+            String tag = "case=" + i + " flags=" + java.util.Arrays.toString(f);
+            assertEquals(NavigationExecutionController.State.FAILED, c.state(), tag);
+            assertTrue(out.releaseInput(), tag);
+            assertEquals(0.0, out.forward(), tag);
+            assertEquals(0.0, out.sideways(), tag);
+            assertFalse(out.jump(), tag);
+        }
+    }
 }

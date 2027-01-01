@@ -26,8 +26,7 @@
 
 ## 3. `bootstrap` push CI（`bb6a740b`）
 
-- api-compat `53202225130` success；benchmark `53202225138` success；benchmark-stage8 `53202225110` success；benchmark-phase2 `53202225102` success。
-- build `53202225151`、external-consumer `53202225119`：见最终状态记录（若在本文提交时仍排队/进行中，以实际 run 结论为准，不预填 success）。
+- **全部 success**：build `53202225151`、api-compat `53202225130`、external-consumer `53202225119`、benchmark `53202225138`、benchmark-stage8 `53202225110`、benchmark-phase2 `53202225102`（bootstrap `bb6a740b` push CI）。
 
 ## 4. 兼容性与后续
 

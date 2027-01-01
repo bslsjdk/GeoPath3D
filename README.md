@@ -28,6 +28,7 @@
 - **已移除**原仓库内的 `mc-adapter/` 与 `fabric-adapter/` 两个含 Minecraft/Fabric 依赖的独立
   子工程及对应 CI workflow；完整快照归档在分支 `archive/mc-fabric-adapters-20261227`。
   审计记录见 `docs/ADAPTER_AUDIT.md`。
+- **v0.6.0 已发布**（tag `v0.6.0` → `bb6a740b`，release run `53202312412` success；jar 798932 B SHA-256 `138f35fa…e805`；详见 `docs/RELEASE-0.6.0.md`）。
 - 0.6.0 新增显式能力矩阵 `CapabilityMatrix`/`CapabilityEntry`/`CapabilityStatus`（`GeoPath3D.capabilityMatrix()`）：
   区分 supported / unverified / unsupported，并列出 `movement.swim/climb/fly/lava` 与 `vehicle.boat/minecart/horse`
   的 UNSUPPORTED 原因；`Capabilities.supportsRequestMode()` 明确 WALK/SPRINT/SNEAK 才是 `PlannerRequestBuilder.mode`

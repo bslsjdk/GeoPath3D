@@ -65,6 +65,12 @@ public final class GeoPath3D {
                     "chunk_version", "chunk_lifecycle_version", "world_identity", "dimension",
                     "change_history", "player_state", "entity_observations", "session_tick"));
 
+    /**
+     * Explicit capability matrix (supported/unverified/unsupported with reasons) for adapter
+     * preflight. Built-in matrix only; extension-declared modes require their own evidence.
+     */
+    public CapabilityMatrix capabilityMatrix() { return CapabilityMatrix.engine(); }
+
     /** PHASE-39: registered planning extensions (empty for the built-in engine). */
     private final List<PlanningExtension> extensions;
     private final Capabilities capabilities;

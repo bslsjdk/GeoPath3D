@@ -28,6 +28,10 @@
 - **已移除**原仓库内的 `mc-adapter/` 与 `fabric-adapter/` 两个含 Minecraft/Fabric 依赖的独立
   子工程及对应 CI workflow；完整快照归档在分支 `archive/mc-fabric-adapters-20261227`。
   审计记录见 `docs/ADAPTER_AUDIT.md`。
+- 0.6.0 新增显式能力矩阵 `CapabilityMatrix`/`CapabilityEntry`/`CapabilityStatus`（`GeoPath3D.capabilityMatrix()`）：
+  区分 supported / unverified / unsupported，并列出 `movement.swim/climb/fly/lava` 与 `vehicle.boat/minecart/horse`
+  的 UNSUPPORTED 原因；`Capabilities.supportsRequestMode()` 明确 WALK/SPRINT/SNEAK 才是 `PlannerRequestBuilder.mode`
+  的请求模式，STEP_UP/JUMP/FALL/WAIT/STOP/LOOK_AT 等是 action/执行原语。详见 `docs/CAPABILITY-MATRIX.md`。
 - 与 mc-ai 的标准化接口契约见 `docs/INTEGRATION_CONTRACT.md`（v1.0 rev3，已与 mc-ai 互审）。
   mc-ai 直接依赖 GeoPath3D 发布的固定版本 jar，GeoPath3D 不反向依赖 mc-ai 或游戏代码。
 - 0.2.0 已实现契约 §11/§12/§13：`Capabilities`、`GoalSpec`/`GoalResolver`（10 种精确目标）、

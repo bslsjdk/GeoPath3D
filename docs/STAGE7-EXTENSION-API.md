@@ -45,8 +45,10 @@ GoalResolution r = api.resolveGoal(spec, ctx); // 走扩展 -> 内置解析器
 - **插件边界**：扩展由 mc-ai 适配模块（`mc-ai-geopath`）代表插件注册；插件本身不直接 `import
   io.geopath3d.*`。扩展必须是针对不可变 `GoalContext` 快照的纯函数，不得持有跨快照的可变状态。
 - **能力诚实**：扩展只能声明它真正实现的能力；声明了不支持的模式/动作会被 `ProgramCompiler`、
-  适配器当作可用，因此由扩展作者负责。内置的 `SPRINT/SNEAK/SWIM/CLIMB` 仍为 `UNSUPPORTED`，
-  除非某个扩展声明并真正实现了它们（参见 `STAGE7-PLUGIN-BOUNDARY.md`）。
+  适配器当作可用，因此由扩展作者负责。内置 `SPRINT/SNEAK` 自 0.5.0 起已支持；`SWIM/CLIMB/FLY/LAVA` 与载具
+  `boat/minecart/horse` 仍为 `UNSUPPORTED`（见 `CapabilityMatrix`/`docs/CAPABILITY-MATRIX.md`）；
+  扩展声明的模式/动作会合并进 `capabilities()`，但**不会**自动进入内置 `CapabilityMatrix`，适配器不得把
+  扩展声明当作引擎已验证能力（扩展作者需自证并说明）。
 
 ## 3. 测试
 

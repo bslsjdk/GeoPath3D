@@ -1,5 +1,8 @@
 # 阶段 5 引擎接口实现记录（0.2.0）
 
+> 历史阶段记录：本文件描述 0.2.0 当时的实现；SPRINT/SNEAK 已在 0.5.0 由真实客户端证据开表，
+> 当前能力以 `Capabilities`/`CapabilityMatrix` 与 `docs/CAPABILITY-MATRIX.md` 为准（0.6.0）。
+
 日期：2026-12-27
 仓库：`bslsjdk/GeoPath3D`（`bootstrap`）
 协议版本：`1.0`（契约 rev3 中的 §11/§12/§13 首次落地，无协议版本变更）
@@ -15,7 +18,7 @@
 - 支持全部 10 种目标类型：`WORLD_POSITION, BLOCK_CENTER, BLOCK_CORNER, BLOCK_EDGE, BLOCK_FACE,
   SURFACE_POINT, RELATIVE_POSITION, ENTITY_POSITION, REGION, CUSTOM_GEOMETRY`
 - 支持移动模式：`WALK, STEP_UP, STEP_DOWN, JUMP, FALL, WAIT, STOP, LOOK_AT`
-- 明确**不支持**：`SPRINT, SNEAK, SWIM, CLIMB`
+- 0.2.0 当时明确**不支持**：`SPRINT, SNEAK, SWIM, CLIMB`（0.5.0 起 SPRINT/SNEAK 已支持；SWIM/CLIMB 仍 UNSUPPORTED）
 - 支持动作：`ActionKind` 全部当前枚举（WALK/STEP_UP/STEP_DOWN/JUMP/FALL/LAND/WAIT）
 - 支持计划类型：`PATH, TIMED_ACTION_PATH, SIPP_ACTION_PATH, GOAL_RESOLUTION`
 - `Limits`：`maxExpansions=20000`、`maxWaitTicks=200`、`maxScheduleLeadTicks=600`、
@@ -75,7 +78,7 @@
 
 ## 未实现（后续阶段）
 
-- `SPRINT` / `SNEAK` 的规划支持（需扩展 `MotionParameters`、碰撞箱/边缘规则与 `Control`）
+- 0.2.0 未实现 `SPRINT` / `SNEAK` 的规划支持；0.5.0 已实现（见 `docs/SPRINT-SNEAK-ENGINE.md` 与契约 §12）
 - 0.3.0 已补齐：`PlanOutput` 的 `timedPath`/`regionVersion`/`validUntilTick` 映射、
   `ProgramCompiler`/`ConditionEvaluator`（契约 §15）、`InteractionPlanner`（契约 §16），
   见 `docs/STAGE6-PROGRAM-INTERACTION.md`

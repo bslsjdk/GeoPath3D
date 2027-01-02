@@ -5,6 +5,9 @@ import io.geopath3d.action.ActionGenerator;
 import io.geopath3d.action.ActionKind;
 import io.geopath3d.action.MotionParameters;
 import io.geopath3d.api.Capabilities;
+import io.geopath3d.api.CapabilityEntry;
+import io.geopath3d.api.CapabilityMatrix;
+import io.geopath3d.api.CapabilityStatus;
 import io.geopath3d.api.GeoPath3D;
 import io.geopath3d.api.MovementMode;
 import io.geopath3d.api.PlanOutput;
@@ -185,6 +188,51 @@ public final class ExternalConsumerMain {
         check("plain engine keeps SWIM/CLIMB unsupported",
                 !baseCaps.supportsMovementMode(MovementMode.SWIM)
                         && !baseCaps.supportsMovementMode(MovementMode.CLIMB));
+
+        // --- v0.6.0 explicit capability matrix through public jar only ---
+        GeoPath3D baseEngine = new GeoPath3D(ContactPolicy.ALLOW_TOUCHING);
+        CapabilityMatrix matrix = baseEngine.capabilityMatrix();
+        CapabilityMatrix builtin = CapabilityMatrix.engine();
+        check("capability matrix is the built-in engine matrix", matrix.equals(builtin)
+                && matrix.entries().size() == 17 && matrix.supported().size() == 10
+                && matrix.unverified().isEmpty() && matrix.unsupported().size() == 7,
+                "entries=" + matrix.entries().size() + " supported=" + matrix.supported().size()
+                        + " unverified=" + matrix.unverified().size()
+                        + " unsupported=" + matrix.unsupported().size());
+        check("SWIM/CLIMB and vehicles are explicitly UNSUPPORTED with reasons",
+                matrix.status("movement.swim").orElseThrow() == CapabilityStatus.UNSUPPORTED
+                        && matrix.status("movement.climb").orElseThrow() == CapabilityStatus.UNSUPPORTED
+                        && matrix.status(CapabilityMatrix.VEHICLE_BOAT).orElseThrow() == CapabilityStatus.UNSUPPORTED
+                        && matrix.status(CapabilityMatrix.VEHICLE_MINECART).orElseThrow() == CapabilityStatus.UNSUPPORTED
+                        && matrix.status(CapabilityMatrix.VEHICLE_HORSE).orElseThrow() == CapabilityStatus.UNSUPPORTED
+                        && !matrix.entry("movement.swim").orElseThrow().reason().isBlank()
+                        && !matrix.entry(CapabilityMatrix.VEHICLE_BOAT).orElseThrow().reason().isBlank());
+        check("request modes are only WALK/SPRINT/SNEAK",
+                baseCaps.supportsRequestMode(MovementMode.WALK)
+                        && baseCaps.supportsRequestMode(MovementMode.SPRINT)
+                        && baseCaps.supportsRequestMode(MovementMode.SNEAK)
+                        && !baseCaps.supportsRequestMode(MovementMode.SWIM)
+                        && !baseCaps.supportsRequestMode(MovementMode.CLIMB)
+                        && !baseCaps.supportsRequestMode(MovementMode.STEP_UP)
+                        && matrix.requestModeSupported(MovementMode.STEP_UP) == false
+                        && matrix.requestModeSupported(MovementMode.SPRINT) == true);
+        check("action/execution primitives are supported but not request modes",
+                baseCaps.supportsMovementMode(MovementMode.JUMP)
+                        && baseCaps.supportsMovementMode(MovementMode.FALL)
+                        && baseCaps.supportsMovementMode(MovementMode.WAIT)
+                        && baseCaps.supportsMovementMode(MovementMode.STOP)
+                        && baseCaps.supportsMovementMode(MovementMode.LOOK_AT)
+                        && !baseCaps.supportsRequestMode(MovementMode.JUMP)
+                        && !baseCaps.supportsRequestMode(MovementMode.WAIT));
+        check("unknown capability id is absent (never supported)",
+                matrix.entry("movement.unknown").isEmpty() && matrix.status("movement.unknown").isEmpty());
+        CapabilityEntry pending = new CapabilityEntry("movement.example", CapabilityStatus.UNVERIFIED,
+                "requires real-client probe");
+        CapabilityMatrix custom = new CapabilityMatrix(List.of(pending,
+                new CapabilityEntry("movement.walk", CapabilityStatus.SUPPORTED, "")));
+        check("custom matrix keeps UNVERIFIED distinct from supported/unsupported",
+                custom.unverified().size() == 1 && custom.unsupported().isEmpty()
+                        && custom.status("movement.example").orElseThrow() == CapabilityStatus.UNVERIFIED);
 
         // --- goal resolution through the extension ---
         GoalResolution resolution = api.resolveGoal(spec, ctx);

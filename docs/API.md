@@ -40,6 +40,27 @@ if (result.status() == PathStatus.SUCCESS) {
 
 partialPath 只是搜索副产物，绝不默认当作已验证可执行路径。
 
+## 能力矩阵与请求模式（0.6.0+）
+
+```java
+GeoPath3D api = new GeoPath3D();
+CapabilityMatrix m = api.capabilityMatrix();       // 不可变，按 id 排序；内置矩阵 17 条
+m.status("movement.swim");                         // Optional<CapabilityStatus> = UNSUPPORTED
+m.unsupported();                                   // 带非空 reason 的 UNSUPPORTED 项（含 vehicle.boat/minecart/horse）
+m.requestModeSupported(MovementMode.STEP_UP);      // false（action/执行原语，不是请求模式）
+api.capabilities().supportsRequestMode(MovementMode.SNEAK); // true
+api.capabilities().supportsMovementMode(MovementMode.STEP_UP); // true（原语）
+```
+
+- `CapabilityStatus = SUPPORTED | UNVERIFIED | UNSUPPORTED`；`CapabilityEntry{id,status,reason}`。
+  内置矩阵不声明 `UNVERIFIED`；SWIM/CLIMB/FLY/LAVA、载具 boat/minecart/horse 均为 `UNSUPPORTED` 且 reason 非空；
+  未知 capability id 返回 `Optional.empty()`，不能当作 supported。
+- **请求模式只允许 `WALK/SPRINT/SNEAK`**（`PlannerRequestBuilder.mode` 只接受这三个；其他值 build 时抛
+  `IllegalArgumentException: unsupported request movement mode`，不会静默降级为 WALK）。
+- `Capabilities.supportsMovementMode` 仍包含动作/执行原语 `STEP_UP/STEP_DOWN/JUMP/FALL/WAIT/STOP/LOOK_AT`；
+  这些不是请求模式。扩展声明的 `movementModes()` 会合并进 `capabilities()`，但**不会**自动进入内置
+  `CapabilityMatrix.engine()`，扩展需自证并单独说明。完整矩阵/证据/限制见 `docs/CAPABILITY-MATRIX.md`。
+
 ## 线程安全
 
 数学/几何对象不可变；EnvironmentSnapshot 不可变可并发读；SpatialIndex 快照级只读；

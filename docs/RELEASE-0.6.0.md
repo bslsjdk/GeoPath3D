@@ -5,7 +5,8 @@
 ## 1. 合并与发布
 
 - PR：**#1**（`mission/motion` → `bootstrap`），已合并；diff 19 个文件（新增能力矩阵 API/测试/文档/snapshot，修改版本/发布 workflow/README/契约/测试）。
-- 合并提交 / `bootstrap` HEAD：**`bb6a740b92c838e84c864d434fc066cf12cfc94d`**。
+- 合并提交 / release tag 所指 commit：**`bb6a740b92c838e84c864d434fc066cf12cfc94d`**；
+  发布核对文档后续 docs-only 合并后 `bootstrap` HEAD 为 `efcbaf5057f428cc66e49d9dddf8a1f887411017`（库代码/发布资产不变）。
 - Tag：**`v0.6.0`** → `bb6a740b`。
 - Release workflow：run **53202312412**，job **164752059132**，**success**；
   release：https://github.com/bslsjdk/GeoPath3D/releases/tag/v0.6.0 （published 2027-01-01T21:29:45Z）。

@@ -45,7 +45,7 @@ engine.capabilities().supportsMovementMode(MovementMode.SNEAK);   // true
 | `vehicle.horse` | UNSUPPORTED | 同上；无骑乘实体观察/控制/运动模型 | 同上 |
 
 **真实客户端验证边界**：GeoPath3D 仓库是纯 Java 引擎，`src/main/java` 无 Minecraft/Fabric/Mojang 引用；
-本仓库的证据层为单测/随机边界/基准（当前 733+ 测试，P0 新增能力矩阵测试）。真实客户端行为证据
+本仓库的证据层为单测/随机边界/基准（当前 742 测试；Stage 9 复核见 `docs/STAGE9-AUDIT.md`）。真实客户端行为证据
 （1.21.1/26.3/26.4.1 或历史 Fabric 套件）保存在 mc-ai 仓库；本版本只新增纯 Java API/文档/测试，
 不会把 mc-ai 的真机结果外推到未验证能力。
 

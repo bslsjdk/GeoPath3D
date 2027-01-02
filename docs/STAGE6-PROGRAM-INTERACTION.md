@@ -100,7 +100,7 @@
 
 ## 5. 仍未实现/边界
 
-- `SPRINT` / `SNEAK` 规划支持（`Capabilities` 明确不支持，`ProgramCompiler` 会拒绝）
+- `SPRINT` / `SNEAK` 规划支持：0.2.0–0.4.7 时 `Capabilities` 不支持、`ProgramCompiler` 会拒绝；**0.5.0 起已支持**（本文件为历史阶段记录，当前以 `CapabilityMatrix`/`docs/CAPABILITY-MATRIX.md` 为准）
 - `SWIM` / `CLIMB` 保持 `UNSUPPORTED`
 - `ProgramCompiler` 只校验/展开，不含运行时循环计数/暂停/恢复/取消/修改调度（按契约归 mc-ai）
 - 交互规划不检查工具/权限/背包物品/服务器规则（由 mc-ai 执行层与外部 Agent 约束）

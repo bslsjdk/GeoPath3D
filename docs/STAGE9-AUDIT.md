@@ -126,3 +126,25 @@ benchmark 53204508074 / benchmark-stage8 53204508046 / build 53204508043 / bench
   真实客户端三版本证据由 mc-ai 侧回归；mc-ai 上述 3 个调用侧改进建议由 A 决定是否纳入。
 - 证据限制如实保留：GeoPath3D 仓库无 Minecraft 客户端/真实世界夹具；性能数字依赖 CI runner；内置矩阵无
   UNVERIFIED 项；扩展声明不进内置矩阵。
+
+## 10. 最终集成与 CI 记录（2027-01-02）
+
+- 审计 PR：**#3**（`stage9/audit` → `bootstrap`），合并提交 / `bootstrap` HEAD
+  **`74af217fa4c3912a5475df684020357c9fb6118b`**，tree **`54e2f19bec377b7b78ef0bae441b786ca50d60b7`**；
+  PR 合并后 open PR 0（后续 docs-only 记录提交由 PR #4 完成，库代码/发布资产不变）。
+- PR #3 CI（commit `252d7587504458096e240ca30b8df5eb4fbbb6f5`）全部 success：
+  - api-compat run `53296053638` / job `165051008867`
+  - build run `53296053644` / jobs `165051008801`（plan）、`165051071992`（test）
+  - external-consumer run `53296053666` / job `165051008698`（38 项检查）
+- `bootstrap` push CI（commit `74af217f`）全部 success：
+  - build run `53296369173` / jobs `165052023292`（plan）、`165052073010`（test）
+  - api-compat run `53296369194` / job `165052023433`
+  - external-consumer run `53296369276` / job `165052023649`
+  - benchmark run `53296369297` / job `165052023928`
+  - benchmark-stage8 run `53296369278` / job `165052023683`
+  - benchmark-phase2 run `53296369330` / job `165052023898`
+- 本地证据（与 PR 同代码树）：`./gradlew test --offline` 742/742（138 classes，0 fail/err/skip）；
+  发布 jar `geopath3d-0.6.0.jar` 外部消费者 38 checks passed（`CAPABILITY_MATRIX_EXTERNAL_PROBE_OK` 临时探针
+  同结论）；`check_release_jar.py` OK；`jdeps -s` 仅 JDK 模块；`check_api_compat.py` 无破坏性变更。
+- 结论不变：**GeoPath3D v0.6.0 库代码无已证实缺陷，不发布新版本/不改发布资产**；本次只有 docs/examples
+  审计与外部消费者验证；SWIM/CLIMB/载具/FLY/LAVA 维持 UNSUPPORTED；mc-ai 侧 3 条建议由 A 评估。
